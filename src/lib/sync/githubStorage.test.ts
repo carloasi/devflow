@@ -150,6 +150,29 @@ describe('commitFiles', () => {
     expect(gh.fileAtHead('Postman/W/a.json')).toBe('a0');
   });
 
+  // Caminho do push: resolveWorkspaceFilePaths lista o workspace (sem ler
+  // conteúdo nenhum) e o chamador avisa rememberListedShas com o que achou —
+  // só então um arquivo "sobrado" (removedHere) tem sha visto pra a exclusão
+  // dele poder dar conflito, igual a uma gravação normal.
+  it('deleting a file only listed (not read) is still safe: no conflict when nothing changed since', async () => {
+    gh.commit({ 'Postman/W/old_collection.json': '"x0"' });
+    const c = client();
+    c.rememberListedShas((await c.workspaceListing('Postman/W')).shas);
+    const result = await c.commitFiles([{ path: 'Postman/W/old_collection.json', delete: true }], 'push');
+    expect(result.ok).toBe(true);
+    expect(gh.fileAtHead('Postman/W/old_collection.json')).toBeUndefined();
+  });
+
+  it('deleting a file only listed (not read) is a conflict if someone changed it after the listing', async () => {
+    gh.commit({ 'Postman/W/old_collection.json': '"x0"' });
+    const c = client();
+    c.rememberListedShas((await c.workspaceListing('Postman/W')).shas);
+    gh.commit({ 'Postman/W/old_collection.json': '"theirs-edit"' }); // colega editou depois da listagem
+    const result = await c.commitFiles([{ path: 'Postman/W/old_collection.json', delete: true }], 'push');
+    expect(result).toEqual({ ok: false, conflicts: ['Postman/W/old_collection.json'] });
+    expect(gh.fileAtHead('Postman/W/old_collection.json')).toBe('theirs-edit');
+  });
+
   it('force writes over a changed file', async () => {
     gh.commit({ 'Postman/W/a.json': '"a0"' });
     await client().getFile('Postman/W/a.json');

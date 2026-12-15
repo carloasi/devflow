@@ -1856,7 +1856,12 @@ useEffect(() => {
         }
       }
 
-      const existing = await storage.resolveWorkspaceFilePaths(wsRemotePath);
+      const existing = await storage.workspaceListing(wsRemotePath);
+      // O sha de cada arquivo listado vira "visto": sem isto, apagar um
+      // sobrado (abaixo, staleToRemove) nunca detectava conflito — o path
+      // nunca passava por getFile, e uma edição de alguém entre esta
+      // listagem e o commit sumia sem aviso (ver rememberListedShas).
+      storage.rememberListedShas(existing.shas);
       // Catálogo, árvore e plano saem juntos de UMA leitura do catálogo de lá
       // — e são refeitos se só ele mudar no meio do envio (laço do commit).
       // Environment sozinho não leva o catálogo.

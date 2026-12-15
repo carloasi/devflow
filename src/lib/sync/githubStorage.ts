@@ -457,6 +457,18 @@ export class GitHubStorageClient {
     else seenShas.delete(this.seenKey(path));
   }
 
+  /**
+   * Lembra, de uma listagem (workspaceListing), o sha de cada arquivo como
+   * visto agora. Sem isto, um arquivo "sobrado" (que o push decide apagar
+   * por nunca mais existir aqui) nunca passava por getFile — não tinha sha
+   * visto, e a checagem de conflito do commitFiles não tinha com o que
+   * comparar: a exclusão passava direto, mesmo que alguém tivesse mudado o
+   * arquivo entre a listagem e o push.
+   */
+  rememberListedShas(shas: FileShas): void {
+    for (const [path, sha] of Object.entries(shas)) if (sha) this.rememberSha(path, sha);
+  }
+
   /** sha com que gravar: o visto por último, ou o atual se nunca foi lido. */
   private async shaForWrite(path: string, force?: boolean): Promise<{ sha: string | undefined; expected: boolean }> {
     if (!this.options.force && !force) {
