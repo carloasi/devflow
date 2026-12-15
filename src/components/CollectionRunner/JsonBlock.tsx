@@ -11,9 +11,11 @@ import {
   ensureVarHighlightStyle,
   findVarAtOffset,
 } from '@/lib/monacoVarHighlight'
+import { DYNAMIC_VARIABLES } from '@/lib/resolveVariables'
 // Efeito de módulo: fixa a versão do Monaco antes de qualquer editor subir.
 import '@/lib/monacoLoader'
-import { VariableEditRow } from './VariableEditRow'
+import { VariableQuickPopover } from './VariableQuickPopover'
+import { replaceTokenAt } from './VariableText'
 
 // ─────────────────────────────────────────────────────────────────────────
 // Payload e Response da linha do Runner, no MESMO editor do Body.
@@ -37,12 +39,28 @@ interface Props {
   value: string
   /** Teto da caixa em px — passado o teto, o editor rola por dentro. */
   maxHeight?: number
+  /** Ocupa a altura que o container (um flex em coluna) der, em vez da do texto. */
+  fill?: boolean
   /**
    * Liga as {{variaveis}} clicáveis. Sem isto o bloco é só leitura — é o
    * caso da Response, onde não há variável por resolver.
    */
   variableValue?: (key: string) => string | undefined
   onCommitVariable?: (key: string, value: string) => void
+  /** Environment que o Runner usa — o que o popover da variável abre. */
+  activeEnvId?: string | null
+  /**
+   * A variável vem da linha da tabela de dados (que vence o environment):
+   * mostra o valor da linha e não abre a edição — gravar no environment não
+   * mudaria o próximo envio.
+   */
+  fromData?: (key: string) => boolean
+  /**
+   * Valor ATUAL no environment, quando `variableValue` é o que o passo usou
+   * no envio: a edição parte dele (é ele que se grava) e a dica mostra os
+   * dois quando divergem. Ausente = `variableValue` já é o do environment.
+   */
+  envValueOf?: (key: string) => string | undefined
   /**
    * Torna o texto editável (Payload de um passo já executado). Cada tecla
    * chega aqui; quem chama guarda o rascunho e o devolve em `value` — igual
@@ -65,7 +83,7 @@ function detectLanguage(text: string): 'json' | 'plaintext' {
   }
 }
 
-export function JsonBlock({ value, maxHeight = 288, variableValue, onCommitVariable, onChange }: Props) {
+export function JsonBlock({ value, maxHeight = 288, fill = false, variableValue, onCommitVariable, onChange, fromData, envValueOf, activeEnvId = null }: Props) {
   const editable = !!onChange
   const { effectiveThemeId } = useTheme()
 
@@ -77,14 +95,16 @@ export function JsonBlock({ value, maxHeight = 288, variableValue, onCommitVaria
   // O handler de clique do Monaco é registrado uma vez, no mount, e por isso
   // congelaria a primeira versão de variableValue/onCommitVariable — que são
   // redefinidas a cada render do painel. O ref é a ponte.
-  const varsRef = useRef<Pick<Props, 'variableValue' | 'onCommitVariable'>>({})
+  const varsRef = useRef<Pick<Props, 'variableValue' | 'onCommitVariable' | 'fromData' | 'envValueOf'>>({})
   useEffect(() => {
-    varsRef.current = { variableValue, onCommitVariable }
+    varsRef.current = { variableValue, onCommitVariable, fromData, envValueOf }
   })
 
   const [mounted, setMounted] = useState(false)
   const [contentHeight, setContentHeight] = useState<number | null>(null)
-  const [editing, setEditing] = useState<string | null>(null)
+  // A variável aberta no popover e o token clicado (a mesma pode aparecer
+  // duas vezes no payload, e a troca por outra tem que ser na clicada).
+  const [editing, setEditing] = useState<{ key: string; token: string; offset: number; anchorRect: DOMRect } | null>(null)
   const [justSaved, setJustSaved] = useState<string | null>(null)
 
   const language = useMemo(() => detectLanguage(value), [value])
@@ -96,15 +116,17 @@ export function JsonBlock({ value, maxHeight = 288, variableValue, onCommitVaria
     if (!variableValue) return ''
     const keys = new Set(scanVars(value).map(v => v.key))
     return Array.from(keys)
-      .map(key => `${key}=${variableValue(key) ?? ''}`)
+      .map(key => `${key}=${variableValue(key) ?? ''}${fromData?.(key) ? '#data' : ''}${envValueOf ? `#env=${envValueOf(key) ?? ''}` : ''}`)
       .join('|')
-  }, [value, variableValue])
+  }, [value, variableValue, fromData, envValueOf])
 
   useEffect(() => {
     const editor = editorRef.current
     const monaco = monacoRef.current
     const collection = decorationsRef.current
     const readValue = varsRef.current.variableValue
+    const isData = varsRef.current.fromData
+    const readEnv = varsRef.current.envValueOf
     if (!editor || !monaco || !collection || !readValue) return
     const model = editor.getModel()
     if (!model) return
@@ -112,10 +134,18 @@ export function JsonBlock({ value, maxHeight = 288, variableValue, onCommitVaria
     const decorations: MonacoEditorNS.IModelDeltaDecoration[] = []
     const ranges: TrackedVarRange[] = []
 
-    const clickHint = editable ? 'Ctrl+click' : 'click'
     for (const { key, start: from, end: to } of scanVars(model.getValue())) {
+      // {{$guid}} e as outras dinâmicas resolvem no envio mesmo sem entrada
+      // no environment (ver resolveVariables.ts) — sem isto toda dinâmica no
+      // payload aparecia vermelha como "not defined", mesmo tendo saído (ou
+      // sendo capaz de sair) com um valor novo a cada envio.
+      const isDynamic = DYNAMIC_VARIABLES.has(key)
       const resolved = readValue(key)
-      const hasValue = !!resolved?.trim()
+      const hasValue = isDynamic || !!resolved?.trim()
+      const envNow = readEnv?.(key)
+      const envNote = readEnv && !isData?.(key) && envNow !== resolved
+        ? ` · environment now: \`${envNow === undefined ? '(not set)' : envNow}\``
+        : ''
       const start = model.getPositionAt(from)
       const end = model.getPositionAt(to)
 
@@ -129,9 +159,15 @@ export function JsonBlock({ value, maxHeight = 288, variableValue, onCommitVaria
                 ? 'body-var-found'
                 : 'body-var-missing',
           hoverMessage: {
-            value: hasValue
-              ? `**${key}** = \`${resolved}\` — ${clickHint} to edit`
-              : `**${key}** is not defined in this environment — ${clickHint} to set`,
+            value: isData?.(key)
+              ? `**${key}** = \`${resolved}\` — from the data file row (change it in the file)`
+              : isDynamic
+                ? `**${key}** — dynamic variable, a new value on each send`
+              : hasValue
+              ? `**${key}** = \`${resolved}\`${envNote} — click to edit`
+              : readEnv
+                ? `**${key}** was not defined when this request was sent${envNote} — click to set`
+                : `**${key}** is not defined in this environment — click to set`,
           },
         },
       })
@@ -140,7 +176,7 @@ export function JsonBlock({ value, maxHeight = 288, variableValue, onCommitVaria
 
     varRangesRef.current = ranges
     collection.set(decorations)
-  }, [value, varsSignature, justSaved, mounted, editable])
+  }, [value, varsSignature, justSaved, mounted])
 
   const handleMount: OnMount = (editor, monaco) => {
     editorRef.current = editor
@@ -154,17 +190,32 @@ export function JsonBlock({ value, maxHeight = 288, variableValue, onCommitVaria
     setContentHeight(editor.getContentHeight())
     editor.onDidContentSizeChange(() => setContentHeight(editor.getContentHeight()))
 
-    editor.onMouseDown(e => {
+    // Como no Body da request: clique simples na variável abre o popover. No
+    // mouseup, não no mousedown: o Monaco já pôs o cursor (e não rouba o foco
+    // do campo), e o popover não fecha com o próprio clique que o abriu.
+    editor.onMouseUp(e => {
       if (!varsRef.current.variableValue) return
-      // Editável, o clique simples é para posicionar o cursor (inclusive
-      // dentro de um {{token}}); a edição da variável fica no Ctrl/Cmd+clique.
-      if (editorRef.current?.getOption(monaco.editor.EditorOption.readOnly) === false
-        && !(e.event.ctrlKey || e.event.metaKey)) return
+      // Arrastou pra selecionar um trecho: não é clique na variável.
+      const selection = editor.getSelection()
+      if (selection && !selection.isEmpty()) return
       const position = e.target.position
       const model = editor.getModel()
       if (!position || !model) return
       const hit = findVarAtOffset(varRangesRef.current, model.getOffsetAt(position))
-      if (hit) setEditing(hit.key)
+      // Coluna da tabela de dados: a linha vence o environment, e editar lá
+      // não mudaria o próximo envio.
+      // {{$guid}} e afins são gerados no envio: não há valor pra editar.
+      if (!hit || hit.key.startsWith('$') || varsRef.current.fromData?.(hit.key)) return
+      const at = editor.getScrolledVisiblePosition(model.getPositionAt(hit.start))
+      const box = editor.getDomNode()?.getBoundingClientRect()
+      setEditing({
+        key: hit.key,
+        token: model.getValue().slice(hit.start, hit.end),
+        offset: hit.start,
+        anchorRect: at && box
+          ? new DOMRect(box.left + at.left, box.top + at.top, 0, at.height)
+          : new DOMRect(e.event.posx, e.event.posy, 0, 0),
+      })
     })
 
     setMounted(true)
@@ -184,14 +235,15 @@ export function JsonBlock({ value, maxHeight = 288, variableValue, onCommitVaria
   )
 
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className={`flex flex-col gap-1.5 ${fill ? 'min-h-0 flex-1' : ''}`}>
       <div
-        className="overflow-hidden rounded border border-pm-border/60"
-        style={{ height }}
+        className={`relative overflow-hidden rounded border border-pm-border/60 ${fill ? 'min-h-0 flex-1' : ''}`}
+        style={fill ? undefined : { height }}
         // O clique dentro do editor não é "clicar na linha do Runner": sem
         // isto, selecionar um trecho do JSON fecharia/abriria o passo.
         onClick={e => e.stopPropagation()}
       >
+        <div className="absolute inset-0">
         <Editor
           height="100%"
           language={language}
@@ -234,16 +286,28 @@ export function JsonBlock({ value, maxHeight = 288, variableValue, onCommitVaria
             },
           }}
         />
+        </div>
       </div>
 
       {editing && (
-        <VariableEditRow
-          varKey={editing}
-          initial={variableValue?.(editing) ?? ''}
-          onCancel={() => setEditing(null)}
+        <VariableQuickPopover
+          varKey={editing.key}
+          initial={(envValueOf ?? variableValue)?.(editing.key) ?? ''}
+          activeEnvId={activeEnvId}
+          anchorRect={editing.anchorRect}
+          onClose={() => setEditing(null)}
+          // Trocar por outra variável muda o payload do Runner (o rascunho),
+          // não a request salva — igual a digitar no bloco.
+          onReplaceWith={
+            onChange &&
+            (newKey => {
+              const text = editorRef.current?.getModel()?.getValue() ?? value
+              onChange(replaceTokenAt(text, editing.token, editing.offset, newKey))
+              setEditing(null)
+            })
+          }
           onCommit={next => {
-            const key = editing
-            setEditing(null)
+            const key = editing.key
             onCommitVariable?.(key, next)
             setJustSaved(key)
             setTimeout(() => setJustSaved(prev => (prev === key ? null : prev)), 1200)

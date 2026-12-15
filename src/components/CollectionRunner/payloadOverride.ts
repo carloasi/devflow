@@ -1,5 +1,6 @@
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import { VAR_REGEX } from '@/lib/monacoVarHighlight';
+import { reindentJson } from '@/lib/prettyJson';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Payload editado dentro do Runner, só para esta execução.
@@ -30,19 +31,35 @@ export function prettyBodyPreservingTemplates(body: string): string {
   const trimmed = body.trim();
   if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return body;
 
+  // A restauração no fim troca cada sentinela pelo token original com
+  // text.replace(string, ...) — acha a PRIMEIRA ocorrência daquele texto em
+  // qualquer lugar, não necessariamente a que inserimos. Se o body já tiver,
+  // em algum número ou texto do próprio usuário, exatamente esse padrão
+  // numérico (um ID bem comprido, por exemplo — o arquivo de teste já cobre
+  // PNR de 20 dígitos), a restauração pode pegar o trecho errado e corromper
+  // o body. Não dá pra garantir a reformatação com segurança nesse caso:
+  // desiste e devolve como veio, em vez de arriscar.
   const tokens: string[] = [];
+  let sentinelCollision = false;
   const withPlaceholders = trimmed.replace(new RegExp(VAR_REGEX.source, 'g'), match => {
     const sentinel = `90150${tokens.length}17230`;
+    if (trimmed.includes(sentinel)) sentinelCollision = true;
     tokens.push(match);
     return sentinel;
   });
+  if (sentinelCollision) return body;
 
   try {
-    const pretty = JSON.stringify(JSON.parse(withPlaceholders), null, 2);
-    return tokens.reduce((text, token, i) => text.replace(`90150${i}17230`, token), pretty);
+    // O parse só VALIDA. Formatar a partir dele trocava o texto dos valores:
+    // 12345678901234567890 virava …567000 (passa do limite do número em JS),
+    // 10.10 virava 10.1 e chave repetida sumia — e, com isso, editar esse
+    // número nem contava como edição (as duas formas davam o mesmo).
+    JSON.parse(withPlaceholders);
   } catch {
     return body;
   }
+  const pretty = reindentJson(withPlaceholders);
+  return tokens.reduce((text, token, i) => text.replace(`90150${i}17230`, token), pretty);
 }
 
 /**

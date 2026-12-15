@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { History, Copy, Check, RotateCcw, GripVertical, Trash2, List } from 'lucide-react';
 import Editor, {
@@ -11,6 +11,7 @@ import Editor, {
 import type { editor as MonacoEditorNS, Uri as MonacoUri } from 'monaco-editor';
 import { toast } from 'sonner';
 import { useEnvironment } from './EnvironmentContext';
+import { creatableVariableName, CreateVariableOption, newVariable } from './variableCreate';
 import { useTheme } from './ThemeContext';
 import { getMonacoThemeName, registerDevflowMonacoThemes } from '@/lib/monacoThemes';
 // Efeito de módulo: fixa a versão do Monaco antes de qualquer editor subir.
@@ -21,10 +22,15 @@ import {
   ensureVarHighlightStyle,
   findVarAtOffset,
 } from '@/lib/monacoVarHighlight';
+import { clickLandsInside } from '@/lib/clickOutside';
 import { DuplicateVariablePicker, DuplicateVariableEntry } from './DuplicateVariablePicker';
 import { EnvironmentValue } from '@/app/types/Environment';
 import { isMacPlatform } from '@/lib/platform';
 import { detectVariableTagTrigger } from '@/lib/variableTagTrigger';
+import { variableFromSelection } from '@/lib/variableFromSelection';
+import { buildEnvMap } from '@/lib/envMap';
+import { DYNAMIC_VARIABLES } from '@/lib/resolveVariables';
+import { variableStatus } from '@/lib/variableStatus';
 
 
 interface SavedPosition {
@@ -40,13 +46,6 @@ const bodyPositions = new Map<string, SavedPosition>();
 // quando não existe ou está vazia. Clicar na variável abre o mesmo popover
 // de edição rápida da URL bar.
 
-// Detecta um par "chave": valor (formato JSON) na seleção — usado pelo
-// Ctrl+Space (ver createVariableFromSelection) pra criar a variável com o
-// nome da CHAVE e o valor inicial igual ao VALOR selecionado, em vez de usar
-// o texto inteiro como nome. Captura espaços/vírgula ao redor pra preservar
-// a formatação original ao substituir só o valor por "{{chave}}".
-const KEY_VALUE_REGEX = /^(\s*)"([^"]+)"(\s*:\s*)(.+?)(,?)(\s*)$/;
-
 // "{{ nome }}" → "{{nome}}". Só pega nomes sem espaço no meio, pra não mexer
 // em nada que não seja uma referência de variável simples.
 const SPACED_VAR_REGEX = /\{\{([ \t]+[^{}\s]+[ \t]*|[ \t]*[^{}\s]+[ \t]+)\}\}/g;
@@ -57,6 +56,8 @@ interface Props {
   onChange: (value: string) => void;
   type: 'none' | 'raw' | 'graphql';
   tabId: string;
+  /** Pega o foco ao montar. */
+  autoFocus?: boolean;
 }
 
 export default function HttpBodyEditor({
@@ -64,10 +65,13 @@ export default function HttpBodyEditor({
   onChange,
   type,
   tabId,
+  autoFocus = true,
 }: Props) {
   const {
     activeEnv,
     updateEnvironment,
+    setVariableValue,
+    markEnvironmentSynced,
     getPreviousVariableValue,
     recordPreviousVariableValue,
     seedPreviousVariableValueIfMissing,
@@ -89,10 +93,10 @@ export default function HttpBodyEditor({
 
   // ── Popover de edição rápida (mesmo padrão do token editor da URL bar) ──
   const [editingKey, setEditingKey] = useState<string | null>(null);
-  // Índice (dentro de activeValues) da entrada sendo editada — necessário
-  // pra distinguir entre duplicatas com a mesma key (ver duplicateEntries
-  // mais abaixo), já que várias entradas podem compartilhar o mesmo `key`.
-  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  // Offset (no texto) do token clicado que abriu o popover — null quando foi
+  // aberto sem um token específico (ex.: logo após criar a variável pela
+  // lista). Ver switchToVariableList.
+  const editingOffsetRef = useRef<number | null>(null);
   const [editCoords, setEditCoords] = useState({ x: 0, y: 0 });
   const [tempVarValue, setTempVarValue] = useState('');
   const [originalTokenValue, setOriginalTokenValue] = useState<string | undefined>(undefined);
@@ -140,9 +144,25 @@ export default function HttpBodyEditor({
   // rolar (a posição salva ficaria desatualizada).
   const [selectionHintCoords, setSelectionHintCoords] = useState<{ x: number; y: number } | null>(null);
 
-  const filteredVars = activeValues
-    .filter(v => v.enabled && v.key.toLowerCase().includes(suggestionQuery.toLowerCase()))
-    .map(v => ({ key: v.key, value: v.value }));
+  // Uma linha por nome (buildEnvMap: a 1ª entrada habilitada vence, igual ao
+  // envio — senão duas entradas com a mesma key apareciam como duas
+  // variáveis diferentes) + as dinâmicas ({{$guid}}, {{$timestamp}}...), que
+  // o envio também resolve mesmo sem entrada no environment. Mesma lista da
+  // barra de URL (UrlInputWithVariables.tsx).
+  const query = suggestionQuery.toLowerCase();
+  const envMapForList = buildEnvMap(activeValues);
+  const filteredVars: { key: string; value: string; dynamic?: boolean }[] = [
+    ...Object.entries(envMapForList).map(([key, value]) => ({ key, value })),
+    ...[...DYNAMIC_VARIABLES]
+      .filter(key => !(key in envMapForList))
+      .map(key => ({ key, value: 'dynamic', dynamic: true })),
+  ].filter(v => v.key.toLowerCase().includes(query));
+  // O nome buscado, quando não existe: vira a última opção ("Create …").
+  // Uma dinâmica já existe — criar "$guid" no environment a esconderia.
+  const createName = DYNAMIC_VARIABLES.has(suggestionQuery.trim())
+    ? null
+    : creatableVariableName(suggestionQuery, activeValues, !!activeEnv);
+  const optionCount = filteredVars.length + (createName ? 1 : 0);
 
   const updateDecorations = useCallback(() => {
     const ed = editorRef.current;
@@ -159,8 +179,12 @@ export default function HttpBodyEditor({
     let match: RegExpExecArray | null;
     while ((match = VAR_REGEX.exec(text))) {
       const key = match[0].replace(/[{}]/g, '').trim();
-      const envVar = activeValues.find(v => v.key === key && v.enabled);
-      const hasValue = !!envVar && !!String(envVar.value ?? '').trim();
+      // Mesma regra do envio (variableStatus/buildEnvMap, igual à barra de
+      // URL): dinâmicas ({{$guid}}...) resolvem mesmo sem entrada no
+      // environment, e um valor que referencia outra variável só conta como
+      // "found" se essa referência também resolver (sem ciclo).
+      const status = variableStatus(key, activeValues, activeEnv?.name);
+      const hasValue = status.ok;
       const duplicateCount = activeValues.filter(v => v.key === key).length;
       const startPos = model.getPositionAt(match.index);
       const endPos = model.getPositionAt(match.index + match[0].length);
@@ -177,8 +201,8 @@ export default function HttpBodyEditor({
           hoverMessage: {
             value: [
               hasValue
-                ? `**${key}** = \`${envVar!.value}\` — click to edit, double-click to swap variable`
-                : `**${key}** is not defined in the active environment — click to set, double-click to swap variable`,
+                ? `**${key}** = \`${status.text}\` — click to edit, double-click to swap variable`
+                : `**${key}** ${status.text} — click to set, double-click to swap variable`,
               duplicateCount > 1 ? `${duplicateCount} variables named "${key}" — Ctrl+Click to choose which one` : '',
             ].filter(Boolean).join('\n\n'),
           },
@@ -199,7 +223,7 @@ export default function HttpBodyEditor({
     } else {
       decorationsRef.current.set(decorations);
     }
-  }, [activeValues]);
+  }, [activeValues, activeEnv?.name]);
 
   // Evita closure velha dentro dos listeners registrados uma única vez no
   // mount — sem isso, trocar de environment depois de montado não
@@ -219,24 +243,19 @@ export default function HttpBodyEditor({
     markerFilterRef.current = null;
   }, []);
 
+  // Grava só esta variável, sobre o environment de AGORA, com a regra de
+  // sempre (lib/envWrite): a entrada habilitada, ou a desabilitada que volta a
+  // valer. Mandar o environment inteiro daqui desfazia o que um script gravou.
+  const committedInSessionRef = useRef(false);
+  // Esc desfaz o que se digitou, mas a marca de "Unsaved changes" do
+  // environment só acende: depois de voltar ao valor de antes ela ficava
+  // acesa. Se ele estava sem alterações ao abrir, volta a ficar.
+  const envCleanAtOpenRef = useRef(false);
   const commitEditingValue = useCallback((key: string, newValue: string) => {
     if (!activeEnv) return;
-
-    // Quando há duplicatas (mesma key em mais de uma entrada), editingIndex
-    // aponta pra QUAL entrada específica está sendo editada — sem isso, o
-    // `.map` abaixo atualizaria TODAS as duplicatas de uma vez só.
-    if (editingIndex !== null && activeValues[editingIndex]?.key === key) {
-      const nextValues = activeValues.map((v, i) => (i === editingIndex ? { ...v, value: newValue } : v));
-      updateEnvironment({ ...activeEnv, values: nextValues });
-      return;
-    }
-
-    const exists = activeValues.some(v => v.key === key);
-    const nextValues = exists
-      ? activeValues.map(v => (v.key === key ? { ...v, value: newValue } : v))
-      : [...activeValues, { key, value: newValue, enabled: true, type: 'default' as const }];
-    updateEnvironment({ ...activeEnv, values: nextValues });
-  }, [activeEnv, activeValues, editingIndex, updateEnvironment]);
+    committedInSessionRef.current = true;
+    setVariableValue(activeEnv.id, key, newValue);
+  }, [activeEnv, setVariableValue]);
 
   const scheduleCommit = useCallback((key: string, newValue: string) => {
     if (commitDebounceRef.current) clearTimeout(commitDebounceRef.current);
@@ -267,7 +286,6 @@ export default function HttpBodyEditor({
   const closeEditor = useCallback(() => {
     flushPendingCommit();
     setEditingKey(null);
-    setEditingIndex(null);
     setShowHistory(false);
   }, [flushPendingCommit]);
 
@@ -282,11 +300,12 @@ export default function HttpBodyEditor({
     return () => document.removeEventListener('mousedown', onMouseDown);
   }, [editingKey, closeEditor]);
 
+  // Trocou de aba pelo teclado (sem clique fora) com valor por gravar.
+  const flushRef = useRef(flushPendingCommit);
   useEffect(() => {
-    return () => {
-      if (commitDebounceRef.current) clearTimeout(commitDebounceRef.current);
-    };
-  }, []);
+    flushRef.current = flushPendingCommit;
+  }, [flushPendingCommit]);
+  useEffect(() => () => flushRef.current(), []);
 
   const handleCopyCurrent = useCallback(async () => {
     if (!tempVarValue) return;
@@ -339,20 +358,24 @@ export default function HttpBodyEditor({
     clearVariableValueHistory(editingKey);
   }, [editingKey, activeEnv, clearVariableValueHistory]);
 
-  const openEditorForKey = useCallback((key: string, clientX: number, clientY: number) => {
+  const openEditorForKey = useCallback((key: string, clientX: number, clientY: number, offset?: number) => {
     if (!activeEnv) return;
 
     // Quando há duplicatas (mesma key em várias entradas), prioriza a que
     // já está habilitada — se nenhuma estiver, cai na primeira mesmo.
-    const candidates = activeValues
-      .map((v, i) => ({ v, i }))
-      .filter(({ v }) => v.key === key);
-    const chosen = candidates.find(({ v }) => v.enabled) ?? candidates[0];
-    const initialValue = chosen?.v.value ?? '';
+    const candidates = activeValues.filter(v => v.key === key);
+    const chosen = candidates.find(v => v.enabled) ?? candidates[0];
+    const initialValue = chosen?.value ?? '';
 
     setEditCoords({ x: clientX, y: clientY + 16 });
     setEditingKey(key);
-    setEditingIndex(chosen?.i ?? null);
+    // Qual ocorrência do token no texto foi clicada — "switchToVariableList"
+    // usa isto pra trocar exatamente ESSE token, e não sempre a primeira
+    // ocorrência de "{{key}}" no body (quando a mesma variável aparece mais
+    // de uma vez, ex. o mesmo {{origin}} em duas journeys diferentes).
+    editingOffsetRef.current = offset ?? null;
+    committedInSessionRef.current = false;
+    envCleanAtOpenRef.current = !!activeEnv && !activeEnv.isDirty;
     setTempVarValue(initialValue);
     sessionOpenValueRef.current = initialValue;
     hasEditedInSessionRef.current = false;
@@ -384,7 +407,6 @@ export default function HttpBodyEditor({
     // Se o popover normal de edição também estiver aberto pra essa mesma
     // variável, sincroniza ele com a entrada recém-escolhida.
     if (editingKey === key) {
-      setEditingIndex(index);
       const newValue = chosen.value ?? '';
       setTempVarValue(newValue);
       sessionOpenValueRef.current = newValue;
@@ -502,8 +524,10 @@ export default function HttpBodyEditor({
     }
     const { openIdx, query: initialQuery } = trigger;
 
+    // O "dispara uma vez só" vale pra digitação. Ctrl+Espaço é pedido explícito:
+    // reabre a lista mesmo num "{{" que já abriu (e foi fechado) antes.
     const already = triggeredForRef.current;
-    if (already && already.line === pos.lineNumber && already.openIdx === openIdx) return;
+    if (!opts?.force && already && already.line === pos.lineNumber && already.openIdx === openIdx) return;
     triggeredForRef.current = { line: pos.lineNumber, openIdx };
 
     replaceTargetRef.current = null;
@@ -552,72 +576,40 @@ export default function HttpBodyEditor({
       return true;
     }
 
-    // Selecionou um par "chave": valor (ex: "token": "abc123") — usa a
-    // chave como nome da variável e o valor atual como valor inicial, e
-    // troca só o VALOR por "{{chave}}" no editor, mantendo a chave e a
-    // formatação (vírgula/espaços) intactas.
-    const kvMatch = selectedText.match(KEY_VALUE_REGEX);
-    if (kvMatch) {
-      const [, leading, rawKey, separator, rawValue, trailingComma, trailingSpace] = kvMatch;
-      const varName = rawKey.trim();
-
-      if (varName) {
-        const valueIsQuotedString = rawValue.length >= 2 && rawValue.startsWith('"') && rawValue.endsWith('"');
-        const initialValue = valueIsQuotedString ? rawValue.slice(1, -1) : rawValue;
-
-        const existingIndex = activeEnv.values.findIndex(v => v.key === varName && v.enabled);
-        if (existingIndex === -1) {
-          const newValue: EnvironmentValue = {
-            id: crypto.randomUUID(),
-            key: varName,
-            value: initialValue,
-            type: 'default',
-            enabled: true,
-          };
-          updateEnvironment({ ...activeEnv, values: [...activeEnv.values, newValue] });
-        } else {
-          // Variável já existe — atualiza o valor pro que acabou de ser
-          // selecionado (em vez de manter o valor antigo intocado), guardando
-          // o valor anterior no histórico (ver "Show history" no popover).
-          const existing = activeEnv.values[existingIndex];
-          if (existing.value !== initialValue) {
-            recordPreviousVariableValue(varName, existing.value);
-            const updatedValues = activeEnv.values.map((v, i) =>
-              i === existingIndex ? { ...v, value: initialValue } : v
-            );
-            updateEnvironment({ ...activeEnv, values: updatedValues });
-          }
-        }
-
-        const valuePlaceholder = valueIsQuotedString ? `"{{${varName}}}"` : `{{${varName}}}`;
-        const replacement = `${leading}"${varName}"${separator}${valuePlaceholder}${trailingComma}${trailingSpace}`;
-        ed.executeEdits('create-variable-from-selection', [{ range: selection, text: replacement }]);
-        ed.setPosition({ lineNumber: selection.startLineNumber, column: selection.startColumn + replacement.length });
-        ed.focus();
-        return true;
+    // Um par "chave": valor usa a chave como nome e o valor atual como valor
+    // inicial, e só o VALOR vira "{{chave}}"; um texto vira só o nome (ver
+    // lib/variableFromSelection).
+    const picked = variableFromSelection(selectedText);
+    if (!picked) {
+      if (selectedText.trim()) {
+        toast.error('Select a single "key": value pair or a name to create a variable.');
       }
+      return true;
     }
 
-    const isQuoted = selectedText.length >= 2 && selectedText.startsWith('"') && selectedText.endsWith('"');
-    const varName = (isQuoted ? selectedText.slice(1, -1) : selectedText).trim();
-
-    if (!varName) return true;
-
-    const alreadyExists = activeEnv.values.some(v => v.key === varName && v.enabled);
-    if (!alreadyExists) {
+    const existingIndex = activeEnv.values.findIndex(v => v.key === picked.name && v.enabled);
+    if (existingIndex === -1) {
       const newValue: EnvironmentValue = {
         id: crypto.randomUUID(),
-        key: varName,
-        value: '',
+        key: picked.name,
+        value: picked.value ?? '',
         type: 'default',
         enabled: true,
       };
       updateEnvironment({ ...activeEnv, values: [...activeEnv.values, newValue] });
+    } else if (picked.value !== null && activeEnv.values[existingIndex].value !== picked.value) {
+      // Já existe — fica com o valor que acabou de ser selecionado, e o
+      // anterior vai pro histórico (ver "Show history" no popover).
+      const value = picked.value;
+      recordPreviousVariableValue(picked.name, activeEnv.values[existingIndex].value);
+      updateEnvironment({
+        ...activeEnv,
+        values: activeEnv.values.map((v, i) => (i === existingIndex ? { ...v, value } : v)),
+      });
     }
 
-    const replacement = isQuoted ? `"{{${varName}}}"` : `{{${varName}}}`;
-    ed.executeEdits('create-variable-from-selection', [{ range: selection, text: replacement }]);
-    ed.setPosition({ lineNumber: selection.startLineNumber, column: selection.startColumn + replacement.length });
+    ed.executeEdits('create-variable-from-selection', [{ range: selection, text: picked.replacement }]);
+    ed.setPosition({ lineNumber: selection.startLineNumber, column: selection.startColumn + picked.replacement.length });
     ed.focus();
 
     return true;
@@ -645,9 +637,16 @@ export default function HttpBodyEditor({
     replaceTargetRef.current = { start: range.start, end: range.end, text };
     setSuggestionQuery('');
     // Já deixa destacada a variável atual, pra Enter manter e ↑↓ trocar.
-    const currentIndex = activeValues
-      .filter(v => v.enabled)
-      .findIndex(v => v.key === range.key);
+    // Mesma composição/ordem da lista vazia (query '') em filteredVars:
+    // uma entrada por nome (buildEnvMap) + as dinâmicas que não têm entrada
+    // no environment — senão o índice aqui aponta pra linha errada sempre
+    // que há duplicata de key ou o token é uma variável dinâmica.
+    const envMapNow = buildEnvMap(activeValues);
+    const listKeys = [
+      ...Object.keys(envMapNow),
+      ...[...DYNAMIC_VARIABLES].filter(k => !(k in envMapNow)),
+    ];
+    const currentIndex = listKeys.indexOf(range.key);
     setSuggestionIndex(Math.max(0, currentIndex));
     setSuggestionsCoords({ x: clientX, y: clientY + 12 });
     setShowSuggestions(true);
@@ -671,10 +670,19 @@ export default function HttpBodyEditor({
    */
   const switchToVariableList = useCallback(() => {
     if (!editingKey) return;
-    // Procura a posição atual pelo nome, em vez de guardar a do momento em
-    // que o popover abriu: o texto pode ter mudado desde então, e uma
-    // posição velha substituiria o trecho errado.
-    const range = varRangesRef.current.find(r => r.key === editingKey);
+    // Pela ocorrência exata que abriu o popover (editingOffsetRef) sempre que
+    // possível — por nome sozinho (.find) pegava sempre a PRIMEIRA
+    // "{{editingKey}}" do body, mesmo quando o popover foi aberto clicando
+    // numa ocorrência mais à frente (a mesma variável usada duas vezes no
+    // body, ex. o mesmo {{origin}} em duas journeys) — e aí a troca de
+    // variável acontecia no trecho errado. Sem offset (ex.: popover aberto
+    // logo após "Create" na lista, sem clique num token) cai pro nome: o
+    // texto pode ter mudado desde que o popover abriu, então uma posição
+    // velha substituiria o trecho errado.
+    const offset = editingOffsetRef.current;
+    const range =
+      (offset !== null ? findVarAtOffset(varRangesRef.current, offset) : undefined) ??
+      varRangesRef.current.find(r => r.key === editingKey);
     if (!range) return;
 
     const { x, y } = editCoords;
@@ -723,6 +731,22 @@ export default function HttpBodyEditor({
     setShowSuggestions(false);
   }, []);
 
+  // "Create …" da lista: cria vazia no environment ativo, insere {{nome}} e,
+  // assim que o environment já tem a variável, abre o campo do valor.
+  const pendingValueEditRef = useRef<string | null>(null);
+  const createVariableAndInsert = useCallback((name: string) => {
+    if (!activeEnv) return;
+    updateEnvironment({ ...activeEnv, values: [...activeEnv.values, newVariable(name)] });
+    pendingValueEditRef.current = name;
+    selectSuggestion(name);
+  }, [activeEnv, updateEnvironment, selectSuggestion]);
+  useEffect(() => {
+    const name = pendingValueEditRef.current;
+    if (!name || !activeValues.some(v => v.key === name)) return;
+    pendingValueEditRef.current = null;
+    openEditorForKey(name, suggestionsCoords.x, suggestionsCoords.y);
+  }, [activeValues, openEditorForKey, suggestionsCoords]);
+
   // Mantém o item destacado visível ao navegar com ↑↓ — sem isso a lista não
   // rolava junto e o destaque sumia abaixo da borda. 'nearest' só rola quando
   // o item está fora da área visível (passar o mouse não faz a lista pular).
@@ -737,7 +761,8 @@ export default function HttpBodyEditor({
   useEffect(() => {
     if (!showSuggestions) return;
     const onMouseDown = (e: MouseEvent) => {
-      if (suggestionsRef.current?.contains(e.target as Node)) return;
+      const el = suggestionsRef.current;
+      if (!el || el.contains(e.target as Node) || clickLandsInside(el, e)) return;
       setShowSuggestions(false);
     };
     document.addEventListener('mousedown', onMouseDown);
@@ -774,6 +799,54 @@ export default function HttpBodyEditor({
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
   }, []);
+
+  // Mantém o popover de edição dentro da viewport — sem isto, clicar numa
+  // variável perto da borda direita/inferior do painel (ou abrir o
+  // histórico, que cresce o popover pra baixo) deixava ele parcialmente ou
+  // totalmente fora da tela, inalcançável. O popover da URL bar já resolve
+  // isso (UrlInputWithVariables.tsx); este nunca teve o mesmo tratamento.
+  // Não depende de editCoords: só reage à abertura e ao histórico mudar de
+  // tamanho, senão brigaria com o arraste manual (handleEditPopoverDragStart)
+  // toda vez que ele movesse o popover pra perto de uma borda.
+  useLayoutEffect(() => {
+    if (!editingKey) return;
+    const el = editPopoverRef.current;
+    if (!el) return;
+    const margin = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const rect = el.getBoundingClientRect();
+    let dx = 0;
+    let dy = 0;
+    if (rect.right > vw - margin) dx = (vw - margin) - rect.right;
+    if (rect.left + dx < margin) dx = margin - rect.left;
+    if (rect.bottom > vh - margin) dy = (vh - margin) - rect.bottom;
+    if (rect.top + dy < margin) dy = margin - rect.top;
+    if (dx !== 0 || dy !== 0) {
+      setEditCoords(prev => ({ x: prev.x + dx, y: prev.y + dy }));
+    }
+  }, [editingKey, showHistory, tokenHistoryList.length]);
+
+  // Mesma ideia pro dropdown de sugestão ("{{" / lista de variáveis) — só na
+  // abertura, já que o conteúdo dele só encolhe ao filtrar (max-height fixo).
+  useLayoutEffect(() => {
+    if (!showSuggestions) return;
+    const el = suggestionsRef.current;
+    if (!el) return;
+    const margin = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const rect = el.getBoundingClientRect();
+    let dx = 0;
+    let dy = 0;
+    if (rect.right > vw - margin) dx = (vw - margin) - rect.right;
+    if (rect.left + dx < margin) dx = margin - rect.left;
+    if (rect.bottom > vh - margin) dy = (vh - margin) - rect.bottom;
+    if (rect.top + dy < margin) dy = margin - rect.top;
+    if (dx !== 0 || dy !== 0) {
+      setSuggestionsCoords(prev => ({ x: prev.x + dx, y: prev.y + dy }));
+    }
+  }, [showSuggestions]);
 
   if (type === 'none') {
     return (
@@ -891,7 +964,7 @@ export default function HttpBodyEditor({
       setTimeout(applyPosition, 150);
     }
 
-    editorInstance.focus();
+    if (autoFocus) editorInstance.focus();
 
     const savePosition = () => {
       const position = editorInstance.getPosition();
@@ -1035,7 +1108,7 @@ export default function HttpBodyEditor({
       if (e.event.ctrlKey || e.event.metaKey) {
         openDuplicatePickerForKeyRef.current(hit.key, e.event.posx, e.event.posy);
       } else {
-        openEditorForKeyRef.current(hit.key, e.event.posx, e.event.posy);
+        openEditorForKeyRef.current(hit.key, e.event.posx, e.event.posy, offset);
       }
     });
 
@@ -1082,7 +1155,7 @@ export default function HttpBodyEditor({
     ?? null;
 
   return (
-    <div className="relative flex-1 min-h-0 overflow-hidden">
+    <div data-body-editor className="relative flex-1 min-h-0 overflow-hidden">
       <Editor
         loading={
           <div className="flex h-full items-center justify-center text-pm-text-muted">
@@ -1190,19 +1263,21 @@ export default function HttpBodyEditor({
                   setSuggestionIndex(0);
                 }}
                 onKeyDown={e => {
-                  if (filteredVars.length === 0) {
+                  if (optionCount === 0) {
                     if (e.key === 'Escape') { e.preventDefault(); setShowSuggestions(false); }
                     return;
                   }
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
-                    setSuggestionIndex(i => (i + 1) % filteredVars.length);
+                    setSuggestionIndex(i => (i + 1) % optionCount);
                   } else if (e.key === 'ArrowUp') {
                     e.preventDefault();
-                    setSuggestionIndex(i => (i - 1 + filteredVars.length) % filteredVars.length);
+                    setSuggestionIndex(i => (i - 1 + optionCount) % optionCount);
                   } else if (e.key === 'Enter' || e.key === 'Tab') {
                     e.preventDefault();
-                    selectSuggestion(filteredVars[suggestionIndex].key);
+                    const index = Math.min(suggestionIndex, optionCount - 1);
+                    if (index < filteredVars.length) selectSuggestion(filteredVars[index].key);
+                    else if (createName) createVariableAndInsert(createName);
                   } else if (e.key === 'Escape') {
                     e.preventDefault();
                     setShowSuggestions(false);
@@ -1228,9 +1303,18 @@ export default function HttpBodyEditor({
                     idx === suggestionIndex ? 'bg-[rgba(60,137,224,0.08)]' : 'bg-transparent'
                   }`}
                 >
-                  <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded border border-[rgba(76,175,80,0.3)] bg-[rgba(76,139,175,0.12)] text-[10px] font-extrabold text-[#4caf70]">
-                    E
-                  </span>
+                  {v.dynamic ? (
+                    <span
+                      title="Dynamic variable — a new value on each send"
+                      className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded border border-[rgba(198,120,221,0.3)] bg-[rgba(198,120,221,0.12)] text-[10px] font-extrabold text-[#c678dd]"
+                    >
+                      D
+                    </span>
+                  ) : (
+                    <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded border border-[rgba(76,175,80,0.3)] bg-[rgba(76,139,175,0.12)] text-[10px] font-extrabold text-[#4caf70]">
+                      E
+                    </span>
+                  )}
 
                   <span className="flex-1 overflow-hidden text-ellipsis whitespace-nowrap font-mono text-[12px] text-pm-text">
                     {v.key}
@@ -1238,13 +1322,23 @@ export default function HttpBodyEditor({
 
                   <span
                     className={`max-w-[110px] overflow-hidden text-ellipsis whitespace-nowrap font-mono text-[11px] font-semibold ${
-                      v.value ? 'text-[rgb(60,137,224)]' : 'text-pm-text-muted'
+                      v.value && !v.dynamic ? 'text-[rgb(60,137,224)]' : 'text-pm-text-muted'
                     }`}
                   >
                     {v.value || 'no value'}
                   </span>
                 </button>
               ))}
+              {createName && (
+                <CreateVariableOption
+                  name={createName}
+                  environmentName={activeEnv?.name ?? ''}
+                  index={filteredVars.length}
+                  active={suggestionIndex === filteredVars.length}
+                  onSelect={() => createVariableAndInsert(createName)}
+                  onHover={() => setSuggestionIndex(filteredVars.length)}
+                />
+              )}
             </div>
 
             <div className="flex shrink-0 items-center gap-3 border-t border-pm-border bg-pm-hover/40 px-3 py-1.5">
@@ -1345,8 +1439,10 @@ export default function HttpBodyEditor({
                       }
                       if (e.key === 'Escape') {
                         if (commitDebounceRef.current) clearTimeout(commitDebounceRef.current);
-                        if (sessionOpenValueRef.current !== tempVarValue) {
+                        // Nada gravado ainda: desistir não mexe no environment.
+                        if (committedInSessionRef.current && sessionOpenValueRef.current !== tempVarValue) {
                           commitEditingValue(editingKey, sessionOpenValueRef.current);
+                          if (envCleanAtOpenRef.current && activeEnv) markEnvironmentSynced(activeEnv.id);
                         }
                         setEditingKey(null);
                         setShowHistory(false);
@@ -1469,6 +1565,11 @@ export default function HttpBodyEditor({
       {/* ── Lista de duplicatas — componente à parte, só abre com Ctrl/Cmd+Click ── */}
       {duplicatePickerKey && duplicatePickerEntries.length > 0 && (
         <DuplicateVariablePicker
+          // Força remontar ao trocar de variável sem fechar antes (Ctrl+Click
+          // numa variável duplicada diferente enquanto a lista já está
+          // aberta) — sem a key, o React reaproveita a mesma instância e a
+          // busca/destaque do teclado ficavam da variável anterior.
+          key={duplicatePickerKey}
           variableKey={duplicatePickerKey}
           x={duplicatePickerCoords.x}
           y={duplicatePickerCoords.y}

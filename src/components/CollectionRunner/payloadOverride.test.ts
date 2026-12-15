@@ -20,6 +20,13 @@ describe('prettyBodyPreservingTemplates', () => {
     expect(prettyBodyPreservingTemplates('a=1&b={{x}}')).toBe('a=1&b={{x}}');
     expect(prettyBodyPreservingTemplates('{"broken": ')).toBe('{"broken": ');
   });
+
+  it('desiste em vez de arriscar corromper o body quando um valor do próprio usuário colide com a sentinela interna', () => {
+    // "90150017230" é exatamente a sentinela que a 1ª (e única) {{var}} usaria
+    // — sem a trava, a restauração ia achar este número em vez do token.
+    const withCollision = '{"a":"{{x}}","id":90150017230}';
+    expect(prettyBodyPreservingTemplates(withCollision)).toBe(withCollision);
+  });
 });
 
 describe('isBodyEdited', () => {
@@ -90,5 +97,26 @@ describe('applyEnvChanges', () => {
   it('does not overwrite target keys the step did not change', () => {
     const out = applyEnvChanges({ a: 'row-value' }, { a: 'env-value' }, { a: 'env-value' });
     expect(out).toEqual({ a: 'row-value' });
+  });
+});
+
+describe('números e chaves do payload ficam como foram digitados', () => {
+  it('Prettify não arredonda número grande, não muda 10.10 nem tira chave repetida', () => {
+    expect(prettyBodyPreservingTemplates('{"pnr":12345678901234567891,"price":10.10,"dup":1,"dup":2,"e":{},"l":[ ],"q":"a\\"{b}:,"}')).toBe(
+      '{\n  "pnr": 12345678901234567891,\n  "price": 10.10,\n  "dup": 1,\n  "dup": 2,\n  "e": {},\n  "l": [],\n  "q": "a\\"{b}:,"\n}'
+    );
+  });
+
+  it('mesmo formato do JSON.stringify(v, null, 2), com {{variáveis}}', () => {
+    const body = '{"a":[1,{"b":"{{x}}"}],"n":{{qtd}},"t":true}';
+    const viaStringify = JSON.stringify({ a: [1, { b: '{{x}}' }], n: 0, t: true }, null, 2).replace('"n": 0', '"n": {{qtd}}');
+    expect(prettyBodyPreservingTemplates(body)).toBe(viaStringify);
+  });
+
+  it('mudar só o fim de um número grande conta como edição (antes era ignorado no envio)', () => {
+    const original = '{"pnr": 12345678901234567890}';
+    const draft = '{"pnr": 12345678901234567891}';
+    expect(isBodyEdited(original, draft)).toBe(true);
+    expect(effectiveBodyOverride(original, draft)).toBe(draft);
   });
 });

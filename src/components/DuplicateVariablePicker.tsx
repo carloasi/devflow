@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Search } from 'lucide-react';
+import { clickLandsInside } from '@/lib/clickOutside';
 
 export interface DuplicateVariableEntry {
   index: number;
@@ -37,7 +38,6 @@ export function DuplicateVariablePicker({
   const ref = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
-  const [highlight, setHighlight] = useState(0);
 
   // Ordenado por descrição — entradas sem descrição vão pro final, pra
   // ajudar a diferenciar duplicatas quando cada uma tem seu próprio
@@ -52,6 +52,14 @@ export function DuplicateVariablePicker({
       return descA.localeCompare(descB);
     });
   }, [entries]);
+
+  // Começa destacada na entrada já em uso, não sempre na primeira da lista
+  // ordenada — sem isto, abrir a lista e apertar Enter sem tocar nas setas
+  // trocava a variável em uso pela primeira em ordem alfabética de descrição.
+  const [highlight, setHighlight] = useState(() => {
+    const pos = sortedEntries.findIndex(e => e.index === selectedIndex);
+    return pos >= 0 ? pos : 0;
+  });
 
   // Filtro por valor ou descrição — com muitas duplicatas (um valor por
   // ambiente/cliente) achar a certa rolando ficava lento.
@@ -75,9 +83,20 @@ export function DuplicateVariablePicker({
       ?.scrollIntoView({ block: 'nearest' });
   };
 
+  // A entrada em uso pode não ser a primeira visível (lista ordenada por
+  // descrição) — garante que ela já apareça na tela ao abrir, sem precisar
+  // rolar às cegas pra achar qual é a destacada.
+  useEffect(() => {
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-entry-pos="${highlight}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     const onMouseDown = (e: MouseEvent) => {
-      if (ref.current?.contains(e.target as Node)) return;
+      const el = ref.current;
+      if (!el || el.contains(e.target as Node) || clickLandsInside(el, e)) return;
       onClose();
     };
     const onKeyDown = (e: KeyboardEvent) => {

@@ -11,8 +11,15 @@ import React, {
 import { createPortal } from 'react-dom';
 import { History, Copy, Check, RotateCcw, X, Trash2, List } from 'lucide-react';
 import { useEnvironment } from '@/components/EnvironmentContext';
+import { creatableVariableName, CreateVariableOption, newVariable } from '@/components/variableCreate';
 import { QueryParam } from '@/app/types/QueryParam';
-import { getPathParameterValue, getLegacyStoredTabs } from '@/lib/utils';
+import { splitUrlTokens } from '@/lib/pathParams';
+import { insertVariable, type TokenTarget } from '@/lib/variableInsert';
+import { resolveForDisplay, variableStatus } from '@/lib/variableStatus';
+import { buildEnvMap } from '@/lib/envMap';
+import { DYNAMIC_VARIABLES } from '@/lib/resolveVariables';
+import { parseCurl, type ParsedCurlRequest } from '@/lib/curlParser';
+import { clickLandsInside } from '@/lib/clickOutside';
 import { DuplicateVariablePicker, DuplicateVariableEntry } from '../DuplicateVariablePicker';
 
 // O texto real do input fica transparente por baixo da camada visual
@@ -37,6 +44,37 @@ interface UrlInputProps {
   onPathParamsChange?: (params: QueryParam[]) => void;
   placeholder?: string;
   className?: string;
+  /** Colou um comando cURL: quem usa decide o que fazer com ele. Sem isto, cola como texto. */
+  onPasteCurl?: (request: ParsedCurlRequest) => void;
+  /**
+   * Tira espaço e quebra de linha das pontas do que se cola. Só pra URL: o
+   * mesmo componente é senha do Basic Auth, client secret, valor de header —
+   * campos onde um espaço nas pontas pode ser de propósito.
+   */
+  trimOnPaste?: boolean;
+}
+
+/**
+ * O nome fechado com "}" na busca da lista ("token}}"): quem digita
+ * {{token}} de memória continua digitando depois do "{{", e o resto cai na
+ * busca. null = ainda não fechou, ou o nome não serve (vazio, espaço, chave).
+ */
+export function closedVariableName(search: string): string | null {
+  const end = search.indexOf('}');
+  if (end < 0) return null;
+  const name = search.slice(0, end).trim();
+  return /^[^\s{}]+$/.test(name) ? name : null;
+}
+
+/** A key existe no environment, mas nenhuma entrada dela está habilitada. */
+function onlyDisabled(values: { key: string; enabled: boolean }[], key: string): boolean {
+  return !values.some(v => v.key === key && v.enabled) && values.some(v => v.key === key);
+}
+
+/** É um comando cURL (o que o "Copy as cURL" do navegador copia)? */
+export function looksLikeCurl(text: string): boolean {
+  // "$ curl …": como vem de documentação, com o prompt na frente.
+  return /^\s*(\$\s+)?curl(\.exe)?\s/i.test(text);
 }
 
 export const UrlInputWithVariables: React.FC<UrlInputProps> = ({
@@ -46,11 +84,14 @@ export const UrlInputWithVariables: React.FC<UrlInputProps> = ({
   onPathParamsChange,
   placeholder = 'Enter URL or paste text',
   className = '',
+  onPasteCurl,
+  trimOnPaste = false,
 }) => {
   const {
   activeEnv,
   updateEnvironment,
-  patchEnvironmentVariables,
+  setVariableValue,
+  markEnvironmentSynced,
   getPreviousVariableValue,
   recordPreviousVariableValue,
   seedPreviousVariableValueIfMissing,
@@ -76,15 +117,32 @@ export const UrlInputWithVariables: React.FC<UrlInputProps> = ({
   const [suggestionIndex, setSuggestionIndex]     = useState(0);
   const [showHistory, setShowHistory] = useState(false);
   const suggestionSearchRef = useRef<HTMLInputElement>(null);
+  // "token}}" digitado rápido: o 1º "}" já insere {{token}} e devolve o foco
+  // à URL, e o 2º caía nela ({{token}}}). Até este instante (relógio dos
+  // eventos, e.timeStamp), um "}" na URL é descartado — uma vez.
+  const swallowBraceUntilRef = useRef(0);
 
   // Filtra pelo campo de busca dedicado do dropdown, não mais pelo texto
   // digitado direto na URL (que fica livre pra edição normal enquanto o
   // menu está aberto).
-  const filteredVars = activeValues
-    .filter(v => v.enabled && v.key.toLowerCase().includes(suggestionQuery.toLowerCase()))
-    .map(v => ({ key: v.key, value: v.value }));
-
-  const [activeTabId, setActiveTabId] = useState<string>('');
+  // Uma linha por nome: com duas entradas habilitadas, a que vale é a
+  // primeira (buildEnvMap) — as duas na lista pareciam duas variáveis. As
+  // dinâmicas ({{$guid}}…) vêm no fim, salvo se o environment tiver uma com o
+  // mesmo nome, que ganha no envio.
+  const query = suggestionQuery.toLowerCase();
+  const envMapForList = buildEnvMap(activeValues);
+  const filteredVars: { key: string; value: string; dynamic?: boolean }[] = [
+    ...Object.entries(envMapForList).map(([key, value]) => ({ key, value })),
+    ...[...DYNAMIC_VARIABLES]
+      .filter(key => !(key in envMapForList))
+      .map(key => ({ key, value: 'dynamic', dynamic: true })),
+  ].filter(v => v.key.toLowerCase().includes(query));
+  // O nome buscado, quando não existe: vira a última opção ("Create …").
+  // Uma dinâmica já existe — criar "$guid" no environment a esconderia.
+  const createName = DYNAMIC_VARIABLES.has(suggestionQuery.trim())
+    ? null
+    : creatableVariableName(suggestionQuery, activeValues, !!activeEnv);
+  const optionCount = filteredVars.length + (createName ? 1 : 0);
 
   const [hoveredToken, setHoveredToken] = useState<{
     type: 'env' | 'path';
@@ -96,13 +154,14 @@ export const UrlInputWithVariables: React.FC<UrlInputProps> = ({
   const [editingToken, setEditingToken] = useState<{
     type: 'env' | 'path';
     key: string;
-    originalPart: string;
+    // O trecho clicado: é ele que a escolha na lista troca.
+    target: TokenTarget;
   } | null>(null);
   const [editCoords, setEditCoords]     = useState({ x: 0, y: 0 });
   // Token que a próxima escolha na lista deve SUBSTITUIR — preenchido ao
   // trocar do popover para a lista. Vazio = a escolha insere no cursor, que
   // é o comportamento de quando se digita "{{".
-  const replaceTargetRef = useRef<string | null>(null);
+  const replaceTargetRef = useRef<TokenTarget | null>(null);
   const [tempVarValue, setTempVarValue] = useState('');
 
   const [originalTokenValue, setOriginalTokenValue] = useState<string | undefined>(undefined);
@@ -119,13 +178,19 @@ export const UrlInputWithVariables: React.FC<UrlInputProps> = ({
   const [duplicatePickerKey, setDuplicatePickerKey] = useState<string | null>(null);
   const [duplicatePickerCoords, setDuplicatePickerCoords] = useState({ x: 0, y: 0 });
 
-  const envHistoryRef = useRef<Record<string, string>>({});
-  const historyEnvIdRef = useRef<string | undefined>(undefined);
-
-  const pathHistoryRef = useRef<Record<string, string>>({});
-  const historyTabIdRef = useRef<string | undefined>(undefined);
+  // Valor anterior de cada path param (o "histórico" dele no popover), a
+  // partir do que a aba tinha ao abrir. Um componente por aba (key na
+  // AppLayout), então não há troca de aba a acompanhar aqui.
+  const [initialPathHistory] = useState<Record<string, string>>(
+    () => Object.fromEntries((params || []).map(p => [p.key.trim(), p.value || '']))
+  );
+  const pathHistoryRef = useRef(initialPathHistory);
 
   const sessionOpenValueRef = useRef<string>('');
+  // Esc desfaz o que se digitou, mas a marca de "Unsaved changes" do
+  // environment só acende: depois de voltar ao valor de antes ela ficava
+  // acesa. Se ele estava sem alterações ao abrir, volta a ficar.
+  const envCleanAtOpenRef = useRef(false);
   const hasEditedInSessionRef = useRef(false);
 
   // Rect do token clicado — guardado à parte de `editCoords` pra dar pra
@@ -151,38 +216,6 @@ export const UrlInputWithVariables: React.FC<UrlInputProps> = ({
     }
   }, []);
 
-  useEffect(() => {
-    const stored = localStorage.getItem('postman_clone_active_tab') || '';
-    setActiveTabId(stored);
-
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === 'postman_clone_active_tab') {
-        setActiveTabId(e.newValue || '');
-      }
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, []);
-
-  useEffect(() => {
-  if (activeEnv?.id !== historyEnvIdRef.current) {
-    historyEnvIdRef.current = activeEnv?.id;
-    const map: Record<string, string> = {};
-    (activeEnv?.values || []).forEach(v => { map[v.key] = v.value; });
-    envHistoryRef.current = map;
-  }
-}, [activeEnv?.id]);
-
-useEffect(() => {
-  if (activeTabId !== historyTabIdRef.current) {
-    historyTabIdRef.current = activeTabId;
-    const map: Record<string, string> = {};
-    (params || []).forEach(p => { map[p.key.trim()] = p.value || ''; });
-    pathHistoryRef.current = map;
-  }
-}, [activeTabId]);
-
-  const abas = useMemo(() => getLegacyStoredTabs(), [activeTabId, params]);
 
   const pathParamsMap = useMemo(
     () => new Map((params || []).map(p => [p.key.trim().replace(/\s+/g, ''), p.value || ''])),
@@ -341,10 +374,15 @@ const handleTokenClick = (
   type: 'env' | 'path',
   key: string,
   currentValue: string,
-  originalPart: string
+  target: TokenTarget
 ) => {
   e.preventDefault();
   e.stopPropagation();
+
+  // {{$guid}} e as outras dinâmicas não têm valor pra editar: digitar ali
+  // criava "$guid" no environment, que passava a valer no lugar da dinâmica
+  // em todo envio. O hover já explica o que ela é.
+  if (type === 'env' && DYNAMIC_VARIABLES.has(key) && !activeValues.some(v => v.key === key)) return;
 
   // Ctrl/Cmd+Click numa variável de environment abre a lista de duplicatas
   // em vez do popover normal de edição — só faz sentido pra 'env' (path
@@ -354,23 +392,37 @@ const handleTokenClick = (
     return;
   }
 
+  openTokenEditor(e.currentTarget.getBoundingClientRect(), type, key, currentValue, target);
+};
+
+// Abre o editor rápido de um token ancorado num retângulo — o do token
+// clicado, ou o da lista de variáveis (variável recém-criada por ela).
+const openTokenEditor = (
+  rect: { top: number; bottom: number; left: number; right: number },
+  type: 'env' | 'path',
+  key: string,
+  currentValue: string,
+  target: TokenTarget
+) => {
   clearHoverTimeout();
   setHoveredToken(null);
 
-  const rect = e.currentTarget.getBoundingClientRect();
   editAnchorRectRef.current = { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right };
   setEditCoords({ x: rect.left, y: rect.bottom + 6 });
-  setEditingToken({ type, key, originalPart });
+  setEditingToken({ type, key, target });
 
-  let initialValue = currentValue;
-  if (type === 'path') {
-    const fromStore = !currentValue ? getPathParameterValue(abas, activeTabId, key) : '';
-    initialValue = currentValue || fromStore || '';
-  }
+  // Variável só com entradas desabilitadas: mostra o valor guardado (o
+  // campo fica travado até habilitar) — abrir vazio fazia a primeira tecla
+  // sobrescrever esse valor e habilitar a entrada sem aviso.
+  const disabledEntry = type === 'env' && !activeValues.some(v => v.key === key && v.enabled)
+    ? activeValues.find(v => v.key === key)
+    : undefined;
+  const initialValue = disabledEntry ? disabledEntry.value ?? '' : currentValue || '';
 
   setTempVarValue(initialValue);
   sessionOpenValueRef.current = initialValue;
   hasEditedInSessionRef.current = false;
+  envCleanAtOpenRef.current = type === 'env' && !!activeEnv && !activeEnv.isDirty;
 
   if (type === 'env' && activeEnv) {
     seedPreviousVariableValueIfMissing(key, initialValue);
@@ -386,27 +438,6 @@ const handleTokenClick = (
   setShowHistory(false);
 };
 
-  // Baseline de variáveis de environment: reseta só quando troca de environment,
-// não a cada abertura do editor rápido.
-useEffect(() => {
-  if (activeEnv?.id !== historyEnvIdRef.current) {
-    historyEnvIdRef.current = activeEnv?.id;
-    const map: Record<string, string> = {};
-    (activeEnv?.values || []).forEach(v => { map[v.key] = v.value; });
-    envHistoryRef.current = map;
-  }
-}, [activeEnv?.id]);
-
-// Baseline de path params: reseta só quando troca de aba.
-useEffect(() => {
-  if (activeTabId !== historyTabIdRef.current) {
-    historyTabIdRef.current = activeTabId;
-    const map: Record<string, string> = {};
-    (params || []).forEach(p => { map[p.key.trim()] = p.value || ''; });
-    pathHistoryRef.current = map;
-  }
-}, [activeTabId]);
-
   // ── Commit / debounce / flush ───────────────────────────────────────────
   // Ordem importante: commitEditingValue -> scheduleCommit -> flushPendingCommit
   // precisam existir ANTES de qualquer useEffect/handler que os referencie.
@@ -416,7 +447,9 @@ useEffect(() => {
 
     if (editingToken.type === 'env') {
       if (!activeEnv) return;
-      // patchEnvironmentVariables, e não updateEnvironment com o array
+      // Desabilitada: só grava depois de habilitar (ver editingDisabled).
+      if (onlyDisabled(activeEnv.values, editingToken.key)) return;
+      // setVariableValue, e não updateEnvironment com o array
       // remontado aqui. O jeito antigo tinha dois furos:
       //
       //   - `activeValues.map(v => v.key === key ? ...)` gravava em TODAS as
@@ -428,9 +461,10 @@ useEffect(() => {
       //     script do Runner, o painel de Environment, a outra variável da
       //     mesma URL).
       //
-      // previousMap vazio é de propósito: aqui a intenção é só gravar — não
-      // há key a remover, e nada a pular por "não mudou".
-      patchEnvironmentVariables(activeEnv.id, {}, { [editingToken.key]: newValue });
+      // E não patchEnvironmentVariables: aquele é o caminho dos scripts e não
+      // marca o environment como alterado — a edição feita aqui não acendia o
+      // "Unsaved changes". É o mesmo que o popover do body usa.
+      setVariableValue(activeEnv.id, editingToken.key, newValue);
     } else {
       if (!onPathParamsChange) return;
       const exists = params.some(p => p.key.trim() === editingToken.key.trim());
@@ -442,16 +476,21 @@ useEffect(() => {
           ];
       onPathParamsChange(nextParams);
     }
-  }, [editingToken, activeEnv, onPathParamsChange, params, patchEnvironmentVariables]);
+  }, [editingToken, activeEnv, onPathParamsChange, params, setVariableValue]);
+
+  const cancelPendingCommit = useCallback(() => {
+    if (commitDebounceRef.current) clearTimeout(commitDebounceRef.current);
+    commitDebounceRef.current = null;
+  }, []);
 
   // Salva conforme digita, com debounce de 250ms.
   const scheduleCommit = useCallback((newValue: string) => {
-    if (commitDebounceRef.current) clearTimeout(commitDebounceRef.current);
+    cancelPendingCommit();
     commitDebounceRef.current = setTimeout(() => {
       commitEditingValue(newValue);
       commitDebounceRef.current = null;
     }, 250);
-  }, [commitEditingValue]);
+  }, [commitEditingValue, cancelPendingCommit]);
 
   // Força o commit imediato do que estiver pendente (Enter, clique fora, etc).
   const flushPendingCommit = useCallback(() => {
@@ -462,11 +501,13 @@ useEffect(() => {
     }
   }, [commitEditingValue, tempVarValue]);
 
+  // Saiu da tela com algo por gravar (trocou de aba pelo teclado, que não
+  // passa pelo clique fora): grava antes de ir embora.
+  const flushRef = useRef(flushPendingCommit);
   useEffect(() => {
-    return () => {
-      if (commitDebounceRef.current) clearTimeout(commitDebounceRef.current);
-    };
-  }, []);
+    flushRef.current = flushPendingCommit;
+  }, [flushPendingCommit]);
+  useEffect(() => () => flushRef.current(), []);
 
   // Copia o nome sem os delimitadores: o que se cola noutro lugar é a chave,
   // e `{{` / `:` variam conforme onde ela vai ser usada.
@@ -491,11 +532,11 @@ useEffect(() => {
   }, []);
 
 const handleRestoreHistoryValue = useCallback((histValue: string) => {
-  if (commitDebounceRef.current) clearTimeout(commitDebounceRef.current);
+  cancelPendingCommit();
   markEditIfNeeded(histValue);
   setTempVarValue(histValue);
   commitEditingValue(histValue);
-}, [commitEditingValue, markEditIfNeeded]);
+}, [commitEditingValue, markEditIfNeeded, cancelPendingCommit]);
 
 // Limpar histórico só existe pra variável de environment: o "histórico" de
 // path param é só o valor anterior mantido localmente, sem lista pra apagar.
@@ -552,7 +593,8 @@ useLayoutEffect(() => {
 
   // Abre o dropdown de variáveis com o campo de busca focado — usado tanto
   // ao digitar "{{" quanto pelo atalho Ctrl+Space.
-  const openSuggestionsAt = (initialQuery: string) => {
+  const openSuggestionsAt = (initialQuery: string, target: TokenTarget | null = null) => {
+    replaceTargetRef.current = target;
     setSuggestionQuery(initialQuery);
     setSuggestionIndex(0);
     if (inputRef.current) {
@@ -573,62 +615,65 @@ useLayoutEffect(() => {
     // existente) também não deve reabrir o menu.
     if (showSuggestions || isDeletion) return;
 
-    const sel      = e.target.selectionStart || 0;
-    const before   = text.slice(0, sel);
-    const openIdx  = before.lastIndexOf('{{');
-    const closeIdx = before.lastIndexOf('}}');
-
-    if (openIdx !== -1 && openIdx > closeIdx) {
-      openSuggestionsAt(before.slice(openIdx + 2).trim());
+    // Abre só quando ESTA mudança acabou de formar o "{{". Antes abria a
+    // cada tecla enquanto houvesse um "{{" sem fechar antes do cursor: quem
+    // fechava a lista (Esc) pra escrever o nome à mão tinha a lista de volta,
+    // roubando o foco, na tecla seguinte. Pra reabrir ali: Ctrl+Space.
+    const sel    = e.target.selectionStart || 0;
+    const before = text.slice(0, sel);
+    if (before.endsWith('{{')) {
+      openSuggestionsAt('');
     }
   };
 
-  const selectSuggestion = (key: string) => {
-    if (!inputRef.current) return;
+  // Esc na lista: fecha e devolve o foco à URL, com o cursor onde estava —
+  // antes o foco ia pro <body> e era preciso clicar de novo na barra.
+  const dismissSuggestions = () => {
+    replaceTargetRef.current = null;
+    setShowSuggestions(false);
+    const input = inputRef.current;
+    if (!input) return;
+    const { selectionStart, selectionEnd } = input;
+    requestAnimationFrame(() => {
+      input.focus();
+      if (selectionStart !== null && selectionEnd !== null) input.setSelectionRange(selectionStart, selectionEnd);
+    });
+  };
 
-    // Veio do popover: troca aquele token pelo escolhido, em vez de inserir
-    // mais um. `originalPart` é o texto literal ("{{departureIda}}"), então
-    // a troca não depende de posição — que mudaria se a URL fosse editada.
-    const target = replaceTargetRef.current;
-    if (target) {
-      replaceTargetRef.current = null;
-      onChange(value.replace(target, `{{${key}}}`));
-      setShowSuggestions(false);
-      requestAnimationFrame(() => inputRef.current?.focus());
-      return;
-    }
-
-    const sel       = inputRef.current.selectionStart || 0;
-    const before    = value.slice(0, sel);
-    const after     = value.slice(sel);
-    const openIdx   = before.lastIndexOf('{{');
-    const newBefore = before.slice(0, openIdx) + `{{${key}}}`;
-    onChange(newBefore + after);
+  // Devolve onde a variável ficou na URL.
+  const selectSuggestion = (key: string): number => {
+    const caret = inputRef.current?.selectionStart ?? value.length;
+    const inserted = insertVariable(value, caret, key, replaceTargetRef.current);
+    replaceTargetRef.current = null;
+    if (inserted.value !== value) onChange(inserted.value);
     setShowSuggestions(false);
     requestAnimationFrame(() => {
       if (!inputRef.current) return;
       inputRef.current.focus();
-      const pos = newBefore.length;
-      inputRef.current.setSelectionRange(pos, pos);
+      inputRef.current.setSelectionRange(inserted.end, inserted.end);
     });
+    return inserted.start;
   };
 
   /**
    * Do popover de volta para a lista — mesma ideia do editor de corpo.
-   *
-   * Path param (`:nome`) não é variável de environment: ali a lista abre
-   * sem alvo, e escolher insere no cursor como de costume.
+   * A escolha troca o trecho clicado, seja {{variável}} ou `:param`.
    */
   const switchToVariableList = () => {
     if (!editingToken) return;
-    replaceTargetRef.current = editingToken.type === 'env' ? editingToken.originalPart : null;
     setEditingToken(null);
-    openSuggestionsAt('');
+    openSuggestionsAt('', editingToken.target);
   };
 
-  // Ctrl+Space (Cmd+Space no macOS) — abre manualmente o dropdown quando o
-  // cursor está logo depois de um "{{" ainda não fechado.
+  // Ctrl+Space (Cmd+Space no macOS) — abre a lista de variáveis: depois de um
+  // "{{" ainda não fechado completa ele; em outro ponto, insere no cursor.
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // Shift (e AltGr) vêm antes do "}" em vários teclados: não contam.
+    if (swallowBraceUntilRef.current && !['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'Dead'].includes(e.key)) {
+      const swallow = e.key === '}' && e.timeStamp < swallowBraceUntilRef.current;
+      swallowBraceUntilRef.current = 0;
+      if (swallow) { e.preventDefault(); return; }
+    }
     if (showSuggestions) return;
     if (!(e.ctrlKey || e.metaKey) || e.code !== 'Space') return;
 
@@ -637,10 +682,10 @@ useLayoutEffect(() => {
     const openIdx  = before.lastIndexOf('{{');
     const closeIdx = before.lastIndexOf('}}');
 
-    if (openIdx !== -1 && openIdx > closeIdx) {
-      e.preventDefault();
-      openSuggestionsAt(before.slice(openIdx + 2).trim());
-    }
+    e.preventDefault();
+    // Depois de um "{{" aberto, completa ele; em qualquer outro ponto, a
+    // escolha entra como {{nome}} no cursor (insertVariable).
+    openSuggestionsAt(openIdx !== -1 && openIdx > closeIdx ? before.slice(openIdx + 2).trim() : '');
   };
 
   // Mantém o item destacado visível ao navegar com ↑↓ — sem isso a lista não
@@ -653,24 +698,45 @@ useLayoutEffect(() => {
       ?.scrollIntoView({ block: 'nearest' });
   }, [suggestionIndex, showSuggestions]);
 
+  // "Create …" da lista: cria vazia no environment ativo, insere {{nome}}
+  // e abre o campo do valor ancorado onde a lista estava.
+  const createVariableAndInsert = (name: string) => {
+    if (!activeEnv) return;
+    updateEnvironment({ ...activeEnv, values: [...activeEnv.values, newVariable(name)] });
+    const { x, y } = suggestionsCoords;
+    const start = selectSuggestion(name);
+    openTokenEditor({ top: y, bottom: y, left: x, right: x }, 'env', name, '', { start, text: `{{${name}}}` });
+  };
+
   const handleSuggestionSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (filteredVars.length === 0) {
-      if (e.key === 'Escape') { e.preventDefault(); setShowSuggestions(false); }
+    if (optionCount === 0) {
+      if (e.key === 'Escape') { e.preventDefault(); dismissSuggestions(); }
       return;
     }
-    if (e.key === 'ArrowDown') { e.preventDefault(); setSuggestionIndex(i => (i + 1) % filteredVars.length); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); setSuggestionIndex(i => (i - 1 + filteredVars.length) % filteredVars.length); }
-    else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); selectSuggestion(filteredVars[suggestionIndex].key); }
-    else if (e.key === 'Escape') { e.preventDefault(); setShowSuggestions(false); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); setSuggestionIndex(i => (i + 1) % optionCount); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setSuggestionIndex(i => (i - 1 + optionCount) % optionCount); }
+    else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      const index = Math.min(suggestionIndex, optionCount - 1);
+      if (index < filteredVars.length) selectSuggestion(filteredVars[index].key);
+      else if (createName) createVariableAndInsert(createName);
+    }
+    else if (e.key === 'Escape') { e.preventDefault(); dismissSuggestions(); }
   };
 
   useEffect(() => {
+    // A lista de variáveis (suggestionsRef) tem overflow-y-auto, e a barra de
+    // rolagem nativa do WebView2 no Windows não conta como um nó do DOM pra
+    // `contains` — o clique nela chegava com e.target fora dos três refs.
     const fn = (e: MouseEvent) => {
       const t = e.target as Node;
       if (
         !containerRef.current?.contains(t) &&
         !editModalRef.current?.contains(t) &&
-        !suggestionsRef.current?.contains(t)
+        !suggestionsRef.current?.contains(t) &&
+        !clickLandsInside(containerRef.current, e) &&
+        !clickLandsInside(editModalRef.current, e) &&
+        !clickLandsInside(suggestionsRef.current, e)
       ) {
         setShowSuggestions(false);
         if (editingToken) {
@@ -692,7 +758,7 @@ useLayoutEffect(() => {
       );
     }
 
-    const parts = value.split(/(\{\{[^{}]+\}\}|\/:[a-zA-Z0-9_]+)/g);
+    const parts = splitUrlTokens(value);
 
     // ── Respiro visual em volta das variáveis ──────────────────────────────
     // Esta camada fica POR CIMA de um <input> transparente, então cada
@@ -736,21 +802,25 @@ useLayoutEffect(() => {
       <div className="flex h-full flex-nowrap items-center">
         {parts.map((part, index) => {
           const isEnvVar    = part.startsWith('{{') && part.endsWith('}}');
-          const isPathParam = !isEnvVar && /^\/:[a-zA-Z0-9_]+$/.test(part);
+          const isPathParam = isPathToken(index);
+          const start = parts.slice(0, index).join('').length;
 
           if (isEnvVar) {
             const key      = part.replace(/[{}]/g, '').trim();
             const envVar   = activeValues.find(v => v.key === key && v.enabled);
             const resolved = envVar ? envVar.value : undefined;
-            const found    = !!envVar;
-            const hasValue = found && !!resolved?.trim();
+            // Cor e tooltip pela regra do envio: dinâmica resolve, valor com
+            // outra variável só resolve se a de dentro existir, desabilitada
+            // e vazia dizem o que são (ver lib/variableStatus).
+            const status   = variableStatus(key, activeValues, activeEnv?.name);
+            const hasValue = status.ok;
 
             return (
               <span
                 key={index}
-                onMouseEnter={e => handleMouseEnter(e, 'env', key, resolved?.trim() ? resolved : 'Not defined', hasValue)}
+                onMouseEnter={e => handleMouseEnter(e, 'env', key, status.text, hasValue)}
                 onMouseLeave={handleMouseLeave}
-                onClick={e => handleTokenClick(e, 'env', key, resolved ?? '', part)}
+                onClick={e => handleTokenClick(e, 'env', key, resolved ?? '', { start, text: part })}
                 // whitespace-pre, não nowrap: nowrap colapsa espaços repetidos,
                 // e "{{  nome  }}" perderia largura do mesmo jeito.
                 className={`relative pointer-events-auto mr-0 inline-flex cursor-pointer whitespace-pre rounded-[3px] py-[1px] px-0 font-mono text-[12px] font-semibold leading-[1.0] outline-[1px] transition-colors ${
@@ -772,24 +842,16 @@ useLayoutEffect(() => {
 
           if (isPathParam) {
             const key       = part.replace(/^\/:/, '').trim().replace(/\s+/g, '');
-            const fromProps = pathParamsMap.get(key);
-            const fromStore = getPathParameterValue(abas, activeTabId, key);
-            const pathValue = fromProps !== undefined ? fromProps : (fromStore || '');
+            const pathValue = pathParamsMap.get(key) ?? '';
 
             // O valor do path param pode conter {{variavel}} de environment
             // (ex: :quoteNumber = {{recordLocator}}) — resolve pra mostrar o
             // valor real no hover, e marca como sem valor se alguma variável
             // não existir no environment ativo.
-            let hasUnresolvedVar = false;
-            const resolvedPathValue = (pathValue || '').replace(/\{\{([^{}]+)\}\}/g, (match, rawKey: string) => {
-              const envVar = activeValues.find(v => v.key === rawKey.trim() && v.enabled);
-              if (!envVar || !envVar.value?.trim()) {
-                hasUnresolvedVar = true;
-                return match;
-              }
-              return envVar.value;
-            });
-            const hasValue  = !!resolvedPathValue.trim() && !hasUnresolvedVar;
+            // Mesma regra do envio (várias passadas, dinâmicas contam).
+            const display = resolveForDisplay(pathValue || '', buildEnvMap(activeValues));
+            const resolvedPathValue = display.text;
+            const hasValue  = !!resolvedPathValue.trim() && display.missing.length === 0;
 
             return (
               <div key={index} className="inline-flex items-center">
@@ -800,9 +862,9 @@ useLayoutEffect(() => {
                   /
                 </span>
                 <span
-                  onMouseEnter={e => handleMouseEnter(e, 'path', key, resolvedPathValue || `Sem valor para :${key}`, hasValue)}
+                  onMouseEnter={e => handleMouseEnter(e, 'path', key, resolvedPathValue || `No value for :${key}`, hasValue)}
                   onMouseLeave={handleMouseLeave}
-                  onClick={e => handleTokenClick(e, 'path', key, pathValue || '', part)}
+                  onClick={e => handleTokenClick(e, 'path', key, pathValue || '', { start: start + 1, text: part.slice(1) })}
                   className={`relative pointer-events-auto inline-flex cursor-pointer whitespace-nowrap rounded-[3px] py-[1px] px-0 font-mono text-[12px] font-semibold leading-[1.0] outline-[1px] transition-colors ${
                     hasValue
                       ? 'bg-[rgba(209,154,102,0.12)] text-[#3c89e0] outline-[rgba(60,137,224,0.35)] hover:bg-[rgba(209,154,102,0.18)]'
@@ -819,9 +881,19 @@ useLayoutEffect(() => {
         })}
       </div>
     );
-  }, [value, activeValues, placeholder, abas, activeTabId, pathParamsMap, editingToken, handleMouseLeave]);
+  }, [value, activeValues, activeEnv?.name, placeholder, pathParamsMap, editingToken, handleMouseLeave]);
 
   const hasChangedToken = originalTokenValue !== undefined && originalTokenValue !== tempVarValue;
+
+  // Popover aberto numa variável que só tem entradas desabilitadas: o valor
+  // aparece, travado, com um "Enable" — derivado do environment, então
+  // habilitar (aqui ou no painel) destrava sozinho.
+  const editingDisabled = editingToken?.type === 'env' && !!activeEnv && onlyDisabled(activeValues, editingToken.key);
+  const enableEditingVariable = () => {
+    if (!editingToken) return;
+    const index = activeValues.findIndex(v => v.key === editingToken.key);
+    if (index !== -1) handleSelectDuplicate(editingToken.key, index);
+  };
 
   // Entradas mostradas no DuplicateVariablePicker (aberto via Ctrl+Click),
   // mesmo padrão do HttpBodyEditor.tsx.
@@ -861,12 +933,45 @@ useLayoutEffect(() => {
           value={value}
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
+          // Colar um cURL inteiro na barra virava a URL "curl -X POST '…'".
+          // Quem usa decide o que fazer com a request lida (a AppLayout abre
+          // numa aba nova, como o Import cURL).
+          onPaste={e => {
+            const text = e.clipboardData.getData('text');
+            if (onPasteCurl && looksLikeCurl(text)) {
+              let parsed: ParsedCurlRequest | null = null;
+              try { parsed = parseCurl(text); } catch { parsed = null; }
+              if (parsed?.url) {
+                e.preventDefault();
+                onPasteCurl(parsed);
+                return;
+              }
+            }
+            // URL copiada de documento ou terminal vem com espaço/quebra nas
+            // pontas: o do fim ia pro valor do último query param ("x=1%20").
+            if (!trimOnPaste) return;
+            const trimmed = text.trim();
+            if (trimmed === text || !trimmed) return;
+            e.preventDefault();
+            const input = e.currentTarget;
+            const start = input.selectionStart ?? value.length;
+            const end = input.selectionEnd ?? start;
+            onChange(value.slice(0, start) + trimmed + value.slice(end));
+            const caret = start + trimmed.length;
+            requestAnimationFrame(() => inputRef.current?.setSelectionRange(caret, caret));
+          }}
           onScroll={syncScroll}
           // Movimentos de cursor que não mudam o valor (setas, Home/End,
           // clique, seleção) também podem rolar o input sem `scroll`.
           onSelect={syncScrollSoon}
           onMouseUp={syncScrollSoon}
           onMouseDown={() => {
+            // Clicar na URL com a lista aberta fecha a lista: senão a escolha
+            // entrava no ponto novo do cursor e o "{{" digitado ficava solto.
+            if (showSuggestions) {
+              replaceTargetRef.current = null;
+              setShowSuggestions(false);
+            }
             isSelectingRef.current = true;
             setSelectingVisuals(true);
             clearHoverTimeout();
@@ -915,6 +1020,16 @@ useLayoutEffect(() => {
                 value={suggestionQuery}
                 placeholder="Search variable..."
                 onChange={e => {
+                  // "token}}" digitado de memória: insere {{token}} — existindo
+                  // ou não (sem existir, fica vermelho e o clique cria).
+                  const closed = closedVariableName(e.target.value);
+                  if (closed) {
+                    // Fechou com um "}" só: o segundo ainda está a caminho.
+                    const rest = e.target.value.slice(e.target.value.indexOf('}'));
+                    swallowBraceUntilRef.current = rest === '}' ? e.timeStamp + 1000 : 0;
+                    selectSuggestion(closed);
+                    return;
+                  }
                   setSuggestionQuery(e.target.value);
                   setSuggestionIndex(0);
                 }}
@@ -939,9 +1054,18 @@ useLayoutEffect(() => {
                     idx === suggestionIndex ? 'bg-[rgba(60,137,224,0.08)]' : 'bg-transparent'
                   }`}
                 >
-                  <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded border border-[rgba(76,175,80,0.3)] bg-[rgba(76,139,175,0.12)] text-[10px] font-extrabold text-[#4caf70]">
-                    E
-                  </span>
+                  {v.dynamic ? (
+                    <span
+                      title="Dynamic variable — a new value on each send"
+                      className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded border border-[rgba(198,120,221,0.3)] bg-[rgba(198,120,221,0.12)] text-[10px] font-extrabold text-[#c678dd]"
+                    >
+                      D
+                    </span>
+                  ) : (
+                    <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded border border-[rgba(76,175,80,0.3)] bg-[rgba(76,139,175,0.12)] text-[10px] font-extrabold text-[#4caf70]">
+                      E
+                    </span>
+                  )}
 
                   <span className="flex-1 overflow-hidden text-ellipsis whitespace-nowrap font-mono text-[12px] text-pm-text">
                     {v.key}
@@ -949,13 +1073,23 @@ useLayoutEffect(() => {
 
                   <span
                     className={`max-w-[110px] overflow-hidden text-ellipsis whitespace-nowrap font-mono text-[11px] font-semibold ${
-                      v.value ? 'text-[rgb(60,137,224)]' : 'text-pm-text-muted'
+                      v.value && !v.dynamic ? 'text-[rgb(60,137,224)]' : 'text-pm-text-muted'
                     }`}
                   >
                     {v.value || 'no value'}
                   </span>
                 </button>
               ))}
+              {createName && (
+                <CreateVariableOption
+                  name={createName}
+                  environmentName={activeEnv?.name ?? ''}
+                  index={filteredVars.length}
+                  active={suggestionIndex === filteredVars.length}
+                  onSelect={() => createVariableAndInsert(createName)}
+                  onHover={() => setSuggestionIndex(filteredVars.length)}
+                />
+              )}
             </div>
 
             <div className="flex shrink-0 items-center gap-3 border-t border-pm-border bg-pm-hover/40 px-3 py-1.5">
@@ -1067,6 +1201,18 @@ useLayoutEffect(() => {
             </div>
 
             <div className="flex flex-col gap-1.5 p-3">
+            {editingDisabled && (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-300">
+                <span>Disabled in {activeEnv?.name} — not sent</span>
+                <button
+                  type="button"
+                  onClick={enableEditingVariable}
+                  className="shrink-0 rounded px-1.5 py-0.5 font-semibold text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+                >
+                  Enable
+                </button>
+              </div>
+            )}
             <div className="flex items-center gap-1.5">
               <div className="group/valuefield inline-grid flex-1 min-w-0 grid-cols-1 items-center">
                 <span className="col-start-1 row-start-1 h-[32px] w-[290px] overflow-hidden whitespace-nowrap px-2.5 opacity-0 font-mono text-[12px]">
@@ -1077,6 +1223,8 @@ useLayoutEffect(() => {
                   type="text"
                   value={tempVarValue}
                   autoFocus
+                  readOnly={editingDisabled}
+                  title={editingDisabled ? 'Enable the variable to edit its value' : undefined}
                   onChange={e => {
                     const next = e.target.value;
                     setTempVarValue(next);
@@ -1089,9 +1237,10 @@ useLayoutEffect(() => {
                       setEditingToken(null);
                     }
                     if (e.key === 'Escape') {
-                      if (commitDebounceRef.current) clearTimeout(commitDebounceRef.current);
+                      cancelPendingCommit();
                       if (sessionOpenValueRef.current !== tempVarValue) {
                         commitEditingValue(sessionOpenValueRef.current);
+                        if (envCleanAtOpenRef.current && activeEnv) markEnvironmentSynced(activeEnv.id);
                       }
                       setEditingToken(null);
                     }
@@ -1107,11 +1256,11 @@ useLayoutEffect(() => {
                   }}
                 />
 
-                {tempVarValue && (
+                {tempVarValue && !editingDisabled && (
                   <button
                     type="button"
                     onClick={() => {
-                      if (commitDebounceRef.current) clearTimeout(commitDebounceRef.current);
+                      cancelPendingCommit();
                       markEditIfNeeded('');
                       setTempVarValue('');
                       commitEditingValue('');
@@ -1207,7 +1356,7 @@ useLayoutEffect(() => {
                             )}
                           </button>
 
-                          {isDifferentFromCurrent && (
+                          {isDifferentFromCurrent && !editingDisabled && (
                             <button
                               type="button"
                               onClick={() => handleRestoreHistoryValue(histValue)}
@@ -1243,6 +1392,9 @@ useLayoutEffect(() => {
       {/* ── Lista de duplicatas — componente à parte, só abre com Ctrl/Cmd+Click ── */}
       {duplicatePickerKey && duplicatePickerEntries.length > 0 && (
         <DuplicateVariablePicker
+          // Mesmo motivo do HttpBodyEditor.tsx: força remontar ao trocar de
+          // variável sem fechar antes, senão busca/destaque ficam da anterior.
+          key={duplicatePickerKey}
           variableKey={duplicatePickerKey}
           x={duplicatePickerCoords.x}
           y={duplicatePickerCoords.y}

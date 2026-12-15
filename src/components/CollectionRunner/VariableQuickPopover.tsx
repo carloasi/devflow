@@ -4,13 +4,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom'
 import { Copy, Check, History, RotateCcw, Trash2, List, ChevronLeft, Search, X } from 'lucide-react'
 import { useEnvironment } from '@/components/EnvironmentContext'
+import { clickLandsInside } from '@/lib/clickOutside'
+import { buildEnvMap } from '@/lib/envMap'
 
 // ─────────────────────────────────────────────────────────────────────────
 // Mesmo popover de variável de environment que a URL/body da REQUEST abrem
-// (ver UrlInputWithVariables/HttpBodyEditor) — agora também no chip da URL
-// do Runner (VariableText), que até aqui só abria a caixinha simples de
-// "trocar o valor" (VariableEditRow, que continua existindo pros chips do
-// Payload/Response em JsonBlock — não pedido pra mudar).
+// (ver UrlInputWithVariables/HttpBodyEditor), no Runner: nas {{variáveis}} da
+// URL (VariableText) e do Payload (JsonBlock).
 //
 // Um popover novo, e não o reaproveitamento do de lá: aquele vive dentro de
 // UrlInputWithVariables inteiro acoplado ao debounce/commit de quem digita
@@ -82,10 +82,14 @@ export function VariableQuickPopover({
   const [view, setView] = useState<'edit' | 'list'>('edit')
   const [listSearch, setListSearch] = useState('')
 
-  const viewEnvVariables = useMemo(
-    () => environments.find(e => e.id === viewEnvId)?.values.filter(v => v.enabled && v.key) ?? [],
-    [environments, viewEnvId]
-  )
+  // Uma linha por nome (buildEnvMap: a 1ª entrada habilitada vence, igual ao
+  // envio) — senão uma key com duas entradas habilitadas (estado ambíguo que
+  // o app já prevê, ver findAmbiguousKeys) aparecia duas vezes na lista,
+  // como duas variáveis diferentes.
+  const viewEnvVariables = useMemo(() => {
+    const env = environments.find(e => e.id === viewEnvId)
+    return Object.entries(buildEnvMap(env?.values)).map(([key, value]) => ({ key, value }))
+  }, [environments, viewEnvId])
   const filteredListVariables = useMemo(() => {
     const q = listSearch.toLowerCase().trim()
     if (!q) return viewEnvVariables
@@ -133,13 +137,19 @@ export function VariableQuickPopover({
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (!popoverRef.current?.contains(e.target as Node)) onClose()
+      const el = popoverRef.current
+      if (!el || el.contains(e.target as Node) || clickLandsInside(el, e)) return
+      // Grava antes de fechar: o campo some da tela antes de perder o foco, o
+      // onBlur não chega a rodar, e o valor digitado se perdia. (commit não
+      // faz nada se o valor não mudou.) Pra descartar, Esc.
+      commit(draft)
+      onClose()
     }
     // mousedown, não click: fecha ANTES do clique em outro chip terminar,
     // senão o segundo clique abriria e esta instância fecharia por cima.
     document.addEventListener('mousedown', handleClickOutside)
     return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [onClose])
+  }, [onClose, commit, draft])
 
   const historyList = getVariableValueHistory(varKey)
 
@@ -181,6 +191,9 @@ export function VariableQuickPopover({
   return createPortal(
     <div
       ref={popoverRef}
+      // O Runner não fecha com Esc enquanto isto estiver aberto, mesmo com o
+      // foco num botão daqui (ver onEscapeKeyDown do painel).
+      data-reports-open="true"
       style={{ left: coords.x, top: coords.y }}
       className="fixed z-[100000] w-fit min-w-[300px] max-w-[90vw] overflow-hidden rounded-lg border border-pm-border bg-pm-surface font-sans shadow-[0_12px_36px_rgba(0,0,0,0.6)] animate-in fade-in zoom-in-95 duration-150"
       onClick={e => e.stopPropagation()}
@@ -204,7 +217,11 @@ export function VariableQuickPopover({
             title="View or edit this variable in another environment"
             className="min-w-0 max-w-[140px] bg-transparent text-[11px] text-pm-text-muted outline-none cursor-pointer hover:text-pm-text-secondary"
           >
-            {environments.length === 0 && <option value="">No environment</option>}
+            {/* Runner sem environment: sem esta opção o seletor mostrava o
+                primeiro da lista, e o que se digitasse não ia pra lugar nenhum. */}
+            {(environments.length === 0 || !viewEnvId) && (
+              <option value="" disabled>{environments.length === 0 ? 'No environment' : 'Choose an environment'}</option>
+            )}
             {environments.map(env => (
               <option key={env.id} value={env.id} className="bg-pm-surface text-pm-text">
                 {env.name}
@@ -268,7 +285,7 @@ export function VariableQuickPopover({
             )}
             {filteredListVariables.map(v => (
               <button
-                key={v.id}
+                key={v.key}
                 type="button"
                 onClick={() => onReplaceWith?.(v.key)}
                 title={`Use {{${v.key}}} here instead`}
@@ -300,7 +317,8 @@ export function VariableQuickPopover({
                   onClose()
                 }
               }}
-              placeholder="(empty)"
+              disabled={!viewEnvId}
+              placeholder={viewEnvId ? '(empty)' : 'Choose an environment to edit it'}
               spellCheck={false}
               className={`w-full h-[32px] rounded-md border border-pm-border bg-pm-hover px-2.5 font-mono text-[12px] text-pm-text outline-none focus:border-[#3c89e0]/50 transition-colors ${
                 draft ? 'pr-7' : ''
