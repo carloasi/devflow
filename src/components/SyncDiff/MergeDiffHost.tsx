@@ -114,8 +114,11 @@ function FieldDiff({
         onPicks={setPicks}
         onManualText={setManual}
         onBackToBoxes={() => {
+          // `picks` não é tocado pela edição à mão (só `manualText` muda) —
+          // sair do modo manual deve voltar pra ELE, não pro automático de
+          // novo (senão uma marcação já feita — "aceitar os dois", por
+          // exemplo — sumia sem aviso).
           setManual(null)
-          setPicks(defaultPicks(chunks))
         }}
       />
     </div>

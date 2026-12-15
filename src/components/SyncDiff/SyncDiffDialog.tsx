@@ -853,6 +853,12 @@ export function SyncDiffDialog({
   // campo ou escolher um lado nesse meio-tempo cancela o preenchimento —
   // vale o que a pessoa fez.
   const pendingMerges = useRef(new Set<string>())
+  // Última marcação conhecida de cada campo (chave markKey) ANTES de entrar
+  // no modo manual — editar à mão limpa `fieldPicks[key]` (editField passa
+  // por setDraft, que descarta as marcas do campo). "Voltar às caixinhas"
+  // restaura daqui, em vez de recair pro automático (defaultPicks) e perder
+  // uma escolha que a pessoa já tinha feito (ex.: "aceitar os dois").
+  const lastPicksRef = useRef<Record<string, ChunkPick[]>>({})
   // Conflitos em que a pessoa escolheu um lado (inclusive Minha, que já é
   // como o item começa). Sem todos decididos, o Apply não sai.
   const [decided, setDecided] = useState<ReadonlySet<string>>(new Set())
@@ -874,6 +880,7 @@ export function SyncDiffDialog({
     setMergeMarks({})
     setFieldPicks({})
     setManualFields(new Set())
+    lastPicksRef.current = {}
   }
 
   const drag = useDraggableDialog()
@@ -1278,6 +1285,7 @@ export function SyncDiffDialog({
       ? null
       : fieldPicks[key]?.picks ??
         (draft === undefined ? sidePicks(chunks, choice === 'mine' ? 'mine' : 'theirs') : inferPicks(chunks, draft))
+    if (picks) lastPicksRef.current[key] = picks
     const manualText = draft ?? (choice === 'mine' ? local : diffableText(field.remote))
     return (
       <ThreeWayMergeView
@@ -1289,7 +1297,7 @@ export function SyncDiffDialog({
         crlf={crlf}
         onPicks={next => pickChunks(node, field.field, chunks, next, crlf)}
         onManualText={text => editMergeResult(node, field.field, text)}
-        onBackToBoxes={() => pickChunks(node, field.field, chunks, defaultPicks(chunks), crlf)}      />
+        onBackToBoxes={() => pickChunks(node, field.field, chunks, lastPicksRef.current[key] ?? defaultPicks(chunks), crlf)}      />
     )
   }
 
