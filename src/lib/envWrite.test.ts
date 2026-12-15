@@ -132,6 +132,28 @@ describe('detectEnvLosses', () => {
     expect(detectEnvLosses(vals, { baseUrl: 'homolog' }, {})).toEqual([])
   })
 
+  // Sem nenhuma habilitada, applyEnvPatch reativa e SOBRESCREVE a primeira
+  // entrada com aquela key — mesmo com um valor novo não vazio, o valor
+  // antigo (guardado) é destruído de vez. Antes disso não gerava nenhum
+  // aviso, porque o código só procurava a entrada HABILITADA pra decidir se
+  // algo se perdeu.
+  it('avisa quando reativa (e sobrescreve) a unica entrada, desabilitada, da key', () => {
+    const vals = [val({ key: 'token', value: 'valor-guardado', enabled: false })]
+    expect(detectEnvLosses(vals, {}, { token: 'valor-novo' })).toEqual([
+      { kind: 'overwritten', key: 'token', previous: 'valor-guardado' },
+    ])
+  })
+
+  it('nao avisa se o valor reativado for igual ao que ja estava guardado', () => {
+    const vals = [val({ key: 'token', value: 'mesmo', enabled: false })]
+    expect(detectEnvLosses(vals, {}, { token: 'mesmo' })).toEqual([])
+  })
+
+  it('nao avisa reativando uma desabilitada vazia', () => {
+    const vals = [val({ key: 'token', value: '', enabled: false })]
+    expect(detectEnvLosses(vals, {}, { token: 'valor-novo' })).toEqual([])
+  })
+
   it('nao altera a lista que recebeu', () => {
     const vals = [val({ key: 'token', value: 'abc' })]
     const copia = JSON.parse(JSON.stringify(vals))

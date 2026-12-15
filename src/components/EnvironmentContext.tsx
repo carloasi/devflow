@@ -173,7 +173,7 @@ const patchEnvironmentVariables = useCallback(
         // O console do navegador é o piso: vale mesmo quando quem chamou não
         // passou reporter, e leva os dois mapas inteiros pra inspeção.
         console.warn(
-          `[env] "${loss.key}" ${loss.kind === 'removed' ? 'REMOVIDA de' : 'ESVAZIADA em'} ` +
+          `[env] "${loss.key}" ${loss.kind === 'removed' ? 'REMOVIDA de' : loss.kind === 'blanked' ? 'ESVAZIADA em' : 'SOBRESCRITA (reativada) em'} ` +
             `"${alvo.name}" — valor perdido: ${JSON.stringify(loss.previous)}. ` +
             `Mapa antes: ${Object.keys(previousEnvMap).length} keys, depois: ${Object.keys(currentEnvMap).length}.`,
           { antes: previousEnvMap, depois: currentEnvMap }

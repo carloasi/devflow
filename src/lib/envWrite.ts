@@ -21,8 +21,10 @@ import type { EnvironmentValue } from '@/app/types/Environment';
 // ─────────────────────────────────────────────────────────────────────────
 
 export interface EnvLoss {
-  /** removed = a entrada saiu; blanked = o valor virou vazio. */
-  kind: 'removed' | 'blanked';
+  /** removed = a entrada saiu; blanked = o valor virou vazio; overwritten =
+   *  reativou a única entrada (desabilitada) da key, destruindo o valor
+   *  guardado nela — mesmo quando o valor novo não é vazio. */
+  kind: 'removed' | 'blanked' | 'overwritten';
   key: string;
   /** O que havia antes — o que se perdeu. */
   previous: string;
@@ -104,10 +106,24 @@ export function detectEnvLosses(
   for (const [key, value] of Object.entries(currentMap)) {
     if (previousMap[key] === value) continue;
     const entry = values.find(v => v.key === key && v.enabled);
-    // Apagar o conteúdo é tão destrutivo quanto remover a entrada, e na tela
-    // dá no mesmo: a {{variavel}} fica vermelha. Anuncia igual.
-    if (entry && entry.value.trim() && !String(value).trim()) {
-      losses.push({ kind: 'blanked', key, previous: entry.value });
+    if (entry) {
+      // Apagar o conteúdo é tão destrutivo quanto remover a entrada, e na
+      // tela dá no mesmo: a {{variavel}} fica vermelha. Anuncia igual.
+      if (entry.value.trim() && !String(value).trim()) {
+        losses.push({ kind: 'blanked', key, previous: entry.value });
+      }
+      continue;
+    }
+
+    // Nenhuma habilitada: applyEnvPatch reativa a PRIMEIRA entrada com essa
+    // key (se existir), sobrescrevendo o valor dela de vez — mesmo que o
+    // valor novo não seja vazio. Diferente da já habilitada (que muda o
+    // tempo todo por script, sem aviso — ver comentário acima), a
+    // desabilitada existe pra guardar algo à parte; perdê-la sem avisar é
+    // o mesmo problema do caso 'removed' acima, só que pelo lado da escrita.
+    const disabled = values.find(v => v.key === key);
+    if (disabled && disabled.value.trim() && disabled.value !== String(value)) {
+      losses.push({ kind: 'overwritten', key, previous: disabled.value });
     }
   }
 

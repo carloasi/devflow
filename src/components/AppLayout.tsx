@@ -3257,7 +3257,7 @@ const syncEnvToGlobal = useCallback((
   // problema é só ele ser invisível. O Console do app registra quem apagou,
   // o que havia, e em qual request — sem precisar abrir o DevTools.
   patchEnvironmentVariables(envId, previousEnvMap, currentEnvMap, loss => {
-    const acao = loss.kind === 'removed' ? 'deleted' : 'emptied';
+    const acao = loss.kind === 'removed' ? 'deleted' : loss.kind === 'blanked' ? 'emptied' : 'overwrote';
     pushLog(
       'warn',
       `Script ${acao} {{${loss.key}}}`,
@@ -3269,7 +3269,9 @@ const syncEnvToGlobal = useCallback((
           `Environment: ${activeEnv?.name ?? '?'}\n` +
           (loss.kind === 'removed'
             ? 'The script called pm.environment.unset() — or returned an env map without this key.'
-            : 'The script wrote an empty value over it.'),
+            : loss.kind === 'blanked'
+              ? 'The script wrote an empty value over it.'
+              : 'The script set this variable while every entry with this key was disabled — the disabled value was replaced for good.'),
       }
     );
   });
@@ -6630,7 +6632,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
   const handleMcpApplyEnvironmentChanges = useCallback(
     async (environmentId: string, before: Record<string, string>, after: Record<string, string>, requestName: string) => {
       patchEnvironmentVariables(environmentId, before, after, loss => {
-        const acao = loss.kind === 'removed' ? 'deleted' : 'emptied';
+        const acao = loss.kind === 'removed' ? 'deleted' : loss.kind === 'blanked' ? 'emptied' : 'overwrote';
         pushLog('warn', `Script ${acao} {{${loss.key}}} (run by Claude via MCP)`, {
           requestName,
           source: 'script',
@@ -6638,7 +6640,9 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
             `Value lost: ${lostValueText(loss.key, loss.previous)}\n` +
             (loss.kind === 'removed'
               ? 'The script called pm.environment.unset() — or returned an env map without this key.'
-              : 'The script wrote an empty value over it.'),
+              : loss.kind === 'blanked'
+                ? 'The script wrote an empty value over it.'
+                : 'The script set this variable while every entry with this key was disabled — the disabled value was replaced for good.'),
         });
       });
     },
