@@ -9,7 +9,7 @@ import React, {
   useCallback,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { History, Copy, Check, RotateCcw, X, Trash2, List } from 'lucide-react';
+import { History, Copy, Check, RotateCcw, X, Trash2, List, Eye, EyeOff } from 'lucide-react';
 import { useEnvironment } from '@/components/EnvironmentContext';
 import { creatableVariableName, CreateVariableOption, newVariable } from '@/components/variableCreate';
 import { QueryParam } from '@/app/types/QueryParam';
@@ -116,6 +116,9 @@ export const UrlInputWithVariables: React.FC<UrlInputProps> = ({
   const [suggestionQuery, setSuggestionQuery]     = useState('');
   const [suggestionIndex, setSuggestionIndex]     = useState(0);
   const [showHistory, setShowHistory] = useState(false);
+  // Sessão de popover aberto: começa sempre escondido, mesmo reabrindo a
+  // mesma variável secret de novo.
+  const [revealedEditing, setRevealedEditing] = useState(false);
   const suggestionSearchRef = useRef<HTMLInputElement>(null);
   // "token}}" digitado rápido: o 1º "}" já insere {{token}} e devolve o foco
   // à URL, e o 2º caía nela ({{token}}}). Até este instante (relógio dos
@@ -436,6 +439,7 @@ const openTokenEditor = (
 
   setCopiedHistoryIndex(null);
   setShowHistory(false);
+  setRevealedEditing(false);
 };
 
   // ── Commit / debounce / flush ───────────────────────────────────────────
@@ -814,11 +818,15 @@ useLayoutEffect(() => {
             // e vazia dizem o que são (ver lib/variableStatus).
             const status   = variableStatus(key, activeValues, activeEnv?.name);
             const hasValue = status.ok;
+            // "secret": nem passar o mouse deveria mostrar o valor de verdade
+            // no tooltip — isso já bastava pra ver o que marcar a variável
+            // como secret devia esconder.
+            const tooltipText = status.masked ? '••••••••' : status.text;
 
             return (
               <span
                 key={index}
-                onMouseEnter={e => handleMouseEnter(e, 'env', key, status.text, hasValue)}
+                onMouseEnter={e => handleMouseEnter(e, 'env', key, tooltipText, hasValue)}
                 onMouseLeave={handleMouseLeave}
                 onClick={e => handleTokenClick(e, 'env', key, resolved ?? '', { start, text: part })}
                 // whitespace-pre, não nowrap: nowrap colapsa espaços repetidos,
@@ -889,6 +897,10 @@ useLayoutEffect(() => {
   // aparece, travado, com um "Enable" — derivado do environment, então
   // habilitar (aqui ou no painel) destrava sozinho.
   const editingDisabled = editingToken?.type === 'env' && !!activeEnv && onlyDisabled(activeValues, editingToken.key);
+  // Igual a editingDisabled: deriva do environment, então marcar/desmarcar
+  // "secret" no painel de Variables já reflete aqui na próxima renderização.
+  const editingIsSecret =
+    editingToken?.type === 'env' && activeValues.find(v => v.key === editingToken.key && v.enabled)?.type === 'secret';
   const enableEditingVariable = () => {
     if (!editingToken) return;
     const index = activeValues.findIndex(v => v.key === editingToken.key);
@@ -900,7 +912,7 @@ useLayoutEffect(() => {
   const duplicatePickerEntries: DuplicateVariableEntry[] = duplicatePickerKey
     ? activeValues.reduce<DuplicateVariableEntry[]>((acc, entry, index) => {
         if (entry.key === duplicatePickerKey) {
-          acc.push({ index, value: entry.value, enabled: entry.enabled, description: entry.description });
+          acc.push({ index, value: entry.value, enabled: entry.enabled, description: entry.description, type: entry.type });
         }
         return acc;
       }, [])
@@ -1220,7 +1232,7 @@ useLayoutEffect(() => {
                 </span>
 
                 <input
-                  type="text"
+                  type={editingIsSecret && !revealedEditing ? 'password' : 'text'}
                   value={tempVarValue}
                   autoFocus
                   readOnly={editingDisabled}
@@ -1246,7 +1258,7 @@ useLayoutEffect(() => {
                     }
                   }}
                   className={`col-start-1 row-start-1 z-30 h-[32px] w-full rounded-md border border-pm-border bg-pm-hover px-2.5 font-mono text-[12px] text-pm-text caret-pm-text-muted outline-none transition-colors focus:border-[#3c89e0]/50 focus:bg-pm-hover ${
-                    tempVarValue ? 'pr-7' : ''
+                    editingIsSecret ? (tempVarValue ? 'pr-14' : 'pr-7') : tempVarValue ? 'pr-7' : ''
                   }`}
                   onFocus={() => {
                     isSelectingRef.current = false;
@@ -1255,6 +1267,19 @@ useLayoutEffect(() => {
                     if (inputRef.current) inputRef.current.style.zIndex = '30';
                   }}
                 />
+
+                {editingIsSecret && (
+                  <button
+                    type="button"
+                    onClick={() => setRevealedEditing(v => !v)}
+                    title={revealedEditing ? 'Hide value' : 'Reveal value'}
+                    className={`col-start-1 row-start-1 z-40 h-[18px] w-[18px] shrink-0 justify-self-end rounded text-pm-text-muted transition-colors hover:text-pm-text hover:bg-pm-row-active cursor-pointer flex items-center justify-center ${
+                      tempVarValue && !editingDisabled ? 'mr-[30px]' : 'mr-1.5'
+                    }`}
+                  >
+                    {revealedEditing ? <EyeOff size={12} /> : <Eye size={12} />}
+                  </button>
+                )}
 
                 {tempVarValue && !editingDisabled && (
                   <button
@@ -1336,11 +1361,11 @@ useLayoutEffect(() => {
                             className={`min-w-0 flex-1 truncate font-mono text-[11px] ${
                               index === 0 && isDifferentFromCurrent ? 'text-amber-400/90' : 'text-pm-text-muted'
                             }`}
-                            title={histValue}
+                            title={editingIsSecret && !revealedEditing ? undefined : histValue}
                           >
-                            {histValue || (
-                              <i className="not-italic text-pm-text-muted font-sans">empty</i>
-                            )}
+                            {editingIsSecret && !revealedEditing
+                              ? (histValue ? '••••••••' : <i className="not-italic text-pm-text-muted font-sans">empty</i>)
+                              : (histValue || <i className="not-italic text-pm-text-muted font-sans">empty</i>)}
                           </span>
 
                           <button

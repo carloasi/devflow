@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { History, Copy, Check, RotateCcw, GripVertical, Trash2, List } from 'lucide-react';
+import { History, Copy, Check, RotateCcw, GripVertical, Trash2, List, Eye, EyeOff } from 'lucide-react';
 import Editor, {
   Monaco,
   OnChange,
@@ -101,6 +101,9 @@ export default function HttpBodyEditor({
   const [tempVarValue, setTempVarValue] = useState('');
   const [originalTokenValue, setOriginalTokenValue] = useState<string | undefined>(undefined);
   const [showHistory, setShowHistory] = useState(false);
+  // Sessão de popover aberto: começa sempre escondido, mesmo reabrindo a
+  // mesma variável secret de novo.
+  const [revealedEditing, setRevealedEditing] = useState(false);
   // Índice da entrada do histórico que acabou de ser copiada (até 5 entradas
   // agora, então precisa saber qual linha mostrar o ícone de "copiado").
   const [copiedHistoryIndex, setCopiedHistoryIndex] = useState<number | null>(null);
@@ -185,6 +188,10 @@ export default function HttpBodyEditor({
       // "found" se essa referência também resolver (sem ciclo).
       const status = variableStatus(key, activeValues, activeEnv?.name);
       const hasValue = status.ok;
+      // "secret": o tooltip não mostra o valor de verdade (nem o parcialmente
+      // resolvido do caso "x not defined") — só passar o mouse já bastava pra
+      // ver o que marcar a variável como secret deveria esconder.
+      const displayText = status.masked ? '••••••••' : status.text;
       const duplicateCount = activeValues.filter(v => v.key === key).length;
       const startPos = model.getPositionAt(match.index);
       const endPos = model.getPositionAt(match.index + match[0].length);
@@ -201,8 +208,8 @@ export default function HttpBodyEditor({
           hoverMessage: {
             value: [
               hasValue
-                ? `**${key}** = \`${status.text}\` — click to edit, double-click to swap variable`
-                : `**${key}** ${status.text} — click to set, double-click to swap variable`,
+                ? `**${key}** = \`${displayText}\` — click to edit, double-click to swap variable`
+                : `**${key}** ${displayText} — click to set, double-click to swap variable`,
               duplicateCount > 1 ? `${duplicateCount} variables named "${key}" — Ctrl+Click to choose which one` : '',
             ].filter(Boolean).join('\n\n'),
           },
@@ -384,6 +391,7 @@ export default function HttpBodyEditor({
     setOriginalTokenValue(getPreviousVariableValue(key) ?? initialValue);
     setCopiedHistoryIndex(null);
     setShowHistory(false);
+    setRevealedEditing(false);
   }, [activeEnv, activeValues, seedPreviousVariableValueIfMissing, getPreviousVariableValue]);
 
   // Troca qual das entradas duplicadas (mesma key) está "ativa" — desabilita
@@ -858,6 +866,9 @@ export default function HttpBodyEditor({
 
   const language = type === 'graphql' ? 'graphql' : 'json';
   const hasChangedToken = originalTokenValue !== undefined && originalTokenValue !== tempVarValue;
+  // Deriva do environment, igual hasChangedToken — marcar/desmarcar "secret"
+  // no painel de Variables já reflete aqui na próxima renderização.
+  const editingIsSecret = !!editingKey && activeValues.find(v => v.key === editingKey && v.enabled)?.type === 'secret';
 
   function handleBeforeMount(monaco: Monaco) {
     monaco.languages.json.jsonDefaults.setDiagnosticsOptions({
@@ -1144,7 +1155,7 @@ export default function HttpBodyEditor({
   const duplicatePickerEntries = duplicatePickerKey
     ? activeValues.reduce<DuplicateVariableEntry[]>((acc, entry, index) => {
         if (entry.key === duplicatePickerKey) {
-          acc.push({ index, value: entry.value, enabled: entry.enabled, description: entry.description });
+          acc.push({ index, value: entry.value, enabled: entry.enabled, description: entry.description, type: entry.type });
         }
         return acc;
       }, [])
@@ -1424,7 +1435,7 @@ export default function HttpBodyEditor({
                   </span>
 
                   <input
-                    type="text"
+                    type={editingIsSecret && !revealedEditing ? 'password' : 'text'}
                     value={tempVarValue}
                     autoFocus
                     onChange={e => {
@@ -1448,8 +1459,20 @@ export default function HttpBodyEditor({
                         setShowHistory(false);
                       }
                     }}
-                    className="col-start-1 row-start-1 z-30 h-[32px] w-full rounded-md border border-pm-border bg-pm-hover px-2.5 font-mono text-[12px] text-pm-text caret-pm-text-muted outline-none transition-colors focus:border-[#3c89e0]/50 focus:bg-pm-hover"
+                    className={`col-start-1 row-start-1 z-30 h-[32px] w-full rounded-md border border-pm-border bg-pm-hover px-2.5 font-mono text-[12px] text-pm-text caret-pm-text-muted outline-none transition-colors focus:border-[#3c89e0]/50 focus:bg-pm-hover ${
+                      editingIsSecret ? 'pr-7' : ''
+                    }`}
                   />
+                  {editingIsSecret && (
+                    <button
+                      type="button"
+                      onClick={() => setRevealedEditing(v => !v)}
+                      title={revealedEditing ? 'Hide value' : 'Reveal value'}
+                      className="col-start-1 row-start-1 z-40 mr-1.5 h-[18px] w-[18px] shrink-0 justify-self-end rounded text-pm-text-muted transition-colors hover:text-pm-text hover:bg-pm-row-active cursor-pointer flex items-center justify-center"
+                    >
+                      {revealedEditing ? <EyeOff size={12} /> : <Eye size={12} />}
+                    </button>
+                  )}
                 </div>
 
                 <button
@@ -1511,11 +1534,11 @@ export default function HttpBodyEditor({
                               className={`min-w-0 flex-1 truncate font-mono text-[11px] ${
                                 index === 0 && isDifferentFromCurrent ? 'text-amber-400/90' : 'text-pm-text-muted'
                               }`}
-                              title={histValue}
+                              title={editingIsSecret && !revealedEditing ? undefined : histValue}
                             >
-                              {histValue || (
-                                <i className="not-italic text-pm-text-muted font-sans">empty</i>
-                              )}
+                              {editingIsSecret && !revealedEditing
+                                ? (histValue ? '••••••••' : <i className="not-italic text-pm-text-muted font-sans">empty</i>)
+                                : (histValue || <i className="not-italic text-pm-text-muted font-sans">empty</i>)}
                             </span>
 
                             <button

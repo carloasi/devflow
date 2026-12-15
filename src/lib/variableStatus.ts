@@ -20,6 +20,17 @@ export interface VariableStatus {
   ok: boolean;
   /** Texto do tooltip. */
   text: string;
+  /**
+   * A entrada usada (a que buildEnvMap elegeria) é do tipo "secret" — quem
+   * mostra `text` num hover/tooltip deve trocar por algo como "••••••••" em
+   * vez do valor de verdade. Sem isto, marcar uma variável como secret no
+   * painel de Variables não protegia nada: passar o mouse em cima do
+   * {{token}} na URL bar ou no body já mostrava o valor cru no tooltip, sem
+   * precisar nem clicar. Não tenta rastrear referência aninhada (uma
+   * variável pública cujo valor inclui {{outra_secreta}}) — mesma limitação
+   * do mascaramento no próprio painel de Variables.
+   */
+  masked: boolean;
 }
 
 /**
@@ -45,15 +56,21 @@ export function resolveForDisplay(text: string, env: Record<string, string>): { 
   return { text: result, missing };
 }
 
+/** A entrada que buildEnvMap elegeria pra essa key (primeira habilitada). */
+function winningEntry(values: EnvironmentValue[] | undefined | null, key: string): EnvironmentValue | undefined {
+  return (values ?? []).find(v => v.enabled && v.key === key);
+}
+
 export function variableStatus(
   key: string,
   values: EnvironmentValue[] | undefined | null,
   envName?: string
 ): VariableStatus {
   const env = buildEnvMap(values);
+  const masked = winningEntry(values, key)?.type === 'secret';
   if (key in env) {
     const value = env[key];
-    if (!value.trim()) return { ok: false, text: 'Empty value' };
+    if (!value.trim()) return { ok: false, text: 'Empty value', masked };
     const resolved = resolveForDisplay(value, env);
     if (resolved.missing.length > 0) {
       const names = (keys: string[]) => [...new Set(keys)].map(n => `{{${n}}}`).join(', ');
@@ -61,17 +78,17 @@ export function variableStatus(
       // b = {{a}}): "not defined" mandava procurar uma variável que existe.
       const circular = resolved.missing.filter(n => n in env);
       if (circular.length > 0) {
-        return { ok: false, text: `Circular reference: ${names(circular)} never resolves` };
+        return { ok: false, text: `Circular reference: ${names(circular)} never resolves`, masked };
       }
-      return { ok: false, text: `${resolved.text} — ${names(resolved.missing)} not defined` };
+      return { ok: false, text: `${resolved.text} — ${names(resolved.missing)} not defined`, masked };
     }
-    return { ok: true, text: resolved.text };
+    return { ok: true, text: resolved.text, masked };
   }
   if (DYNAMIC_VARIABLES.has(key)) {
-    return { ok: true, text: 'Dynamic variable — a new value on each send' };
+    return { ok: true, text: 'Dynamic variable — a new value on each send', masked: false };
   }
   if ((values ?? []).some(v => v.key === key)) {
-    return { ok: false, text: envName ? `Disabled in ${envName}` : 'Disabled' };
+    return { ok: false, text: envName ? `Disabled in ${envName}` : 'Disabled', masked };
   }
-  return { ok: false, text: 'Not defined' };
+  return { ok: false, text: 'Not defined', masked: false };
 }

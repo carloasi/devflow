@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Copy, Check, History, RotateCcw, Trash2, List, ChevronLeft, Search, X } from 'lucide-react'
+import { Copy, Check, History, RotateCcw, Trash2, List, ChevronLeft, Search, X, Eye, EyeOff } from 'lucide-react'
 import { useEnvironment } from '@/components/EnvironmentContext'
 import { clickLandsInside } from '@/lib/clickOutside'
 import { buildEnvMap } from '@/lib/envMap'
@@ -88,13 +88,27 @@ export function VariableQuickPopover({
   // como duas variáveis diferentes.
   const viewEnvVariables = useMemo(() => {
     const env = environments.find(e => e.id === viewEnvId)
-    return Object.entries(buildEnvMap(env?.values)).map(([key, value]) => ({ key, value }))
+    return Object.entries(buildEnvMap(env?.values)).map(([key, value]) => ({
+      key,
+      value,
+      secret: env?.values.find(v => v.key === key && v.enabled)?.type === 'secret',
+    }))
   }, [environments, viewEnvId])
   const filteredListVariables = useMemo(() => {
     const q = listSearch.toLowerCase().trim()
     if (!q) return viewEnvVariables
     return viewEnvVariables.filter(v => v.key.toLowerCase().includes(q) || v.value.toLowerCase().includes(q))
   }, [viewEnvVariables, listSearch])
+
+  // A variável sendo editada é "secret" no environment visto agora — o
+  // input e o histórico escondem o valor até um clique explícito revelar
+  // (sem isso, marcar uma variável como secret no painel de Variables não
+  // protegia nada: esse popover sempre mostrou o valor cru).
+  const isSecret = useMemo(
+    () => environments.find(e => e.id === viewEnvId)?.values.find(v => v.key === varKey && v.enabled)?.type === 'secret',
+    [environments, viewEnvId, varKey]
+  )
+  const [revealed, setRevealed] = useState(false)
 
   const popoverRef = useRef<HTMLDivElement>(null)
   // Só a PRIMEIRA edição de verdade (por environment visitado) vira um passo
@@ -294,7 +308,9 @@ export function VariableQuickPopover({
                 }`}
               >
                 <span className="truncate font-mono text-[11px] font-semibold text-pm-text">{v.key}</span>
-                <span className="truncate font-mono text-[10.5px] text-pm-text-muted max-w-[140px]">{v.value}</span>
+                <span className="truncate font-mono text-[10.5px] text-pm-text-muted max-w-[140px]">
+                  {v.secret ? '••••••••' : v.value}
+                </span>
               </button>
             ))}
           </div>
@@ -304,7 +320,7 @@ export function VariableQuickPopover({
         <div className="flex items-center gap-1.5">
           <div className="relative flex-1 min-w-0">
             <input
-              type="text"
+              type={isSecret && !revealed ? 'password' : 'text'}
               value={draft}
               autoFocus
               onChange={e => setDraft(e.target.value)}
@@ -321,9 +337,19 @@ export function VariableQuickPopover({
               placeholder={viewEnvId ? '(empty)' : 'Choose an environment to edit it'}
               spellCheck={false}
               className={`w-full h-[32px] rounded-md border border-pm-border bg-pm-hover px-2.5 font-mono text-[12px] text-pm-text outline-none focus:border-[#3c89e0]/50 transition-colors ${
-                draft ? 'pr-7' : ''
+                draft ? (isSecret ? 'pr-14' : 'pr-7') : ''
               }`}
             />
+            {isSecret && (
+              <button
+                type="button"
+                onClick={() => setRevealed(v => !v)}
+                title={revealed ? 'Hide value' : 'Reveal value'}
+                className={`absolute ${draft ? 'right-7' : 'right-1.5'} top-1/2 -translate-y-1/2 p-0.5 rounded text-pm-text-muted hover:text-pm-text hover:bg-pm-row-active transition-colors cursor-pointer`}
+              >
+                {revealed ? <EyeOff size={12} /> : <Eye size={12} />}
+              </button>
+            )}
             {draft && (
               <button
                 type="button"
@@ -386,8 +412,13 @@ export function VariableQuickPopover({
                       key={index}
                       className="flex items-center gap-1.5 h-[28px] px-2.5 rounded-md bg-pm-hover/60 border border-pm-border"
                     >
-                      <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-pm-text-muted" title={histValue}>
-                        {histValue || <i className="not-italic text-pm-text-muted font-sans">empty</i>}
+                      <span
+                        className="min-w-0 flex-1 truncate font-mono text-[11px] text-pm-text-muted"
+                        title={isSecret && !revealed ? undefined : histValue}
+                      >
+                        {isSecret && !revealed
+                          ? (histValue ? '••••••••' : <i className="not-italic text-pm-text-muted font-sans">empty</i>)
+                          : (histValue || <i className="not-italic text-pm-text-muted font-sans">empty</i>)}
                       </span>
 
                       <button

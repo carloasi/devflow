@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Search } from 'lucide-react';
+import { Check, Search, Eye, EyeOff } from 'lucide-react';
 import { clickLandsInside } from '@/lib/clickOutside';
 
 export interface DuplicateVariableEntry {
@@ -10,6 +10,7 @@ export interface DuplicateVariableEntry {
   value: string;
   enabled: boolean;
   description?: string;
+  type?: string;
 }
 
 interface Props {
@@ -38,6 +39,17 @@ export function DuplicateVariablePicker({
   const ref = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
+  // Por índice da entrada (não por posição filtrada/ordenada, que muda com
+  // a busca) — sem isso marcar uma como secret aqui não escondia nada,
+  // diferente do painel de Variables e dos outros popovers de edição.
+  const [revealed, setRevealed] = useState<Set<number>>(() => new Set());
+  const toggleRevealed = (index: number) => {
+    setRevealed(prev => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index); else next.add(index);
+      return next;
+    });
+  };
 
   // Ordenado por descrição — entradas sem descrição vão pro final, pra
   // ajudar a diferenciar duplicatas quando cada uma tem seu próprio
@@ -67,7 +79,11 @@ export function DuplicateVariablePicker({
     const q = query.trim().toLowerCase();
     if (!q) return sortedEntries;
     return sortedEntries.filter(
-      e => e.value.toLowerCase().includes(q) || (e.description ?? '').toLowerCase().includes(q)
+      e =>
+        // Secret: não filtra pelo valor — digitar um palpite e ver se a
+        // lista encolhe seria outro jeito de vazar o conteúdo sem mostrá-lo.
+        (e.type !== 'secret' && e.value.toLowerCase().includes(q)) ||
+        (e.description ?? '').toLowerCase().includes(q)
     );
   }, [sortedEntries, query]);
 
@@ -161,9 +177,11 @@ export function DuplicateVariablePicker({
         {filteredEntries.length === 0 && (
           <div className="px-2.5 py-3 text-center text-[11px] text-pm-text-muted">No value matches.</div>
         )}
-        {filteredEntries.map(({ index, value, enabled, description }, pos) => {
+        {filteredEntries.map(({ index, value, enabled, description, type }, pos) => {
           const isSelected = index === selectedIndex;
           const isHighlighted = pos === highlight;
+          const isSecret = type === 'secret';
+          const masked = isSecret && !revealed.has(index);
           return (
             <button
               key={index}
@@ -185,8 +203,22 @@ export function DuplicateVariablePicker({
               <span className="flex-1 min-w-0 flex flex-col gap-0.5">
                 <span className="flex items-center gap-1.5">
                   <span className="flex-1 min-w-0 truncate text-[12px] font-mono">
-                    {value ? value : <i className="not-italic text-pm-text-muted">(empty)</i>}
+                    {masked
+                      ? (value ? '••••••••' : <i className="not-italic text-pm-text-muted">(empty)</i>)
+                      : (value ? value : <i className="not-italic text-pm-text-muted">(empty)</i>)}
                   </span>
+                  {isSecret && value && (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      onClick={e => { e.stopPropagation(); toggleRevealed(index); }}
+                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggleRevealed(index); } }}
+                      title={masked ? 'Reveal value' : 'Hide value'}
+                      className="shrink-0 p-0.5 rounded text-pm-text-muted hover:text-pm-text hover:bg-pm-row-active transition-colors cursor-pointer"
+                    >
+                      {masked ? <Eye size={11} /> : <EyeOff size={11} />}
+                    </span>
+                  )}
                   {!enabled && (
                     <span className="shrink-0 text-[10px] text-pm-text-muted">disabled</span>
                   )}

@@ -10,11 +10,12 @@ import { UrlInputWithVariables } from './UrlInputWithVariables';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const calls: { fn: string; arg: unknown }[] = [];
-const env: { id: string; name: string; isDirty?: boolean; values: { key: string; value: string; enabled: boolean }[] } = {
+const env: { id: string; name: string; isDirty?: boolean; values: { key: string; value: string; enabled: boolean; type?: string }[] } = {
   id: 'e', name: 'Dev',
   values: [
     { key: 'token', value: 't', enabled: true },
     { key: 'off', value: 'guardado', enabled: false },
+    { key: 'apiKey', value: 's3cr3t', enabled: true, type: 'secret' },
   ],
 };
 vi.mock('@/components/EnvironmentContext', () => ({
@@ -93,6 +94,22 @@ describe('popover de variável', () => {
     await mount('{{$guid}}/x');
     await act(async () => { chip('{{$guid}}')!.click(); });
     expect(popoverInput()).toBeUndefined();
+  });
+
+  it('secret: input escondido (type password) até clicar em "Reveal value"', async () => {
+    await mount('{{apiKey}}/x');
+    await act(async () => { chip('{{apiKey}}')!.click(); });
+    expect(popoverInput()!.type).toBe('password');
+    const reveal = [...document.querySelectorAll('button')].find(b => b.title === 'Reveal value')!;
+    await act(async () => { reveal.click(); });
+    expect(popoverInput()!.type).toBe('text');
+  });
+
+  it('variável sem type (default) não vira password', async () => {
+    await mount('{{token}}/x');
+    await act(async () => { chip('{{token}}')!.click(); });
+    expect(popoverInput()!.type).toBe('text');
+    expect([...document.querySelectorAll('button')].some(b => b.title === 'Reveal value')).toBe(false);
   });
 });
 
