@@ -12,6 +12,7 @@ import React, {
 } from 'react'
 
 import { Environment } from '@/app/types/Environment'
+import { buildEnvMap } from '@/lib/envMap'
 import { sameForSync } from '@/lib/jwt'
 import { isBlankValue, MAX_VARIABLE_HISTORY, mergeVariableHistory } from '@/lib/variableHistory'
 import { loadVariableHistory, saveVariableHistory } from '@/storage/variableHistoryStore'
@@ -106,15 +107,14 @@ export function EnvironmentProvider({
     return environments.find(env => env.id === selectedEnvId)
   }, [environments, selectedEnvId])
 
+  // Mesma regra do resto do app (Send, Runner, Load Test, MCP…): key
+  // duplicada entre habilitadas, vence a PRIMEIRA — ver o comentário de
+  // lib/envMap.ts. Esta era a única cópia que ainda ficava com a ÚLTIMA
+  // (Object.entries sobrescrevendo em ordem), o mesmo bug que buildEnvMap
+  // foi criado pra eliminar em todo o resto do código.
   const envVariables = useMemo(() => {
     if (!activeEnv) return {}
-
-    return activeEnv.values.reduce((acc, v) => {
-      if (v.enabled && v.key) {
-        acc[v.key] = String(v.value)
-      }
-      return acc
-    }, {} as Record<string, string>)
+    return buildEnvMap(activeEnv.values)
   }, [activeEnv?.values])
 
   const setSelectedEnv = useCallback((id: string | null) => {
