@@ -151,7 +151,7 @@ function SortableEnvRow({
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition }}
-      className={`relative group/env ${isDragging ? 'z-30 opacity-80 shadow-xl shadow-black/40 rounded-xl' : ''}`}
+      className={`relative group/env ${isDragging ? 'z-30 opacity-80 shadow-xl shadow-black/40 rounded-md' : ''}`}
     >
       {!disabled && (
         <button
@@ -162,7 +162,7 @@ function SortableEnvRow({
           onClick={e => e.stopPropagation()}
           title="Drag to reorder (only on this computer)"
           aria-label="Drag to reorder"
-          className={`absolute left-0.5 top-1/2 z-[5] -translate-y-1/2 flex h-7 w-5 items-center justify-center rounded-md text-pm-text-muted hover:text-pm-text hover:bg-pm-row-active transition-opacity ${
+          className={`absolute left-0.5 top-6 z-[5] -translate-y-1/2 flex h-7 w-5 items-center justify-center rounded-md text-pm-text-muted hover:text-pm-text hover:bg-pm-row-active transition-opacity ${
             isDragging ? 'cursor-grabbing opacity-100' : 'cursor-grab opacity-0 group-hover/env:opacity-100 focus-visible:opacity-100'
           }`}
         >
@@ -381,18 +381,25 @@ useEffect(() => {
     if (selectedEnvId === id) setSelectedEnvId(null)
   }
 
-  const startRenaming = (env: Environment, e: React.MouseEvent) => {
-    e.stopPropagation()
+  const beginRenaming = (env: Environment) => {
     setConfirmDeleteId(null)
     setColorPickerForId(null)
     setRenamingId(env.id)
     setRenameValue(env.name)
     // O input só existe depois desse render — espera o próximo tick pra
-    // focar/selecionar, senão renameInputRef.current ainda é null.
+    // focar/selecionar, senão renameInputRef.current ainda é null. O
+    // .focus() nativo já rola a linha pra dentro da área visível da lista
+    // sozinho quando ela está fora da vista (ex: ambiente recém-criado no
+    // fim de uma lista comprida) — não precisa de scrollIntoView manual.
     setTimeout(() => {
       renameInputRef.current?.focus()
       renameInputRef.current?.select()
     }, 0)
+  }
+
+  const startRenaming = (env: Environment, e: React.MouseEvent) => {
+    e.stopPropagation()
+    beginRenaming(env)
   }
 
   const commitRename = (env: Environment) => {
@@ -414,6 +421,12 @@ useEffect(() => {
       values: [],
     }
     importEnvironment(newEnv)
+    // Sem isso, "New Environment" ficava na lista exigindo um segundo
+    // clique (no lápis) só pra batizar o que acabou de ser criado — limpa
+    // uma busca ativa (senão a nova env pode nem aparecer na lista
+    // filtrada) e já abre o campo de nome.
+    setSearchQuery('')
+    beginRenaming(newEnv)
   }
 
 
@@ -500,13 +513,28 @@ useEffect(() => {
 
         <DropdownMenuContent
           align="end"
+          // O Radix detecta Esc numa fase de captura, ANTES de qualquer
+          // onKeyDown de dentro do conteúdo rodar — então sem isto, Esc
+          // fechava o dropdown inteiro (perdendo o nome digitado) mesmo com
+          // renomear/apagar/cor abertos, e o próprio cancelRenaming() do
+          // input de renomear nunca chegava a ter efeito (o menu já tinha
+          // fechado antes). preventDefault aqui barra o dismiss do Radix; o
+          // reset abaixo cobre apagar/cor, que não têm input próprio pra Esc.
+          onEscapeKeyDown={(e) => {
+            if (confirmDeleteId || colorPickerForId || renamingId) {
+              e.preventDefault()
+              setConfirmDeleteId(null)
+              setColorPickerForId(null)
+              setRenamingId(null)
+            }
+          }}
           className="
             w-80 p-2 bg-pm-surface border border-pm-border
-            rounded-2xl shadow-2xl shadow-black/40 outline-none ring-0 focus:outline-none
+            rounded-xl shadow-2xl shadow-black/40 outline-none ring-0 focus:outline-none
           "
         >
           {/* SEARCH & IMPORT */}
-          <div className="flex items-center gap-2 bg-pm-hover/60 border border-pm-border rounded-xl px-3 h-9 transition-colors focus-within:border-blue-500/40 focus-within:bg-pm-hover">
+          <div className="flex items-center gap-2 bg-pm-hover/60 border border-pm-border rounded-lg px-3 h-9 transition-colors focus-within:border-blue-500/40 focus-within:bg-pm-hover">
             <Search size={13} className="text-pm-text-muted shrink-0" />
 
             <input
@@ -565,7 +593,7 @@ useEffect(() => {
             {filteredEnvironments.map((env) => (
               <SortableEnvRow key={env.id} id={env.id} disabled={!!searchQuery.trim()}>
                 {confirmDeleteId === env.id && (
-                  <div className="absolute inset-0 z-10 bg-pm-surface rounded-xl flex items-center justify-between px-3 gap-2 border border-red-500/30 shadow-lg">
+                  <div className="absolute inset-0 z-10 bg-pm-surface rounded-md flex items-center justify-between px-3 gap-2 border border-red-500/30 shadow-lg">
                     <span className="text-[11px] text-pm-text truncate">
                       Delete <span className="font-semibold text-pm-text">{env.name}</span>?
                     </span>
@@ -576,7 +604,7 @@ useEffect(() => {
                           e.stopPropagation()
                           handleDeleteEnvironment(env.id)
                         }}
-                        className="h-6 px-2.5 rounded-lg bg-red-500 hover:bg-red-400 text-[11px] cursor-pointer text-white font-medium transition-colors"
+                        className="h-6 px-2.5 rounded-md bg-red-500 hover:bg-red-400 text-[11px] cursor-pointer text-white font-medium transition-colors"
                       >
                         Delete
                       </button>
@@ -586,7 +614,7 @@ useEffect(() => {
                           e.stopPropagation()
                           setConfirmDeleteId(null)
                         }}
-                        className="h-6 px-2.5 rounded-lg cursor-pointer bg-pm-hover hover:bg-pm-row-active text-[11px] text-pm-text-secondary transition-colors"
+                        className="h-6 px-2.5 rounded-md cursor-pointer bg-pm-hover hover:bg-pm-row-active text-[11px] text-pm-text-secondary transition-colors"
                       >
                         Cancel
                       </button>
@@ -597,7 +625,7 @@ useEffect(() => {
                 {renamingId === env.id && (
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="absolute inset-0 z-10 bg-pm-surface rounded-xl flex items-center gap-2 px-3 border border-blue-500/40 shadow-lg"
+                    className="absolute inset-0 z-10 bg-pm-surface rounded-md flex items-center gap-2 px-3 border border-blue-500/40 shadow-lg"
                   >
                     <input
                       ref={renameInputRef}
@@ -614,13 +642,13 @@ useEffect(() => {
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); commitRename(env) }}
-                        className="h-6 px-2.5 rounded-lg bg-pm-accent hover:brightness-110 text-[11px] cursor-pointer text-white font-medium transition-colors"
+                        className="h-6 px-2.5 rounded-md bg-pm-accent hover:brightness-110 text-[11px] cursor-pointer text-white font-medium transition-colors"
                       >
                         Save
                       </button>
                       <button
                         onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); cancelRenaming() }}
-                        className="h-6 px-2.5 rounded-lg cursor-pointer bg-pm-hover hover:bg-pm-row-active text-[11px] text-pm-text-secondary transition-colors"
+                        className="h-6 px-2.5 rounded-md cursor-pointer bg-pm-hover hover:bg-pm-row-active text-[11px] text-pm-text-secondary transition-colors"
                       >
                         Cancel
                       </button>
@@ -631,7 +659,7 @@ useEffect(() => {
                 <DropdownMenuItem
                   onClick={() => setSelectedEnvId(env.id)}
                   className={`
-                    rounded-xl text-xs cursor-pointer h-12 pl-6 pr-2.5 outline-none group transition-colors
+                    rounded-md text-xs cursor-pointer h-12 pl-6 pr-2.5 outline-none group transition-colors
                     ${selectedEnvId === env.id
                       ? (env.color === undefined ? 'bg-pm-accent/[0.08]' : '')
                       : 'focus:bg-[var(--env-hover-bg)]'}
@@ -653,19 +681,22 @@ useEffect(() => {
                           setRenamingId(null)
                           setColorPickerForId((cur) => (cur === env.id ? null : env.id))
                         }}
-                        title="Set environment color"
-                        className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0 cursor-pointer transition-all"
+                        title={env.color !== undefined ? 'Change environment color' : 'Set environment color'}
+                        // Preenche o botão inteiro com a cor (em vez de um
+                        // pontinho de 2px no meio de um fundo quase-apagado)
+                        // — fica óbvio de bater o olho qual é a cor do
+                        // ambiente e que dá pra clicar pra trocar. O anel
+                        // acende junto com o picker, pra ficar claro qual
+                        // botão abriu aquela paleta.
+                        className={`w-6 h-6 rounded-md flex items-center justify-center shrink-0 cursor-pointer transition-transform hover:scale-105 ${
+                          colorPickerForId === env.id ? 'ring-2 ring-pm-accent/60 ring-offset-1 ring-offset-pm-surface' : ''
+                        }`}
                         style={{
-                          backgroundColor: env.color !== undefined ? `hsl(${env.color},50%,42%,0.18)` : 'var(--color-pm-hover)',
+                          backgroundColor: env.color !== undefined ? `hsl(${env.color},55%,45%)` : 'var(--color-pm-hover)',
                         }}
                       >
-                        {env.color !== undefined ? (
-                          <div
-                            className="w-2 h-2 rounded-full"
-                            style={{ backgroundColor: `hsl(${env.color},50%,42%)` }}
-                          />
-                        ) : (
-                          <div className="w-2 h-2 rounded-full border border-pm-text-muted/50" />
+                        {env.color === undefined && (
+                          <div className="w-3 h-3 rounded-full border-[1.5px] border-dashed border-pm-text-muted/60" />
                         )}
                       </button>
 
@@ -709,7 +740,7 @@ useEffect(() => {
                       <button
                         onClick={(e) => startRenaming(env, e)}
                         title="Rename this environment"
-                        className="opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-pm-text hover:bg-pm-row-active p-1.5 rounded-lg transition-all"
+                        className="opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-pm-text hover:bg-pm-row-active p-1.5 rounded-md transition-all"
                       >
                         <Pencil size={12} />
                       </button>
@@ -720,7 +751,7 @@ useEffect(() => {
                           cloneEnvironment(env.id)
                         }}
                         title="Duplicate this environment"
-                        className="opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-pm-text hover:bg-pm-row-active p-1.5 rounded-lg transition-all"
+                        className="opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-pm-text hover:bg-pm-row-active p-1.5 rounded-md transition-all"
                       >
                         <Copy size={12} />
                       </button>
@@ -732,7 +763,7 @@ useEffect(() => {
                           setConfirmDeleteId(env.id)
                         }}
                         title="Delete environment"
-                        className="opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-red-400 hover:bg-red-500/10 p-1.5 rounded-lg transition-all"
+                        className="opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-red-400 hover:bg-red-500/10 p-1.5 rounded-md transition-all"
                       >
                         <Trash2 size={12} />
                       </button>
@@ -741,9 +772,16 @@ useEffect(() => {
                 </DropdownMenuItem>
 
                 {colorPickerForId === env.id && (
+                  // Em fluxo normal (não "absolute"), não flutua por cima das
+                  // linhas de baixo nem fica cortado pelo overflow-y-auto da
+                  // lista — empurra as linhas seguintes pra baixo, igual um
+                  // acordeão. A versão antiga (absolute + top-[calc(100%+2px)])
+                  // ficava invisível/cortada ao abrir perto do fim da lista,
+                  // já que overflow-y-auto recorta qualquer filho que ultrapasse
+                  // as bordas do container, posição absoluta ou não.
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="absolute left-2.5 top-[calc(100%+2px)] z-20 flex flex-wrap items-center gap-1.5 w-[196px] p-2 rounded-xl bg-pm-surface border border-pm-border shadow-2xl shadow-black/40"
+                    className="mt-1 ml-2.5 mb-1.5 flex flex-wrap items-center gap-1.5 w-[196px] p-2 rounded-lg bg-pm-surface border border-pm-border shadow-2xl shadow-black/40"
                   >
                     {ENV_COLOR_PRESETS.map((preset) => (
                       <button
