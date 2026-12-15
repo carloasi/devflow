@@ -13,7 +13,8 @@ import React, {
 
 import { Environment } from '@/app/types/Environment'
 import { sameForSync } from '@/lib/jwt'
-import { isBlankValue, sanitizeVariableHistory } from '@/lib/variableHistory'
+import { isBlankValue, MAX_VARIABLE_HISTORY, mergeVariableHistory } from '@/lib/variableHistory'
+import { loadVariableHistory, saveVariableHistory } from '@/storage/variableHistoryStore'
 
 interface EnvironmentContextType {
   environments: Environment[]
@@ -37,6 +38,8 @@ interface EnvironmentContextType {
     // o aviso acionavel — o contexto sozinho so sabe o nome da variavel.
     onLoss?: (loss: EnvLoss) => void
   ) => void
+  /** Valor digitado pela pessoa: só esta variável muda, sobre o environment de agora. */
+  setVariableValue: (envId: string, varKey: string, value: string) => void
   replaceVariables: (text: string) => string
   markEnvironmentSynced: (envId: string) => void
   // ── Histórico de valores, GLOBAL por nome de variável ───────────────────
@@ -57,14 +60,6 @@ interface EnvironmentContextType {
 
 const EnvironmentContext =
   createContext<EnvironmentContextType | undefined>(undefined)
-
-// Quantidade máxima de valores anteriores guardados por variável — pedido do
-// usuário: manter só as 5 últimas atualizações (mais recente primeiro).
-const MAX_VARIABLE_HISTORY = 5
-
-// O histórico é conveniência de edição, não dado sincronizado: fica local e
-// nunca sobe pro GitHub junto com o environment.
-const VARIABLE_HISTORY_KEY = 'devflow_variable_value_history'
 
 export function EnvironmentProvider({
   children
@@ -88,28 +83,23 @@ export function EnvironmentProvider({
   // histórico no disco antes de a leitura terminar.
   const historyLoadedRef = useRef(false)
 
+  // O histórico é conveniência de edição, não dado sincronizado: fica local
+  // (cifrado, ver variableHistoryStore) e nunca sobe pro GitHub.
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(VARIABLE_HISTORY_KEY)
-      // Limpa na leitura, e não só na gravação: quem já usou o app tem
-      // entradas vazias salvas, e elas não sairiam sozinhas — restauram um
-      // valor vazio por cima do atual, que é o oposto do que o histórico
-      // serve.
-      if (raw) setVariableHistory(sanitizeVariableHistory(JSON.parse(raw)))
-    } catch (err) {
-      console.log('Falha ao ler o histórico de variáveis:', err)
-    } finally {
+    let alive = true
+    void loadVariableHistory().then(saved => {
+      if (!alive) return
       historyLoadedRef.current = true
+      // O que foi editado enquanto o arquivo abria fica na frente.
+      setVariableHistory(prev => mergeVariableHistory(prev, saved))
+    })
+    return () => {
+      alive = false
     }
   }, [])
 
   useEffect(() => {
-    if (!historyLoadedRef.current) return
-    try {
-      localStorage.setItem(VARIABLE_HISTORY_KEY, JSON.stringify(variableHistory))
-    } catch (err) {
-      console.log('Falha ao salvar o histórico de variáveis:', err)
-    }
+    if (historyLoadedRef.current) void saveVariableHistory(variableHistory)
   }, [variableHistory])
   const activeEnv = useMemo(() => {
     if (!selectedEnvId) return undefined
@@ -206,6 +196,19 @@ const patchEnvironmentVariables = useCallback(
   },
   []
 )
+
+// O popover do body grava 250ms depois da tecla: mandar o environment inteiro
+// daquele momento (updateEnvironment) desfazia o que um script gravasse no meio.
+// Diferente do patch acima, é edição da pessoa: acende o "não sincronizado".
+const setVariableValue = useCallback((envId: string, varKey: string, value: string) => {
+  setEnvironments(prev =>
+    prev.map(env => {
+      if (env.id !== envId) return env
+      const next = { ...env, values: applyEnvPatch(env.values, {}, { [varKey]: value }) }
+      return { ...next, isDirty: env.isDirty || !sameForSync(env, next) }
+    })
+  )
+}, [])
 
 const markEnvironmentSynced = useCallback((envId: string) => {
   setEnvironments(prev =>
@@ -338,6 +341,7 @@ const markEnvironmentSynced = useCallback((envId: string) => {
         deleteEnvironment,
         cloneEnvironment,
         patchEnvironmentVariables,
+        setVariableValue,
         replaceVariables,
         markEnvironmentSynced,
         getPreviousVariableValue,
@@ -351,6 +355,11 @@ const markEnvironmentSynced = useCallback((envId: string) => {
       {children}
     </EnvironmentContext.Provider>
   )
+}
+
+/** O environment, quando há um provider — fora dele (ex. testes), undefined em vez de erro. */
+export function useOptionalEnvironment() {
+  return useContext(EnvironmentContext)
 }
 
 export function useEnvironment() {

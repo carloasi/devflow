@@ -18,6 +18,14 @@ export interface JUnitRequest {
   method?: string;
   /** Iteração, quando o runner roda a collection mais de uma vez. */
   iteration?: number;
+  /**
+   * Caso da tabela de dados (o rótulo da linha, ex. "passport válido"). Vale
+   * no lugar do número da iteração: o "Rerun failed" renumera as linhas, e
+   * "(#2)" não diz qual linha do arquivo falhou.
+   */
+  rowLabel?: string;
+  /** Flow (subpasta) da request, quando o run tem vários: "Login" existe em cada um. */
+  group?: string;
   durationMs: number;
   tests: TestResult[];
   /** Falha da própria request (rede, status, erro de script), se houve. */
@@ -26,6 +34,12 @@ export interface JUnitRequest {
   httpStatus?: number;
   /** URL efetivamente chamada, com as variáveis já resolvidas. */
   resolvedUrl?: string;
+  /**
+   * Não rodou, e por quê: o run parou antes dele (Stop on failure, Stop) ou o
+   * script pulou (pm.execution). Vira <skipped> — sumir do arquivo fazia o
+   * run parecer menor do que o flow, e contar como aprovado mentia.
+   */
+  skipped?: string;
 }
 
 export interface JUnitRun {
@@ -57,8 +71,13 @@ const clean = (value: string) => escapeXml(stripControlChars(value));
 
 function caseName(req: JUnitRequest): string {
   const method = req.method ? `${req.method.toUpperCase()} ` : '';
-  const iteration = req.iteration && req.iteration > 1 ? ` (#${req.iteration})` : '';
-  return `${method}${req.name}${iteration}`;
+  const group = req.group ? `${req.group} / ` : '';
+  const iteration = req.rowLabel
+    ? ` [${req.rowLabel}]`
+    : req.iteration && req.iteration > 1
+      ? ` (#${req.iteration})`
+      : '';
+  return `${group}${method}${req.name}${iteration}`;
 }
 
 export function buildJUnitXml(run: JUnitRun): string {
@@ -66,13 +85,22 @@ export function buildJUnitXml(run: JUnitRun): string {
 
   let tests = 0;
   let failures = 0;
+  let skipped = 0;
   let totalMs = 0;
   const body: string[] = [];
 
   for (const req of run.requests) {
+    const classname = clean(caseName(req));
+    if (req.skipped !== undefined) {
+      tests++;
+      skipped++;
+      body.push(`    <testcase classname="${classname}" name="request" time="0">`);
+      body.push(`      <skipped message="${clean(req.skipped)}" />`);
+      body.push('    </testcase>');
+      continue;
+    }
     totalMs += req.durationMs;
     const seconds = (req.durationMs / 1000).toFixed(3);
-    const classname = clean(caseName(req));
     let emitted = 0;
 
     // O que o CI verá sobre esta request, com asserção ou sem.
@@ -125,7 +153,7 @@ export function buildJUnitXml(run: JUnitRun): string {
   const timestamp = (run.timestamp ?? new Date()).toISOString();
   lines.push('<testsuites>');
   lines.push(
-    `  <testsuite name="${clean(run.suiteName)}" tests="${tests}" failures="${failures}" errors="0" ` +
+    `  <testsuite name="${clean(run.suiteName)}" tests="${tests}" failures="${failures}" errors="0" skipped="${skipped}" ` +
       `time="${(totalMs / 1000).toFixed(3)}" timestamp="${timestamp}">`
   );
   lines.push(...body);

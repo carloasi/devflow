@@ -1,7 +1,15 @@
 import type { CollectionItem, RequestDetails } from '@/app/types/CollectionItem';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import { docSummary } from '@/lib/docsPrompt';
+import { rehypeHeadingIds } from '@/lib/markdownAnchors';
 import { buildRequestHeaders, requestHasBody } from '@/lib/defaultHeaders';
 import { sanitizeJsonBodyForSend } from '@/lib/sanitizeJsonBody';
 import { isLikelySecretValue, suggestVariableName } from '@/lib/secretScan';
+import { encodePathValue } from '@/components/helper/buildFinalUrl';
+import { replacePathParams } from '@/lib/pathParams';
 
 // ─────────────────────────────────────────────────────────────────────────
 // "Export as HTML runner": um flow (pasta) vira UM arquivo .html que abre no
@@ -35,6 +43,9 @@ export interface FlowStep {
   headers: Record<string, string>;
   body: string;
   description: string;
+  /** A doc já formatada (HTML do Markdown) e a primeira frase dela. */
+  descriptionHtml: string;
+  descriptionSummary: string;
   preRequest: string;
   postResponse: string;
   /** Só em `token`: a variável onde o token mora. */
@@ -64,6 +75,8 @@ export interface FlowData {
   id: string;
   name: string;
   description: string;
+  descriptionHtml: string;
+  descriptionSummary: string;
   /** Caminho do flow na árvore (collection → … → pasta). */
   path: string[];
   generatedAt: string;
@@ -103,9 +116,9 @@ function tokenVariableName(request: RequestDetails | undefined): string | null {
 // Mesmo replaceUrlParams do Runner.
 function replaceUrlParams(url: string, params: Array<{ key: string; value: string; enabled?: boolean }>): string {
   if (!url) return '';
-  return url.replace(/:([a-zA-Z0-9_]+)/g, (match, name) => {
+  return replacePathParams(url, name => {
     const found = params.find(p => p.key === name && p.enabled !== false);
-    return found ? found.value : match;
+    return found && encodePathValue(found.value ?? '');
   });
 }
 
@@ -165,6 +178,31 @@ const PAYLOAD_SECRET_KEY =
 const CREDENTIAL_NAME = /(?:pass(?:word|wd)?|pwd|senha|secret|api[-_]?key|subscription[-_]?key|credentials?|token)$/i;
 
 /** "Basic <base64>" de usuário e senha já resolvidos (UTF-8, como o navegador manda). */
+/**
+ * A doc (Markdown) já em HTML pro runner exportado — o arquivo abre sem o
+ * app, então vai pronta. O react-markdown não deixa passar HTML cru do texto
+ * (<script>, onerror…) nem links javascript:, então é seguro pôr no innerHTML.
+ */
+function docHtml(markdown: string | undefined): string {
+  const text = markdown?.trim();
+  if (!text) return '';
+  // Imagem NÃO é carregada (igual ao app): quem abre o arquivo não busca uma
+  // URL de fora — que diria que o arquivo foi aberto, ou levaria um token na
+  // query. Fica o texto alternativo.
+  return renderToStaticMarkup(
+    createElement(
+      ReactMarkdown,
+      {
+        remarkPlugins: [remarkGfm],
+        // Os mesmos ids de título do app: o índice "#seção" da doc funciona no arquivo.
+        rehypePlugins: [rehypeHeadingIds],
+        components: { img: ({ alt }: { alt?: string }) => createElement('span', { className: 'doc-img' }, `[image: ${alt ?? ''}]`) },
+      },
+      text
+    )
+  );
+}
+
 export function basicAuthorization(username: string, password: string): string {
   const bytes = new TextEncoder().encode(`${username}:${password}`);
   let binary = '';
@@ -310,6 +348,8 @@ export function buildFlowData(
       name: item.name,
       path,
       description: item.description ?? '',
+      descriptionHtml: docHtml(item.description),
+      descriptionSummary: docSummary(item.description),
       preRequest: req?.scripts?.preRequest ?? '',
       postResponse: req?.scripts?.postResponse ?? '',
     };
@@ -412,6 +452,8 @@ export function buildFlowData(
     id: folder.id,
     name: folder.name,
     description: folder.description ?? '',
+    descriptionHtml: docHtml(folder.description),
+    descriptionSummary: docSummary(folder.description),
     path: options.path,
     generatedAt: (options.now ?? new Date()).toISOString(),
     environments,
@@ -442,6 +484,17 @@ body { margin:0; background:var(--bg); color:var(--text); font:14px/1.5 system-u
 h1 { font-size:20px; margin:0; } h2 { font-size:14px; margin:0; }
 .muted { color:var(--muted); } .small { font-size:12px; }
 .desc { color:#c9ccd1; white-space:pre-wrap; margin:8px 0 0; }
+details.doc { margin:8px 0 0; } details.doc > summary { color:#c9ccd1; cursor:pointer; }
+details.doc > summary .doc-tag { font:600 10px system-ui,sans-serif; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin-right:6px; }
+.doc-md { color:#c9ccd1; font-size:13.5px; line-height:1.65; margin:6px 0 0; padding:10px 14px; border:1px solid var(--line); border-radius:8px; max-width:820px; }
+.doc-md h1, .doc-md h2, .doc-md h3, .doc-md h4 { color:#e6e6e6; margin:16px 0 6px; } .doc-md h1 { font-size:18px; } .doc-md h2 { font-size:15px; border-bottom:1px solid var(--line); padding-bottom:4px; } .doc-md h3 { font-size:13.5px; }
+.doc-md > :first-child { margin-top:0; } .doc-md p { margin:8px 0; } .doc-md ul, .doc-md ol { margin:8px 0; padding-left:22px; }
+.doc-md code { font:12px ui-monospace,Consolas,monospace; background:#2a2d33; border:1px solid var(--line); border-radius:4px; padding:0 4px; }
+.doc-md pre { background:#1e2025; border:1px solid var(--line); border-radius:6px; padding:10px 12px; overflow:auto; } .doc-md pre code { background:none; border:0; padding:0; }
+.doc-md table { border-collapse:collapse; margin:10px 0; font-size:12.5px; } .doc-md th, .doc-md td { border:1px solid var(--line); padding:5px 10px; text-align:left; vertical-align:top; } .doc-md th { background:#2a2d33; color:#e6e6e6; }
+header.top .doc-md { max-height:45vh; overflow:auto; }
+.doc-md .doc-img { color:var(--muted); }
+.doc-md blockquote { margin:10px 0; padding:6px 12px; border-left:3px solid #f26b3a; background:rgba(242,107,58,.06); } .doc-md a { color:#5a9de6; }
 header.top { display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px 16px; align-items:flex-start; position:sticky; top:0; background:var(--bg); padding:12px 0; z-index:2; border-bottom:1px solid var(--line); }
 .actions { display:flex; gap:8px; align-items:center; flex-shrink:0; flex-wrap:wrap; }
 .env-banner { flex-basis:100%; display:flex; align-items:center; gap:10px; flex-wrap:wrap; border-radius:8px; padding:9px 14px; border:1px solid var(--line); background:#2a2d33; }

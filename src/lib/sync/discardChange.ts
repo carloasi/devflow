@@ -82,9 +82,20 @@ export function namePathIn(tree: CollectionItem[], id: string): string[] | null 
  * O item `id` daqui volta a ser o do GitHub. Pasta volta com o que tinha
  * dentro lá — e o que estava dentro dela lá mas foi movido pra outro lugar
  * aqui volta pra dentro dela (senão ficaria duplicado). O que foi CRIADO aqui
- * dentro dela fica (ver keepCreatedHere).
+ * dentro dela, e o que lá está em outra pasta, continua (ver withoutLosses).
  */
 export function discardLocalChange(
+  local: CollectionItem[],
+  remote: CollectionItem[],
+  id: string
+): { tree: CollectionItem[]; action: DiscardAction } {
+  const result = replaceWithRemote(local, remote, id);
+  if (result.action === 'none') return result;
+  const created = result.action === 'deleted';
+  return { ...result, tree: withoutLosses(result.tree, local, remote, created ? null : id, !created) };
+}
+
+function replaceWithRemote(
   local: CollectionItem[],
   remote: CollectionItem[],
   id: string
@@ -96,10 +107,6 @@ export function discardLocalChange(
   if (!theirs) return { tree: removeIds(local, new Set([id])), action: 'deleted' };
 
   const clone = structuredClone(theirs);
-  // O que foi CRIADO aqui dentro da pasta (não existe em lugar nenhum lá)
-  // continua nela: tem a própria linha na Central, e descartar a mudança da
-  // pasta (um nome, a ordem) apagava junto as requests novas, sem aviso.
-  if (mine) keepCreatedHere(mine, clone, remote);
   // Tudo que a versão de lá traz sai de onde estiver aqui (o próprio item, e
   // filhos que aqui foram movidos pra fora dele).
   const base = removeIds(local, idsOf(clone));
@@ -128,26 +135,37 @@ export function discardLocalChange(
 }
 
 /**
- * Põe em `clone` (a pasta como está no GitHub) os itens que existem dentro
- * de `mine` (a pasta daqui) e em lugar nenhum de `remote` — criados aqui —,
- * no mesmo pai e posição de aqui (no fim do pai, se ele não existir lá).
- * Muda `clone` no lugar.
+ * Descartar uma pasta não pode apagar o que é de outro lugar. Devolve a
+ * `tree` o que havia em `local` e se perdeu na troca: o que existe no
+ * GitHub vai pro lugar que tem lá (antes sumia daqui, e o push seguinte o
+ * apagava de lá); o que foi CRIADO aqui fica no mesmo pai e posição — menos
+ * quando é justamente ele que se descarta (`keepCreated` falso).
+ *
+ * Um nó por vez, do pai pros filhos: assim nada entra repetido.
  */
-function keepCreatedHere(mine: CollectionItem, clone: CollectionItem, remote: CollectionItem[]): void {
-  if (!mine.item?.length) return;
-  const walk = (parent: CollectionItem) => {
-    (parent.item ?? []).forEach((child, index) => {
-      if (findItem(remote, child.id)) {
-        walk(child);
-        return;
+function withoutLosses(
+  tree: CollectionItem[],
+  local: CollectionItem[],
+  remote: CollectionItem[],
+  fallbackId: string | null,
+  keepCreated: boolean
+): CollectionItem[] {
+  let out = tree;
+  const usable = (parentId: string | null) => parentId === null || !!findItem(out, parentId);
+  const walk = (siblings: CollectionItem[], parentId: string | null) => {
+    siblings.forEach((node, index) => {
+      const there = locate(remote, node.id);
+      if (!findItem(out, node.id) && (there || keepCreated)) {
+        const shell = structuredClone(node.item ? { ...node, item: [] } : node);
+        const here: Location = { parentId, index };
+        const place = [there, here].find(p => p && usable(p.parentId)) ?? { parentId: fallbackId, index: Infinity };
+        out = insertAt(out, place.parentId, place.index, shell);
       }
-      // Novo aqui (e tudo o que tem dentro vai junto, inteiro).
-      const target = parent.id === mine.id ? clone : findItem([clone], parent.id) ?? clone;
-      const siblings = (target.item ??= []);
-      siblings.splice(Math.min(index, siblings.length), 0, structuredClone(child));
+      if (node.item) walk(node.item, node.id);
     });
   };
-  walk(mine);
+  walk(local, null);
+  return out;
 }
 
 /** As pastas acima do item, da collection até o pai direto. */
@@ -173,6 +191,41 @@ export function discardEnvironmentChange(local: Environment[], remote: Environme
   return applyEnvironmentChanges(local, theirs, new Set([node.id]));
 }
 
+/**
+ * "Descartar tudo": o workspace daqui fica igual ao do GitHub. O que é só
+ * desta máquina continua: favoritos, ordem das collections e dos
+ * environments, cor e token de sessão.
+ */
+export function discardEverything(
+  local: { collections: CollectionItem[]; environments: Environment[] },
+  remote: { collections: CollectionItem[]; environments: Environment[] }
+): { collections: CollectionItem[]; environments: Environment[] } {
+  const mine = new Map<string, CollectionItem>();
+  const index = (items: CollectionItem[]) => items.forEach(i => { mine.set(i.id, i); index(i.item ?? []); });
+  index(local.collections);
+  const withStars = (item: CollectionItem): CollectionItem => {
+    const here = mine.get(item.id);
+    return {
+      ...item,
+      ...(here?.starred !== undefined ? { starred: here.starred } : {}),
+      ...(here?.starredAfterId !== undefined ? { starredAfterId: here.starredAfterId } : {}),
+      ...(item.item ? { item: item.item.map(withStars) } : {}),
+    };
+  };
+  // Na ordem daqui; o que só existe lá vai pro fim.
+  const likeHere = <T extends { id: string }>(items: T[], order: { id: string }[]) => {
+    const at = new Map(order.map((x, i) => [x.id, i]));
+    return [...items].sort((a, b) => (at.get(a.id) ?? order.length) - (at.get(b.id) ?? order.length));
+  };
+  return {
+    collections: likeHere(structuredClone(remote.collections).map(withStars), local.collections),
+    environments: likeHere(
+      withLocalOnlyValues(withoutSessionTokens(structuredClone(remote.environments)), local.environments),
+      local.environments
+    ).map(env => ({ ...env, isDirty: false })),
+  };
+}
+
 // ── Conteúdo como texto ──────────────────────────────────────────────────
 
 /**
@@ -188,11 +241,15 @@ function prettyBody(body: string): string {
   }
 }
 
+// A doc (aba Docs) no fim do texto do item: uma request nova (ou apagada)
+// mostrava tudo menos ela na Central.
+const docsBlock = (item: CollectionItem) => (item.description?.trim() ? `\n\nDocs:\n${item.description.trim()}` : '');
+
 function requestText(item: CollectionItem): string {
   if (item.protocol === 'grpc' && item.grpc) {
     return [`gRPC ${item.grpc.target ?? ''} ${item.grpc.method ?? ''}`.trim(), item.grpc.message ? `\n${item.grpc.message}` : '']
       .filter(Boolean)
-      .join('\n');
+      .join('\n') + docsBlock(item);
   }
   const req = item.request;
   const lines = [`${item.method ?? 'GET'} ${req?.url ?? ''}`.trim()];
@@ -209,7 +266,7 @@ function requestText(item: CollectionItem): string {
   }
   if (req?.scripts?.preRequest?.trim()) lines.push('', 'Pre-request script:', req.scripts.preRequest);
   if (req?.scripts?.postResponse?.trim()) lines.push('', 'Post-response script:', req.scripts.postResponse);
-  return lines.join('\n');
+  return lines.join('\n') + docsBlock(item);
 }
 
 function treeLines(items: CollectionItem[], depth: number, out: string[]) {
@@ -236,5 +293,5 @@ export function itemText(item: CollectionItem): string {
   }
   const out: string[] = [];
   treeLines(item.item ?? [], 0, out);
-  return out.length ? out.join('\n') : '(empty folder)';
+  return (out.length ? out.join('\n') : '(empty folder)') + docsBlock(item);
 }

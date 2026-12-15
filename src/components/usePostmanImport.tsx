@@ -19,6 +19,7 @@ import { CollectionItem }        from '@/app/types/CollectionItem';
 import { QueryParam }            from '@/app/types/QueryParam';
 import { normalizeAuthType }     from '@/app/types/AuthorizationDetails';
 import { normalizeExampleLanguage } from '@/lib/exampleLanguage';
+import { parseQueryString, safeDecodeURIComponent } from '@/components/helper/buildFinalUrl';
 
 // ─── Tipos auxiliares ─────────────────────────────────────────────────────────
 
@@ -65,6 +66,7 @@ interface NormalizedRequest {
     variable: QueryParam[];
   };
   headers:  Array<{ key: string; value: string; enabled: boolean }>;
+  disabledQueryParams?: Array<{ key: string; value: string }>;
   body:     string;
   bodyType: 'none' | 'raw' | 'graphql';
   auth:     {
@@ -124,6 +126,44 @@ function normalizeUrl(urlField: unknown): string {
     : host.startsWith('{{') ? '' : 'https://';
   const base = host ? `${protocol}${host}${port}${path}` : path;
   return query ? `${base}?${query}` : base;
+}
+
+/**
+ * Os parâmetros de query desmarcados e a URL sem eles. Há export que os repete
+ * no `raw`: lá iam ligados na request. Só sai do `raw` o que sobra além dos
+ * marcados — o mesmo par pode estar nas duas situações.
+ */
+function splitDisabledQuery(urlField: unknown, url: string): {
+  url: string;
+  disabled: Array<{ key: string; value: string }>;
+} {
+  const query = (urlField as { query?: unknown } | null | undefined)?.query;
+  if (!Array.isArray(query)) return { url, disabled: [] };
+
+  const entries = query
+    .filter(q => q && (q.key || q.value))
+    .map(q => ({
+      // Decodificado como os da URL (ver parseQueryString).
+      key: safeDecodeURIComponent(String(q.key ?? '')),
+      value: safeDecodeURIComponent(String(q.value ?? '')),
+      off: q.disabled === true,
+    }));
+  const disabled = entries.filter(q => q.off).map(({ key, value }) => ({ key, value }));
+  if (disabled.length === 0) return { url, disabled };
+
+  const [, base, queryText, hash] = url.match(/^([^?#]*)(?:\?([^#]*))?([\s\S]*)$/) ?? [];
+  if (!queryText) return { url, disabled };
+
+  const same = (a: { key: string; value: string }, b: { key: string; value: string }) =>
+    a.key === b.key && a.value === b.value;
+  const pairs = queryText.split('&').filter(Boolean).map(text => ({ text, ...parseQueryString(`?${text}`)[0] }));
+  for (const off of disabled) {
+    const inUrl = pairs.filter(p => same(p, off)).length;
+    const on = entries.filter(q => !q.off && same(q, off)).length;
+    if (inUrl > on) pairs.splice(pairs.findLastIndex(p => same(p, off)), 1);
+  }
+  const rest = pairs.map(p => p.text).join('&');
+  return { url: `${base}${rest ? `?${rest}` : ''}${hash}`, disabled };
 }
 
 function normalizeHeaders(
@@ -333,7 +373,7 @@ function normalizeRequestObject(
   notes?: string[]
 ): NormalizedRequest {
   const rawUrl             = req['url']
-  const url                = normalizeUrl(rawUrl)
+  const { url, disabled }  = splitDisabledQuery(rawUrl, normalizeUrl(rawUrl))
   const { body, bodyType, contentType } = normalizeBody(req['body'], notes)
   const headers = normalizeHeaders(req['header'] ?? req['headers'])
   if (contentType && !headers.some(h => h.key.toLowerCase() === 'content-type')) {
@@ -354,6 +394,7 @@ function normalizeRequestObject(
       variable: normalizePathParams(rawUrl),
     },
     headers,
+    ...(disabled.length > 0 ? { disabledQueryParams: disabled } : {}),
     body,
     bodyType,
     auth:     normalizeAuth(authSource, notes),
@@ -434,17 +475,28 @@ function convertPostmanExample(
 // Conversor: item Postman raw → CollectionItem interno
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * A doc no formato Postman: texto, ou o objeto {content, type, version} que o
+ * schema v2.1 também aceita (e que sumia no import).
+ */
+function postmanDescription(value: unknown): string | undefined {
+  const raw =
+    typeof value === 'string'
+      ? value
+      : value && typeof value === 'object' && typeof (value as { content?: unknown }).content === 'string'
+        ? (value as { content: string }).content
+        : '';
+  const clean = raw.trim();
+  return clean || undefined;
+}
+
 function convertPostmanItem(raw: any, warnings: string[], inheritedAuth?: unknown): CollectionItem {
   // Pasta = tem "item" (mesmo vazio) e não tem "request". Antes só contava
   // como pasta se tivesse filhos, e uma pasta vazia virava request sem URL.
   // O Postman guarda a descrição da pasta/collection no próprio item e a da
   // request dentro de `request`. Lê as duas formas, porque o mesmo arquivo
   // traz as duas — e aqui ambas viram CollectionItem.description.
-  const text = (value: unknown): string | undefined => {
-    if (typeof value !== 'string') return undefined;
-    const clean = value.trim();
-    return clean || undefined;
-  };
+  const text = postmanDescription;
   // Postman v2.0 aceita "request": "https://..." (só a URL, GET).
   if (typeof raw.request === 'string') raw = { ...raw, request: { method: 'GET', url: raw.request } };
   const rawRequest = (raw.request ?? {}) as Record<string, unknown>;
@@ -615,9 +667,7 @@ export function parsePostmanImport(raw: unknown): ImportResult {
             }))
         : [];
       const infoName = typeof info['name'] === 'string' && info['name'].trim() ? info['name'].trim() : undefined;
-      const infoDescription = typeof info['description'] === 'string' && info['description'].trim()
-        ? info['description'].trim()
-        : undefined;
+      const infoDescription = postmanDescription(info['description']);
       // Auth definida na collection vale pra toda request que herda.
       const collectionAuth = ownAuth(col['auth']);
       collections = items.map(item => convertPostmanItem(item, warnings, collectionAuth));

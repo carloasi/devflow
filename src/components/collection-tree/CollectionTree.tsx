@@ -35,11 +35,13 @@ import {
   toggleMarker,
 } from '@/lib/markers'
 import { TreeNode, treeRowDomId } from './TreeNode'
+import { methodMeta } from './methodMeta'
 import {
   TREE_ROW_HEIGHT,
   flattenVisibleTree,
   visibleRange,
   scrollTopToReveal,
+  stickyRoot,
   findTypeAheadMatch,
   keepVisibleSelection,
   rangeIds,
@@ -48,26 +50,35 @@ import {
 import { TreeSearch } from './TreeSearch'
 import { MarkersDialog } from './MarkersDialog'
 import { MarkerPopover } from './MarkerPopover'
-import { scanTree, type SecretFinding } from '@/lib/secretScan'
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
-import { useDraggableDialog } from '@/components/helper/useDraggableDialog'
+import { scanTree } from '@/lib/secretScan'
+import { ExportSecretsDialog } from './ExportSecretsDialog'
 import { MarkerGlyph } from './MarkerGlyph'
 import { TreeContextMenu } from './TreeContextMenu'
+import { FolderDocsDialog } from './FolderDocsDialog'
 import { useCollectionTree } from './hooks/useCollectionTree'
 import {
   moveNode,
   findNodeById,
   findParentId,
   findPathToItem,
+  itemPathText,
   projectSiblingDrop,
   DropPosition,
+  type RemovedEntry,
+  type TreePosition,
   parseTreeQuery,
   setDescription,
+  collectAllIds,
   collectExpandableIds,
   collectRequests,
   collectStarred,
-  countRequests,
+  filterTreeByChanged,
+  folderRequestCounts,
+  firstSearchResult,
+  focusAfterRemoval,
+  countInside,
   removeNode,
+  renameNode,
   canDropAt,
   resolvePasteParent,
   countPlaceable,
@@ -75,6 +86,7 @@ import {
   moveNodes,
   restoreMoved,
   moveNodesInto,
+  movedIds,
   rootIdOf,
   pruneExpandedIds,
   captureRemoval,
@@ -90,13 +102,20 @@ import {
   canMoveDown,
   canMoveOut,
   numberFolderChildren,
+  pasteNodesBeside,
+  cloneItemWithNewIds,
+  restoreFields,
+  toggleStarNode,
   restoreNames,
 } from './utils/tree.utils'
-import { buildItemCurl, buildItemUrl } from './utils/requestCopy'
-import { ArrowUpRight, ChevronRight, FileText, Folder, GripVertical, KeyRound, ShieldAlert, Star, Trash2, X } from 'lucide-react'
+import { buildItemCurl, buildItemGrpcurl, buildItemUrl } from './utils/requestCopy'
+import { ChevronRight, FileText, Folder, GripVertical, Layers, Star, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { ExportFlowHtmlDialog, type ExportFlowHtmlChoice } from './ExportFlowHtmlDialog'
+import { MissingVariablesDialog } from '@/components/MissingVariablesDialog'
+import { flattenRequests } from '@/components/CollectionRunner/runCollectionRequest'
 import type { ActionMenuView } from './TreeActionMenu'
+import { undoShortcut } from '@/lib/requestShortcuts'
 import { shortcutFor } from './treeShortcuts'
 import { ImportCurlDialog } from '../SlidePanel/ImportCurlDialog'
 import { copyItemsToClipboard, cutItemsToClipboard, getCutIds, clearCut, clearClipboard, getClipboardItems, hasClipboardItems } from '@/storage/treeClipboard'
@@ -116,12 +135,18 @@ import { buildEnvMap } from '@/lib/envMap';
 export interface PendingDetail {
   count: number
   changed: ReadonlySet<string>
+  /** Os de `changed` que a última sincronização não tinha. */
+  created: ReadonlySet<string>
 }
 
 interface Props {
   items: CollectionItem[]
   activeRequestId?: string
   onRequestSelect?: (item: CollectionItem) => void
+  // "Edit docs" do menu "…" de uma request: abre a aba Docs dela.
+  onOpenRequestDocs?: (item: CollectionItem) => void
+  // "Write with AI" sem o Claude Code: abre o painel do Claude com a pergunta.
+  onOpenAiPanel?: (prompt: string) => void
   // Abre todas as requests de uma pasta em abas, de uma vez so.
   onOpenAllRequests?: (requests: CollectionItem[]) => void
   onUpdateItems: (items: CollectionItem[]) => void
@@ -159,11 +184,17 @@ interface Props {
   // garante que pedir o MESMO id de novo (clicar o mesmo achado duas vezes)
   // ainda dispara o efeito — comparar só o id não mudaria.
   focusRequest?: { id: string; nonce: number } | null
+  // Collection que o Sidebar acabou de criar ("New Collection"): aparece
+  // mesmo com filtro, recebe o foco e entra em rename, como um "New Folder".
+  // O `nonce` pelo mesmo motivo do focusRequest. Também vale para uma
+  // collection importada, com `rename: false` (ela já chega com nome).
+  createdCollection?: { id: string; nonce: number; rename?: boolean } | null
+  /** Botões ao lado da busca (vêm do Sidebar). */
+  toolbar?: React.ReactNode
 }
 
 // Pastas abertas, persistidas entre sessões (antes tudo reabria fechado).
 const EXPANDED_STORAGE_KEY = 'devflow_tree_expanded'
-const FAVORITES_OPEN_STORAGE_KEY = 'devflow_tree_favorites_open'
 const MAX_PERSISTED_EXPANDED = 5000
 // Pausa máxima entre teclas pra continuar a mesma busca por digitação.
 const TYPE_AHEAD_MS = 800
@@ -179,26 +210,10 @@ function loadExpandedIds(): Set<string> {
   }
 }
 
-function loadFavoritesOpen(): boolean {
-  try {
-    return localStorage.getItem(FAVORITES_OPEN_STORAGE_KEY) !== 'false'
-  } catch {
-    return true
-  }
-}
-
 function isTextInput(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
   const tag = target.tagName
   return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable
-}
-
-const METHOD_COLORS: Record<string, string> = {
-  GET:    '#6bc46d',
-  POST:   '#ef8c3a',
-  PUT:    '#56aff5',
-  DELETE: '#e06c75',
-  PATCH:  '#e5c07b',
 }
 
 export interface DropIndicator {
@@ -233,6 +248,27 @@ const OUTDENT_STEP = 20
  * Avisa quando o colar deixou itens de fora (ver canPlaceNode): antes eles
  * sumiam calados, e colar uma request no espaço vazio não fazia nada.
  */
+// Uma ação da árvore que dá pra desfazer, pelo toast ou pelo Ctrl+Z.
+interface UndoEntry {
+  // O que foi feito: 'Moved "Login"'. É o texto do toast e do "Undone: …".
+  label: string
+  // Workspace em que foi feito: só se desfaz nele.
+  madeIn: string | undefined
+  // Desfaz e devolve os itens a mostrar. null = não deu, e já avisou.
+  run: () => string[] | null
+  // Faz de novo o que o `run` desfez, com o mesmo retorno. Parte da árvore de
+  // agora: o que foi salvo entre um e outro continua.
+  redo: () => string[] | null
+  toastId?: string | number
+  // Itens que a ação criou, como nasceram: se mudaram depois, desfazer
+  // apagaria essa edição. null = ainda não chegaram na árvore.
+  created?: Map<string, CollectionItem | null>
+  // Movido com Alt+seta: os passos seguidos do mesmo item são um desfazer só.
+  // `to` = onde o último passo o deixou.
+  nudged?: { id: string; to: TreePosition }
+}
+const MAX_UNDO = 50
+
 function reportPasteSkips(total: number, pasted: number, atRoot: boolean) {
   if (pasted === total) return
   const where = atRoot
@@ -251,6 +287,8 @@ export function CollectionTree({
   items,
   activeRequestId,
   onRequestSelect,
+  onOpenRequestDocs,
+  onOpenAiPanel,
   onOpenAllRequests,
   onUpdateItems,
   onRename,
@@ -268,6 +306,8 @@ export function CollectionTree({
   markers,
   onMarkersChange,
   focusRequest,
+  createdCollection,
+  toolbar,
 }: Props) {
   const { search, setSearch, filteredItems, revealIds, reveal, actions } = useCollectionTree({
     items,
@@ -278,49 +318,158 @@ export function CollectionTree({
   // Árvore mais recente, pro "Undo" dos toasts: ele é clicado segundos
   // depois, e a closure da ação já teria uma árvore velha.
   const itemsRef = useRef(items)
+  const workspaceKeyRef = useRef(workspaceKey)
+  // O que o Ctrl+Z desfaz, do mais antigo ao mais novo. Só em memória.
+  const undoStackRef = useRef<UndoEntry[]>([])
+  // O que o Ctrl+Shift+Z / Ctrl+Y refaz. Uma ação nova esvazia.
+  const redoStackRef = useRef<UndoEntry[]>([])
   useEffect(() => {
     itemsRef.current = items
-  }, [items])
+    workspaceKeyRef.current = workspaceKey
+    for (const entry of undoStackRef.current) {
+      entry.created?.forEach((born, id) => {
+        const node = born === null ? findNodeById(items, id) : undefined
+        if (node) entry.created!.set(id, node)
+      })
+    }
+  }, [items, workspaceKey])
+
+  // Clique do "Undo" de um toast. O toast sobrevive à troca de workspace, e a
+  // árvore "de agora" passa a ser a do outro: a collection apagada lá ia
+  // parar aqui (e daqui, no GitHub). Fora do workspace da ação, só avisa — e
+  // o toast continua aberto, pra quem voltar a tempo.
+  const undoAction = useCallback((entry: UndoEntry) => ({
+    label: 'Undo',
+    onClick: (e: React.MouseEvent) => {
+      if (workspaceKeyRef.current !== entry.madeIn) {
+        e.preventDefault()
+        toast.info('This was done in another workspace. Go back to it to undo.')
+        return
+      }
+      // Já desfeito pelo Ctrl+Z.
+      if (!undoStackRef.current.includes(entry)) return
+      undoStackRef.current = undoStackRef.current.filter(x => x !== entry)
+      if (entry.run()) redoStackRef.current = [...redoStackRef.current, entry]
+    },
+  }), [])
+
+  // Depois de uma ação nova, refazer a desfeita antes dela misturaria as duas.
+  const clearRedo = useCallback(() => {
+    redoStackRef.current = redoStackRef.current.filter(x => x.madeIn !== workspaceKeyRef.current)
+  }, [])
+
+  const recordUndo = useCallback((
+    label: string,
+    run: UndoEntry['run'],
+    redo: UndoEntry['redo'],
+    extra?: Pick<UndoEntry, 'created' | 'nudged'>
+  ): UndoEntry => {
+    clearRedo()
+    const entry: UndoEntry = { label, run, redo, madeIn: workspaceKeyRef.current, ...extra }
+    undoStackRef.current = [...undoStackRef.current, entry].slice(-MAX_UNDO)
+    return entry
+  }, [clearRedo])
+
+  // Devolver à árvore pelo Undo. A pasta de onde o item saiu pode ter sido
+  // apagada depois: aí ele fica onde está, e isso precisa ser dito — o toast
+  // some do mesmo jeito que num Undo que funcionou.
+  const applyUndo = useCallback((
+    restore: (now: CollectionItem[]) => CollectionItem[],
+    origins: Array<{ parentId: string | null }>,
+    verb: 'undo' | 'redo' = 'undo'
+  ): boolean => {
+    const now = itemsRef.current
+    const next = restore(now)
+    if (next !== now) onUpdateItems(next)
+    if (origins.some(({ parentId }) => parentId !== null && !findNodeById(next, parentId))) {
+      toast.warning(`Couldn't ${verb} everything: the ${verb === 'undo' ? 'original' : 'destination'} folder no longer exists.`)
+      return false
+    }
+    return true
+  }, [onUpdateItems])
 
   // Mover vários (arraste da seleção, recortar e colar): um toast e um Undo
   // pro grupo inteiro, cada item de volta ao lugar de antes (restoreMoved).
-  const moveGroupWithUndo = useCallback((ids: string[], next: CollectionItem[]): boolean => {
-    if (next === items) return false
+  //
+  // 'refused': o destino não aceitou nada. 'unchanged': tudo caiu onde já
+  // estava (soltar ou colar no mesmo lugar) — nada é gravado nem avisado.
+  const moveGroupWithUndo = useCallback((ids: string[], next: CollectionItem[]): 'moved' | 'unchanged' | 'refused' => {
+    if (next === items) return 'refused'
     const before = captureRemoval(items, ids)
-    const moved = before.filter(entry => {
-      const now = positionOf(next, entry.node.id)
-      return !now || now.parentId !== entry.parentId || now.index !== entry.index
-    }).length
+    const after = captureRemoval(next, ids)
+    const changed = new Set(movedIds(items, next, before.map(entry => entry.node.id)))
+    if (changed.size === 0) return 'unchanged'
+    // O nome é o de um item que mudou de fato: before[0] podia ser um que
+    // ficou onde estava.
+    const first = before.find(entry => changed.has(entry.node.id))
     onUpdateItems(next)
-    toast(moved === 1 ? `Moved "${before[0]?.node.name ?? 'Item'}"` : `Moved ${moved} items`, {
-      action: {
-        label: 'Undo',
-        onClick: () => onUpdateItems(restoreMoved(itemsRef.current, before)),
-      },
-      duration: 5000,
-    })
-    return true
-  }, [items, onUpdateItems])
+    const entry = recordUndo(
+      changed.size === 1 ? `Moved "${first?.node.name ?? 'Item'}"` : `Moved ${changed.size} items`,
+      () => (applyUndo(now => restoreMoved(now, before), before) ? [...changed] : null),
+      () => (applyUndo(now => restoreMoved(now, after), after, 'redo') ? [...changed] : null)
+    )
+    entry.toastId = toast(entry.label, { action: undoAction(entry), duration: 5000 })
+    return 'moved'
+  }, [items, onUpdateItems, undoAction, recordUndo, applyUndo])
 
   // Mover com desfazer: menu "Move…" e arraste. O Undo devolve só o item
   // movido ao lugar de antes (restorePosition), sem desfazer o resto.
-  const moveWithUndo = useCallback((id: string, next: CollectionItem[]) => {
-    if (next === items) return
+  //
+  // `nudge`: um passo do Alt+seta. Sem toast (o item anda debaixo do olho, e
+  // seriam dez deles seguidos), e os passos seguidos contam como um só.
+  const moveWithUndo = useCallback((id: string, next: CollectionItem[], nudge = false) => {
+    // Soltar onde já estava: o moveNode devolve uma árvore nova mesmo assim,
+    // e gravá-la com um "Moved" e um Undo diria que algo mudou.
+    if (next === items || movedIds(items, next, [id]).length === 0) return
     const before = positionOf(items, id)
     const name = findNodeById(items, id)?.name ?? 'Item'
     onUpdateItems(next)
-    if (!before) return
-    toast(`Moved "${name}"`, {
-      action: {
-        label: 'Undo',
-        onClick: () => onUpdateItems(restorePosition(itemsRef.current, id, before)),
+    const after = positionOf(next, id)
+    if (!before || !after) return
+    const last = undoStackRef.current.at(-1)
+    if (nudge && last?.nudged?.id === id && last.madeIn === workspaceKeyRef.current) {
+      last.nudged.to = after
+      clearRedo()
+      return
+    }
+    const entry = recordUndo(
+      `Moved "${name}"`,
+      () => (applyUndo(now => restorePosition(now, id, before), [before]) ? [id] : null),
+      () => {
+        const to = entry.nudged?.to ?? after
+        return applyUndo(now => restorePosition(now, id, to), [to], 'redo') ? [id] : null
       },
-      duration: 5000,
-    })
-  }, [items, onUpdateItems])
-  const { activeEnv, environments } = useEnvironment()
+      nudge ? { nudged: { id, to: after } } : undefined
+    )
+    if (!nudge) entry.toastId = toast(entry.label, { action: undoAction(entry), duration: 5000 })
+  }, [items, onUpdateItems, undoAction, recordUndo, applyUndo, clearRedo])
+  const { activeEnv, environments, patchEnvironmentVariables } = useEnvironment()
   // Pasta cujo "Export as HTML runner" está com a janela de escolhas aberta.
-  const [exportHtmlItem, setExportHtmlItem] = useState<CollectionItem | null>(null)
+  // Só o ID, relido da árvore: com busca ou filtro de marcador ativo, o menu
+  // entrega uma cópia PODADA da pasta (só os filhos que aparecem), e o
+  // runner sairia sem os passos escondidos. Mesmo motivo do pendingExportId.
+  const [exportHtmlId, setExportHtmlId] = useState<string | null>(null)
+  const exportHtmlItem = useMemo(
+    () => (exportHtmlId ? findNodeById(items, exportHtmlId) ?? null : null),
+    [items, exportHtmlId]
+  )
+  // Sumiu da árvore com a janela aberta: o pedido morre junto (senão um
+  // Ctrl+Z, que devolve o mesmo ID, reabriria a janela do nada).
+  if (exportHtmlId && !exportHtmlItem) setExportHtmlId(null)
+
+  // Pasta com o "Check variables" aberto. Só o ID, relido da árvore, pelo
+  // mesmo motivo do exportHtmlId: o menu pode entregar a pasta podada pela
+  // busca, e a checagem tem que ver todos os passos.
+  const [checkVarsId, setCheckVarsId] = useState<string | null>(null)
+  const checkVarsItem = useMemo(
+    () => (checkVarsId ? findNodeById(items, checkVarsId) ?? null : null),
+    [items, checkVarsId]
+  )
+  if (checkVarsId && !checkVarsItem) setCheckVarsId(null)
+  const checkVarsRequests = useMemo(
+    () => (checkVarsItem ? flattenRequests(checkVarsItem.item ?? []) : []),
+    [checkVarsItem]
+  )
 
   const [activeItem, setActiveItem] = useState<CollectionItem | null>(null)
   // Os itens arrastados juntos quando o arraste começa numa linha selecionada
@@ -351,6 +500,14 @@ export function CollectionTree({
 
   const handleActionMenuOpenChange = useCallback((itemId: string, open: boolean) => {
     if (open) {
+      // O item do "..." passa a ser o item da árvore. O gatilho do Radix
+      // cancela o pointerdown, então o onMouseDown da linha (que faz isso no
+      // clique comum) não chega: sem isto, o foco ficava na linha clicada
+      // antes, e um Delete/F2 depois do menu agia nela. A seleção segue a
+      // regra do clique direito: dentro dela, preserva; fora, limpa.
+      setFocusedId(itemId)
+      selectionAnchorRef.current = itemId
+      setSelectedIds(prev => (prev.has(itemId) || prev.size === 0 ? prev : new Set()))
       // O "..." vai abrir: o de clique direito não pode continuar na tela.
       setContextMenu(null)
       setActionMenuView('main')
@@ -437,9 +594,11 @@ export function CollectionTree({
     // uma linha da árvore, que já dá stopPropagation no próprio handler).
     if (e.target !== e.currentTarget) return
     e.preventDefault()
+    // Escolhendo uma pasta, a árvore não se edita (como no clique na linha).
+    if (folderPickMode) return
     setOpenActionMenuId(null)
     setContextMenu({ x: e.clientX, y: e.clientY, item: null, canPaste: hasClipboardItems() })
-  }, [])
+  }, [folderPickMode])
 
   // Copia os itens selecionados (Ctrl/Cmd+Click) — ou, sem seleção, o
   // `fallbackId` (linha com foco de teclado). Retorna quantos copiou.
@@ -468,11 +627,113 @@ export function CollectionTree({
     toast.success(`${nodes.length} item${nodes.length === 1 ? '' : 's'} cut. Paste to move.`)
     return nodes.length
   }, [items, selectedIds])
+  // Esc na árvore (ver handleTreeKeyDown).
+  const cancelCut = useCallback(() => {
+    clearClipboard()
+    setCutIds(new Set())
+  }, [setCutIds])
+
+  // Itens recém-colados (cópias ou recorte), à espera de serem revelados e
+  // focados (ver o tratamento logo depois do afterCreate, mais abaixo).
+  // Sem `parentId`, o pai é procurado na hora (o que o Ctrl+Z devolveu).
+  const [pasted, setPasted] = useState<{ parentId?: string | null; ids: string[] } | null>(null)
+
+  // Desfazer o que CRIOU itens (novo, duplicar, colar) tira eles da árvore —
+  // a não ser que tenham sido editados depois: a edição iria junto, sem volta.
+  const recordCreated = useCallback((
+    verb: string,
+    ids: string[],
+    focusAfter: string | null,
+    what = ids.length === 1 ? 'an item' : `${ids.length} items`
+  ) => {
+    const created = new Map(ids.map(id => [id, findNodeById(itemsRef.current, id) ?? null]))
+    const label = `${verb} ${what}`
+    // Como estavam ao serem desfeitos: é o que o refazer devolve.
+    let removed: RemovedEntry[] = []
+    recordUndo(label, () => {
+      const now = itemsRef.current
+      const present = ids.filter(id => findNodeById(now, id))
+      if (present.some(id => JSON.stringify(findNodeById(now, id)) !== JSON.stringify(created.get(id)))) {
+        toast.warning(`Not undone: ${label.toLowerCase()}, but it was edited since. Delete it if you don't want it.`)
+        return null
+      }
+      removed = captureRemoval(now, present)
+      onUpdateItems(present.reduce((acc, id) => removeNode(acc, id), now))
+      setFocusedId(focusAfter ?? focusAfterRemoval(now, present))
+      return []
+    }, () => (applyUndo(now => restoreRemoved(now, removed), removed, 'redo') ? removed.map(r => r.node.id) : null), { created })
+  }, [onUpdateItems, recordUndo, applyUndo])
+
+  // Grava uma edição de campos (marcadores, nota, descrição) com desfazer. Só
+  // volta o que continua como a edição deixou: o que mudou depois fica.
+  const updateFieldsWithUndo = useCallback((
+    label: string,
+    next: CollectionItem[],
+    ids: string[],
+    fields: Array<'markers' | 'markerNotes' | 'description'>,
+    also?: { undo: () => void; redo: () => void }
+  ) => {
+    if (next === items) return
+    const read = (tree: CollectionItem[], id: string) => {
+      const node = findNodeById(tree, id)
+      return Object.fromEntries(fields.map(f => [f, node?.[f]])) as Partial<CollectionItem>
+    }
+    const edits = ids
+      .map(id => ({ id, before: read(items, id), after: read(next, id) }))
+      .filter(edit => JSON.stringify(edit.before) !== JSON.stringify(edit.after))
+    onUpdateItems(next)
+    if (edits.length === 0 && !also) return
+    const swap = (from: 'before' | 'after', to: 'before' | 'after') => {
+      const now = itemsRef.current
+      const back = edits.filter(edit => JSON.stringify(read(now, edit.id)) === JSON.stringify(edit[from]))
+      if (back.length === 0 && edits.length > 0) {
+        toast.warning(`Not ${to === 'before' ? 'undone' : 'redone'}: ${label}. It was changed again or deleted.`)
+        return null
+      }
+      onUpdateItems(back.reduce((tree, edit) => restoreFields(tree, edit.id, edit[to]), now))
+      also?.[to === 'before' ? 'undo' : 'redo']()
+      return back.length === 1 ? [back[0].id] : []
+    }
+    recordUndo(label, () => swap('after', 'before'), () => swap('before', 'after'))
+  }, [items, onUpdateItems, recordUndo])
+
+  // Favoritar também muda o item de lugar: o desfazer devolve a estrela e a
+  // posição.
+  const toggleStarWithUndo = useCallback((id: string) => {
+    const next = toggleStarNode(items, id)
+    const stateIn = (tree: CollectionItem[]) => {
+      const node = findNodeById(tree, id)
+      const at = positionOf(tree, id)
+      return node && at ? { at, starred: node.starred, starredAfterId: node.starredAfterId } : null
+    }
+    const before = stateIn(items)
+    const after = stateIn(next)
+    if (!before || !after) return
+    const name = findNodeById(items, id)?.name
+    onUpdateItems(next)
+    const put = (state: typeof before, verb: 'undone' | 'redone') => {
+      const now = itemsRef.current
+      const current = findNodeById(now, id)
+      if (!current || !!current.starred === !!state.starred) {
+        toast.warning(`Not ${verb}: "${name}" was changed again or deleted.`)
+        return null
+      }
+      // Levado pra outra pasta depois: só a estrela volta.
+      const placed = positionOf(now, id)?.parentId === state.at.parentId ? restorePosition(now, id, state.at) : now
+      onUpdateItems(restoreFields(placed, id, { starred: state.starred, starredAfterId: state.starredAfterId }))
+      return [id]
+    }
+    recordUndo(
+      before.starred ? `Removed "${name}" from Favorites` : `Added "${name}" to Favorites`,
+      () => put(before, 'undone'),
+      () => put(after, 'redone')
+    )
+  }, [items, onUpdateItems, recordUndo])
 
   // Colar de um recorte: move os originais em vez de copiar. null = não há
   // recorte valendo (nada recortado, ou os originais não estão nesta
   // árvore — aí o colar segue como cópia, do que ficou no clipboard).
-  const pasteCut = useCallback((place: (ids: string[]) => CollectionItem[]): boolean | null => {
+  const pasteCut = useCallback((into: string | null, place: (ids: string[]) => CollectionItem[]): boolean | null => {
     const present = getCutIds().filter(id => findNodeById(items, id))
     if (present.length === 0) {
       clearCut()
@@ -480,20 +741,36 @@ export function CollectionTree({
       return null
     }
     const next = place(present)
-    if (!moveGroupWithUndo(present, next)) {
-      toast.error("Can't move here. Collections only hold folders, and requests can't go inside a request.")
+    const outcome = moveGroupWithUndo(present, next)
+    if (outcome === 'refused') {
+      const intoItself = into !== null && present.some(id => {
+        const node = findNodeById(items, id)
+        return !!node && isDescendantOf(node, into)
+      })
+      toast.error(
+        intoItself
+          ? "Can't move a folder into itself. Select another folder to paste."
+          : "Can't move here. Collections only hold folders, and requests can't go inside a request."
+      )
       return false
     }
+    // Colado onde já estava: nada mudou, e o recorte continua valendo pra
+    // ser colado em outro lugar.
+    if (outcome === 'unchanged') return true
     // Recorte é de uso único, como no Explorer: depois de colado o
     // clipboard esvazia. Antes só o recorte saía e as CÓPIAS guardadas
     // ficavam — o Ctrl+V seguinte colava duplicatas do que foi movido.
     clearClipboard()
     setCutIds(new Set())
-    const left = present.filter(id => {
-      const before = positionOf(items, id)
-      const after = positionOf(next, id)
-      return before && after && before.parentId === after.parentId && before.index === after.index
-    }).length
+    // Não coube no destino = acabou fora do pai onde os outros caíram. "Não
+    // mudou de lugar" não serve: colar acima de um item que já está ali
+    // deixa ele parado, e ele está no destino.
+    const moved = movedIds(items, next, present)
+    const destination = positionOf(next, moved[0])?.parentId
+    // Como nas cópias: numa pasta fechada, o colar não dava sinal de onde
+    // os itens foram parar.
+    setPasted({ parentId: destination ?? null, ids: moved })
+    const left = present.filter(id => positionOf(next, id)?.parentId !== destination).length
     if (left > 0) toast.warning(`${left} item${left === 1 ? '' : 's'} couldn't go there and stayed where ${left === 1 ? 'it was' : 'they were'}.`)
     return true
   }, [items, moveGroupWithUndo])
@@ -501,17 +778,20 @@ export function CollectionTree({
   // Reordenar pelo menu de contexto. O que pode ser feito é calculado na
   // abertura do menu, pra que as entradas impossíveis nasçam desabilitadas em
   // vez de não fazer nada ao serem clicadas.
-  const buildMoveActions = useCallback((id: string) => ({
+  //
+  // `shown` é a árvore da tela: com busca ou marcador, subir/descer passa o
+  // vizinho VISÍVEL (ver o comentário de "Mover pelo menu" em tree.utils).
+  const buildMoveActions = useCallback((id: string, shown: CollectionItem[]) => ({
     // canMoveUp/canMoveDown servem tanto pro passo único quanto pro pulo
     // direto (ver moveToFirst/moveToLast): a condição de habilitar é a
     // mesma, "não está já na ponta" — só o destino do pulo muda.
-    canUp: canMoveUp(items, id),
-    canDown: canMoveDown(items, id),
+    canUp: canMoveUp(items, id, shown),
+    canDown: canMoveDown(items, id, shown),
     canOut: canMoveOut(items, id),
-    onUp: () => moveWithUndo(id, moveUp(items, id)),
-    onDown: () => moveWithUndo(id, moveDown(items, id)),
-    onToFirst: () => moveWithUndo(id, moveToFirst(items, id)),
-    onToLast: () => moveWithUndo(id, moveToLast(items, id)),
+    onUp: () => moveWithUndo(id, moveUp(items, id, shown)),
+    onDown: () => moveWithUndo(id, moveDown(items, id, shown)),
+    onToFirst: () => moveWithUndo(id, moveToFirst(items, id, shown)),
+    onToLast: () => moveWithUndo(id, moveToLast(items, id, shown)),
     onOut: () => moveWithUndo(id, moveOut(items, id)),
   }), [items, moveWithUndo])
 
@@ -530,13 +810,31 @@ export function CollectionTree({
       return
     }
 
-    const before = items
     onUpdateItems(next)
-    toast.success(`Numbered ${previous.length} item${previous.length === 1 ? '' : 's'}.`, {
-      action: { label: 'Undo', onClick: () => onUpdateItems(restoreNames(before, previous)) },
-      duration: 8000,
-    })
-  }, [items, onUpdateItems])
+    // As abas abertas acompanham, como num rename: com o nome antigo, o Save
+    // delas gravava ele de volta e desfazia a numeração.
+    const numbered = new Map(previous.map(({ id }) => [id, findNodeById(next, id)?.name ?? '']))
+    numbered.forEach((name, id) => onRename?.(id, name))
+    const original = new Map(previous.map(({ id, name }) => [id, name]))
+    // Sobre a árvore de AGORA, como os outros Undo: a de antes de numerar
+    // apagaria o que foi editado depois. Quem foi renomeado nesse meio-tempo
+    // fica com o nome novo.
+    const swapNames = (from: Map<string, string>, to: Map<string, string>) => {
+      const now = itemsRef.current
+      const back = [...to]
+        .filter(([id]) => findNodeById(now, id)?.name === from.get(id))
+        .map(([id, name]) => ({ id, name }))
+      onUpdateItems(restoreNames(now, back))
+      back.forEach(({ id, name }) => onRename?.(id, name))
+      return []
+    }
+    const entry = recordUndo(
+      `Numbered ${previous.length} item${previous.length === 1 ? '' : 's'}`,
+      () => swapNames(numbered, original),
+      () => swapNames(original, numbered)
+    )
+    entry.toastId = toast.success(`${entry.label}.`, { action: undoAction(entry), duration: 8000 })
+  }, [items, onUpdateItems, undoAction, recordUndo, onRename])
 
   /**
    * O que a ação de apagar atinge: a seleção, ou o item clicado quando não
@@ -565,6 +863,10 @@ export function CollectionTree({
    * ============================================================
    */
   const markerCatalog = useMemo(() => markers ?? [], [markers])
+  const markerCatalogRef = useRef(markerCatalog)
+  useEffect(() => {
+    markerCatalogRef.current = markerCatalog
+  }, [markerCatalog])
 
   const markerMap = useMemo(
     () => new Map(markerCatalog.map(m => [m.id, { name: m.name, color: m.color }])),
@@ -577,9 +879,12 @@ export function CollectionTree({
   // 'partial'): aqui só existe 'on' ou ausente.
   const handleToggleMarker = useCallback(
     (itemId: string, markerId: string) => {
-      onUpdateItems(toggleMarker(items, [itemId], markerId))
+      updateFieldsWithUndo(
+        `Changed the markers of "${findNodeById(items, itemId)?.name ?? 'item'}"`,
+        toggleMarker(items, [itemId], markerId), [itemId], ['markers', 'markerNotes']
+      )
     },
-    [items, onUpdateItems]
+    [items, updateFieldsWithUndo]
   )
 
   // Cria e já aplica, no mesmo gesto. Nome repetido reaproveita o marcador
@@ -595,9 +900,12 @@ export function CollectionTree({
         return
       }
       if (!result.existed) onMarkersChange(result.catalog)
-      onUpdateItems(applyMarker(items, [itemId], result.marker.id))
+      updateFieldsWithUndo(
+        `Changed the markers of "${findNodeById(items, itemId)?.name ?? 'item'}"`,
+        applyMarker(items, [itemId], result.marker.id), [itemId], ['markers', 'markerNotes']
+      )
     },
-    [markerCatalog, onMarkersChange, items, onUpdateItems]
+    [markerCatalog, onMarkersChange, items, updateFieldsWithUndo]
   )
 
   const handleRecolorMarker = useCallback(
@@ -613,10 +921,13 @@ export function CollectionTree({
   const [filterMarkerIds, setFilterMarkerIds] = useState<string[]>([])
 
   const toggleFilterMarker = useCallback((markerId: string) => {
+    // Zera os "revelados": item criado ou renomeado ANTES do filtro ficava na
+    // lista sem ter o marcador. Os de depois, com o filtro ligado, ficam.
+    setSearch(search)
     setFilterMarkerIds(prev =>
       prev.includes(markerId) ? prev.filter(id => id !== markerId) : [...prev, markerId]
     )
-  }, [])
+  }, [search, setSearch])
 
   // Marcador que sumiu do catálogo não pode continuar filtrando a árvore em
   // silêncio: sem isto o usuário veria a árvore recortada sem nenhum chip
@@ -626,6 +937,19 @@ export function CollectionTree({
     [filterMarkerIds, markerMap]
   )
 
+  // "Changed": só o que ainda não foi enviado ao GitHub. Sem nada pendente
+  // (tudo enviado) o filtro se desliga de vez — senão a árvore ficaria vazia
+  // sem chip aceso, ou se recortaria sozinha na próxima edição.
+  const hasPending = (pendingPushIds?.size ?? 0) > 0
+  const [changedOnly, setChangedOnly] = useState(false)
+  if (changedOnly && !hasPending) setChangedOnly(false)
+  const toggleChangedOnly = () => {
+    // Zera os "revelados" (itens criados ou focados antes): eles ficariam na
+    // lista de alterados sem ter mudado.
+    setSearch(search)
+    setChangedOnly(on => !on)
+  }
+
   // Só os marcadores em uso aparecem na barra: um catálogo de 20 com 3 em
   // uso viraria uma parede de chips que não filtram nada.
   const filterBarMarkers = useMemo(() => {
@@ -633,22 +957,36 @@ export function CollectionTree({
     return markerCatalog.filter(m => (counts.get(m.id) ?? 0) > 0 || activeFilterIds.includes(m.id))
   }, [markerCatalog, items, activeFilterIds])
 
+  // Docs de uma pasta (diálogo) — request vai pra aba Docs dela.
+  const [docsFolderId, setDocsFolderId] = useState<string | null>(null)
+  const handleOpenDocs = useCallback(
+    (item: CollectionItem) => {
+      if (item.type === 'folder') setDocsFolderId(item.id)
+      else onOpenRequestDocs?.(item)
+    },
+    [onOpenRequestDocs]
+  )
+
   const handleSaveDescription = useCallback(
     (nodeId: string, text: string) => {
-      onUpdateItems(setDescription(items, nodeId, text))
+      updateFieldsWithUndo(
+        `Edited the docs of "${findNodeById(items, nodeId)?.name ?? 'item'}"`,
+        setDescription(items, nodeId, text), [nodeId], ['description']
+      )
     },
-    [items, onUpdateItems]
+    [items, updateFieldsWithUndo]
   )
 
   // Requests da pasta clicada, recursivo. Calculado na abertura do menu pra
-  // que o número já apareça no rótulo, antes do clique.
-  const contextOpenAll = useMemo(
-    () =>
-      contextMenu?.item?.type === 'folder'
-        ? collectRequests(contextMenu.item.item ?? [])
-        : [],
-    [contextMenu]
-  )
+  // que o número já apareça no rótulo, antes do clique. Com busca ou filtro
+  // de marcador, o menu recebe a cópia podada: vale a pasta inteira, como no
+  // Export e no Load Test.
+  const contextOpenAll = useMemo(() => {
+    const shown = contextMenu?.item
+    if (shown?.type !== 'folder') return []
+    const folder = findNodeById(items, shown.id) ?? shown
+    return collectRequests(folder.item ?? [])
+  }, [contextMenu, items])
 
   const [managingMarkers, setManagingMarkers] = useState(false)
 
@@ -671,17 +1009,23 @@ export function CollectionTree({
 
   const handleSaveMarkerNote = useCallback(
     (nodeId: string, markerId: string, text: string) => {
-      onUpdateItems(setMarkerNote(items, nodeId, markerId, text))
+      updateFieldsWithUndo(
+        `Edited a marker note of "${findNodeById(items, nodeId)?.name ?? 'item'}"`,
+        setMarkerNote(items, nodeId, markerId, text), [nodeId], ['markers', 'markerNotes']
+      )
     },
-    [items, onUpdateItems]
+    [items, updateFieldsWithUndo]
   )
 
   const handleRemoveMarkerHere = useCallback(
     (nodeId: string, markerId: string) => {
-      onUpdateItems(removeMarker(items, [nodeId], markerId))
+      updateFieldsWithUndo(
+        `Changed the markers of "${findNodeById(items, nodeId)?.name ?? 'item'}"`,
+        removeMarker(items, [nodeId], markerId), [nodeId], ['markers', 'markerNotes']
+      )
       setOpenMarker(null)
     },
-    [items, onUpdateItems]
+    [items, updateFieldsWithUndo]
   )
 
   const markerUsage = useMemo(() => markerCounts(items), [items])
@@ -692,10 +1036,24 @@ export function CollectionTree({
   // reaproveitando o id.
   const handleDeleteMarker = useCallback(
     (markerId: string) => {
-      onUpdateItems(purgeMarker(items, markerId))
+      const marker = markerCatalog.find(m => m.id === markerId)
+      const next = purgeMarker(items, markerId)
+      // O desfazer devolve o marcador ao catálogo junto com as marcas: sem
+      // ele, elas voltariam invisíveis.
+      const catalog = {
+        undo: () => {
+          const now = markerCatalogRef.current
+          if (marker && !now.some(m => m.id === markerId)) onMarkersChange?.([...now, marker])
+        },
+        redo: () => onMarkersChange?.(markerCatalogRef.current.filter(m => m.id !== markerId)),
+      }
+      updateFieldsWithUndo(
+        `Deleted the marker "${marker?.name ?? ''}"`,
+        next === items ? [...items] : next, [...collectAllIds(items)], ['markers', 'markerNotes'], catalog
+      )
       setFilterMarkerIds(prev => prev.filter(id => id !== markerId))
     },
-    [items, onUpdateItems]
+    [items, markerCatalog, onMarkersChange, updateFieldsWithUndo]
   )
 
   // Alvos do delete do menu de contexto. Fixados aqui porque o menu lê isso
@@ -716,18 +1074,24 @@ export function CollectionTree({
 
   // Cola o clipboard da árvore: numa pasta -> dentro dela; num request ->
   // como irmão (mesmo pai, ou raiz); sem alvo -> na raiz.
-  const pasteInto = useCallback((target: CollectionItem | null): boolean => {
+  const pasteInto =useCallback((target: CollectionItem | null): boolean => {
     const clipboardItems = getClipboardItems()
     if (clipboardItems.length === 0) return false
     // Sobre um example, "o pai" é a request dona — colar requests ali as
     // punha entre os examples (ver resolvePasteParent).
     const parentId = resolvePasteParent(items, target, clipboardItems)
-    if (pasteCut(ids => moveNodesInto(items, ids, parentId)) !== null) return true
+    if (pasteCut(parentId, ids => moveNodesInto(items, ids, parentId)) !== null) return true
     const fits = countPlaceable(items, parentId, clipboardItems)
-    if (fits > 0) actions.pasteItems(parentId, clipboardItems)
+    if (fits > 0) {
+      const ids = actions.pasteItems(parentId, clipboardItems)
+      if (ids.length > 0) {
+        recordCreated('Pasted', ids, target?.id ?? null)
+        setPasted({ parentId, ids })
+      }
+    }
     reportPasteSkips(clipboardItems.length, fits, parentId === null)
     return true
-  }, [items, actions, pasteCut])
+  }, [items, actions, pasteCut, recordCreated])
 
   const handlePaste = useCallback(() => {
     if (!contextMenu) return
@@ -748,12 +1112,18 @@ export function CollectionTree({
     }
     const parentId = findParentId(items, anchorId)
     if (parentId === undefined) return false
-    if (pasteCut(ids => moveNodes(items, ids, anchorId, position)) !== null) return true
+    if (pasteCut(parentId, ids => moveNodes(items, ids, anchorId, position)) !== null) return true
     const fits = countPlaceable(items, parentId, clipboardItems)
-    if (fits > 0) actions.pasteItemsBeside(anchorId, clipboardItems, position)
+    if (fits > 0) {
+      const ids = actions.pasteItemsBeside(anchorId, clipboardItems, position)
+      if (ids.length > 0) {
+        recordCreated('Pasted', ids, target.id)
+        setPasted({ parentId, ids })
+      }
+    }
     reportPasteSkips(clipboardItems.length, fits, parentId === null)
     return true
-  }, [items, actions, pasteCut])
+  }, [items, actions, pasteCut, recordCreated])
 
   const handlePasteBeside = useCallback((position: 'before' | 'after') => {
     if (!contextMenu?.item) return
@@ -790,6 +1160,10 @@ export function CollectionTree({
   )
 
   const copyText = useCallback(async (text: string, label: string) => {
+    if (!text) {
+      toast.info(`This request has no ${label} yet`)
+      return
+    }
     try {
       await navigator.clipboard.writeText(text)
       toast.success(`${label} copied`)
@@ -797,6 +1171,24 @@ export function CollectionTree({
       toast.error(`Couldn't copy ${label}`)
     }
   }, [])
+
+  // Achados de credencial literal (JWT, Bearer...) antes de um Export —
+  // avisa e deixa escolher, em vez de simplesmente incluir no arquivo
+  // (ver scanTree/secretScan.ts). `null` = nenhum export pendente.
+  //
+  // Guarda só o ID: o item é relido da árvore a cada render, e o diálogo
+  // refaz a varredura em cima dele — corrigir uma request com o diálogo
+  // aberto tira o achado da lista na hora (ver ExportSecretsDialog).
+  const [pendingExportId, setPendingExportId] = useState<string | null>(null)
+  const pendingExportItem = useMemo(
+    () => (pendingExportId ? findNodeById(items, pendingExportId) ?? null : null),
+    [items, pendingExportId]
+  )
+  const closeExportSecrets = useCallback(() => setPendingExportId(null), [])
+  // O item sumiu da árvore com o diálogo aberto (apagado, pull do GitHub):
+  // o diálogo fecha e o pedido morre junto. Sem isto o ID ficava guardado e
+  // um Ctrl+Z (que devolve o mesmo ID) reabria o diálogo do nada.
+  if (pendingExportId && !pendingExportItem) setPendingExportId(null)
 
   // Antes de escrever o arquivo, checa por credencial literal (header,
   // auth, resposta salva) — exportar sem avisar é o jeito mais fácil de
@@ -825,13 +1217,25 @@ export function CollectionTree({
     }
   }, [actions])
 
-  const exportWithSecretCheck = useCallback(async (item: CollectionItem) => {
-    const findings = scanTree([item])
-    if (findings.length > 0) {
-      setPendingExportSecrets({ item, findings })
+  const exportWithSecretCheck = useCallback(async (shown: CollectionItem) => {
+    // Com busca ou filtro de marcador ativo, a árvore desenha CÓPIAS podadas
+    // das pastas (só os filhos que casam) — e é essa cópia que o menu passa.
+    // Exportar a cópia gravava uma coleção pela metade, e a varredura não
+    // via os segredos dos filhos escondidos. Vale sempre o item inteiro.
+    const item = findNodeById(items, shown.id) ?? shown
+    if (scanTree([item]).length > 0) {
+      setPendingExportId(item.id)
       return
     }
     await runExport(item)
+  }, [items, runExport])
+
+  // Do diálogo: exporta o item como está AGORA (relido da árvore), não o de
+  // quando o export foi pedido — senão o que foi corrigido com o diálogo
+  // aberto sairia com o valor antigo.
+  const exportDespiteSecrets = useCallback((item: CollectionItem) => {
+    setPendingExportId(null)
+    void runExport(item)
   }, [runExport])
 
   // "Export as HTML runner": o flow vira um .html que roda os passos no
@@ -839,11 +1243,11 @@ export function CollectionTree({
   // (environments, segredos — ExportFlowHtmlDialog); o export roda no OK.
   // useCallback à parte pelo mesmo motivo do exportWithSecretCheck acima.
   const exportFlowAsHtml = useCallback(async (item: CollectionItem) => {
-    setExportHtmlItem(item)
+    setExportHtmlId(item.id)
   }, [])
 
   const runExportFlowHtml = useCallback(async (item: CollectionItem, choice: ExportFlowHtmlChoice) => {
-    setExportHtmlItem(null)
+    setExportHtmlId(null)
     const pathOf = (list: CollectionItem[], trail: string[]): string[] | null => {
       for (const node of list) {
         const here = [...trail, node.name]
@@ -884,7 +1288,10 @@ export function CollectionTree({
     // + quote" significar o óbvio — entre os marcados, os que casam com a
     // busca. A ordem inversa daria o mesmo conjunto, mas a busca é a que o
     // usuário digitou por último e recortar primeiro por ela é mais barato.
-    const byMarker = filterTreeByMarkers(filteredItems, activeFilterIds, 'any', revealIds)
+    const byChange = changedOnly
+      ? filterTreeByChanged(filteredItems, pendingPushIds, pendingChanges, revealIds)
+      : filteredItems
+    const byMarker = filterTreeByMarkers(byChange, activeFilterIds, 'any', revealIds)
     const seen = new Set<string>()
     const deduped = byMarker.filter((item) => {
       if (!item.id || seen.has(item.id)) return false
@@ -897,7 +1304,7 @@ export function CollectionTree({
     // "Order" favoritada, nada conseguia ficar acima de "Barramento B2B -
     // Dev". As favoritas continuam acessíveis pelo dropdown de Favorites.
     return deduped
-  }, [filteredItems, activeFilterIds, revealIds])
+  }, [filteredItems, activeFilterIds, revealIds, changedOnly, pendingPushIds, pendingChanges])
 
   const rootIds = useMemo(() => {
     return uniqueFilteredItems.map((item) => item.id)
@@ -919,11 +1326,11 @@ export function CollectionTree({
   // Filtrar por marcador tambem abre as pastas: o resultado costuma estar
   // tres niveis abaixo, e deixar tudo fechado esconde justamente o que o
   // filtro acabou de encontrar.
-  const isSearching = searchTokens.length > 0 || activeFilterIds.length > 0
+  const isSearching = searchTokens.length > 0 || activeFilterIds.length > 0 || changedOnly
 
   useEffect(() => {
     setSearchCollapsedIds(new Set())
-  }, [search, activeFilterIds])
+  }, [search, activeFilterIds, changedOnly])
 
   // Descarta pastas que sumiram da árvore (apagadas aqui ou num pull). A poda
   // compara a árvore anterior com a nova em vez de "o que não está na atual":
@@ -1000,6 +1407,11 @@ export function CollectionTree({
     [flatRows]
   )
 
+  // A linha do "…" aberto saiu da árvore (filtro, pasta fechada, apagada): o
+  // menu foi junto. Sem isto o id ficava preso — o menu reabria sozinho se a
+  // linha voltasse, e o Esc não limpava mais a seleção.
+  if (openActionMenuId && !rowIndexById.has(openActionMenuId)) setOpenActionMenuId(null)
+
   // Selecionado é só o que está na tela (ver keepVisibleSelection).
   useEffect(() => {
     visibleIdsRef.current = flatRows.map(r => ({ id: r.item.id }))
@@ -1051,15 +1463,27 @@ export function CollectionTree({
    */
   const [focusedId, setFocusedId] = useState<string | null>(null)
   const [treeFocused, setTreeFocused] = useState(false)
+  // Linha que tem o foco DO NAVEGADOR dentro dela (o nome clicado, o campo do
+  // rename) — não confundir com focusedId, a linha atual da árvore.
+  const [domFocusRowId, setDomFocusRowId] = useState<string | null>(null)
+
+  // A linha atual de fato. Quando o focusedId some dentro de uma pasta
+  // fechada ("Collapse all", item solto nela), vale a pasta visível mais
+  // próxima: sem linha atual, a seta seguinte recomeçava do topo.
+  const currentRowId = useMemo(() => {
+    if (!focusedId || rowIndexById.has(focusedId)) return focusedId
+    const path = findPathToItem(items, focusedId) ?? []
+    return path.reverse().find(id => rowIndexById.has(id)) ?? null
+  }, [focusedId, rowIndexById, items])
 
   // Guia realçada: a da pasta da linha com foco (ou da aba ativa).
   const guide = useMemo(() => {
     // Com a árvore sem foco vale a aba ativa: o foco que ficou pra trás
     // não diz mais onde a pessoa está.
-    const id = (treeFocused ? focusedId : null) ?? activeRequestId ?? focusedId
+    const id = (treeFocused ? currentRowId : null) ?? activeRequestId ?? currentRowId
     const index = id ? rowIndexById.get(id) ?? -1 : -1
     return activeGuide(flatRows, index)
-  }, [focusedId, treeFocused, activeRequestId, rowIndexById, flatRows])
+  }, [currentRowId, treeFocused, activeRequestId, rowIndexById, flatRows])
 
   // Caminho até a aba ativa, mostrado acima da árvore. Cada parte leva ao
   // item na árvore.
@@ -1071,17 +1495,12 @@ export function CollectionTree({
       .map(id => findNodeById(items, id))
       .filter((n): n is CollectionItem => !!n)
   }, [items, activeRequestId])
+  const showBreadcrumb = !!breadcrumb && breadcrumb.length > 1 && !folderPickMode
+  // A collection da aba aberta: é a única com o nome em destaque.
+  const activeRootId = breadcrumb?.[0]?.id
 
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [pendingDelete, setPendingDelete] = useState<CollectionItem[] | null>(null)
-  // Achados de credencial literal (JWT, Bearer...) antes de um Export —
-  // avisa e deixa escolher, em vez de simplesmente incluir no arquivo
-  // (ver scanTree/secretScan.ts). `null` = nenhum export pendente.
-  const [pendingExportSecrets, setPendingExportSecrets] = useState<{
-    item: CollectionItem
-    findings: SecretFinding[]
-  } | null>(null)
-  const exportSecretsDrag = useDraggableDialog()
 
   const handleRenameHandled = useCallback(() => setRenamingId(null), [])
   // Clique comum (sem Ctrl/Cmd) numa linha desfaz a seleção, como no
@@ -1117,10 +1536,30 @@ export function CollectionTree({
     setRange(prev => (prev.start === next.start && prev.end === next.end ? prev : next))
   }, [flatRows.length])
 
+  // Collection presa no topo ao rolar (ver stickyRoot): dentro de uma
+  // collection de 500 requests, dizia-se onde se estava só subindo até ela.
+  const [sticky, setSticky] = useState<{ index: number; offset: number } | null>(null)
+  const updateSticky = useCallback(() => {
+    const next = stickyRoot(flatRows, scrollRef.current?.scrollTop ?? 0)
+    setSticky(prev =>
+      prev === next || (prev && next && prev.index === next.index && prev.offset === next.offset) ? prev : next
+    )
+  }, [flatRows])
+  useEffect(() => {
+    updateSticky()
+  }, [updateSticky])
+
   // Itens mudados desde a última sincronização, de todas as collections.
   const changedIds = useMemo(() => {
     const all = new Set<string>()
     pendingChanges?.forEach(detail => detail.changed.forEach(id => all.add(id)))
+    return all
+  }, [pendingChanges])
+  // Pasta (ou request com examples) → quantos mudados há dentro dela.
+  const changedInside = useMemo(() => countInside(items, changedIds), [items, changedIds])
+  const createdIds = useMemo(() => {
+    const all = new Set<string>()
+    pendingChanges?.forEach(detail => detail.created.forEach(id => all.add(id)))
     return all
   }, [pendingChanges])
 
@@ -1206,23 +1645,28 @@ export function CollectionTree({
     return () => observer.disconnect()
   }, [updateRange])
 
-  // Índices desenhados: a janela, mais a linha sendo arrastada se ela saiu
-  // da tela — o dnd-kit perde o arraste se o nó dele é desmontado.
+  // Índices desenhados: a janela, mais as linhas que não podem ser
+  // desmontadas mesmo fora da tela. A sendo arrastada, senão o dnd-kit perde
+  // o arraste; a que tem o foco do navegador, senão ele cai no body — rolar
+  // com a roda matava o teclado da árvore e jogava fora um rename no meio.
   const renderedIndexes = useMemo(() => {
     const start = Math.min(range.start, flatRows.length)
     const end = Math.min(range.end, flatRows.length)
     const out: number[] = []
     for (let i = start; i < end; i++) out.push(i)
-    const dragIndex = activeItem ? rowIndexById.get(activeItem.id) : undefined
-    if (dragIndex !== undefined && (dragIndex < start || dragIndex >= end)) out.push(dragIndex)
+    for (const id of new Set([activeItem?.id, domFocusRowId])) {
+      const index = id ? rowIndexById.get(id) : undefined
+      if (index !== undefined && (index < start || index >= end)) out.push(index)
+    }
     return out
-  }, [range, flatRows.length, activeItem, rowIndexById])
+  }, [range, flatRows.length, activeItem, domFocusRowId, rowIndexById])
 
-  // Total de requests de cada collection SEM filtro — o contador da raiz
-  // mostra "achadas / total" durante a busca.
-  const rootRequestTotals = useMemo(
-    () => new Map(items.map(root => [root.id, countRequests(root)])),
-    [items]
+  // Total de requests de cada pasta SEM filtro, e do que está à vista: o
+  // contador mostra "achadas / total" durante a busca.
+  const requestTotals = useMemo(() => folderRequestCounts(items), [items])
+  const shownRequestCounts = useMemo(
+    () => (isSearching ? folderRequestCounts(uniqueFilteredItems) : requestTotals),
+    [isSearching, uniqueFilteredItems, requestTotals]
   )
 
   const scrollRowIntoView = useCallback((id: string, smooth = false): boolean => {
@@ -1260,7 +1704,11 @@ export function CollectionTree({
   const selfClickRef = useRef<string | null>(null)
   useEffect(() => {
     if (!activeRequestId || scrolledActiveRef.current === activeRequestId) return
-    if (selfClickRef.current === activeRequestId) {
+    // Vale pra UMA troca: guardado, voltar mais tarde a essa aba (por outra
+    // via que não o clique na linha) também não rolava.
+    const clickedHere = selfClickRef.current === activeRequestId
+    selfClickRef.current = null
+    if (clickedHere) {
       scrolledActiveRef.current = activeRequestId
       return
     }
@@ -1281,8 +1729,16 @@ export function CollectionTree({
     scrollRef.current?.focus({ preventScroll: true })
   }, [getVisibleRows])
 
-  const handleTreeFocus = useCallback(() => {
+  // Elemento da árvore que tinha o foco quando a JANELA o perdeu (alt-tab).
+  const focusAwayRef = useRef<EventTarget | null>(null)
+  const handleTreeFocus = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
+    // A janela voltou e devolveu o foco a quem o tinha: nada mudou aqui.
+    // Tratar como uma entrada nova rolava a árvore de volta pra linha atual.
+    const sameAsBefore = focusAwayRef.current === e.target
+    focusAwayRef.current = null
+    if (sameAsBefore) return
     setTreeFocused(true)
+    setDomFocusRowId(e.target.closest<HTMLElement>('[data-tree-row]')?.dataset.treeRow ?? null)
     // Voltando pra árvore, a linha com foco pode ter rolado pra fora da
     // tela: traz de volta (o efeito de foco só rola uma vez por id).
     scrolledFocusRef.current = null
@@ -1294,7 +1750,16 @@ export function CollectionTree({
   }, [activeRequestId, items, getVisibleRows])
 
   const handleTreeBlur = useCallback((e: React.FocusEvent<HTMLDivElement>) => {
-    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setTreeFocused(false)
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+    // Quem perdeu o foco foi a janela, não a árvore: o elemento ativo
+    // continua sendo daqui e recebe o foco de volta. Dar a árvore por sem
+    // foco desmontava a linha dele, se fora da tela, e o teclado morria.
+    if (e.currentTarget.contains(document.activeElement)) {
+      focusAwayRef.current = e.target
+      return
+    }
+    setTreeFocused(false)
+    setDomFocusRowId(null)
   }, [])
 
   // Apaga de fato. Os dois gestos (tecla Delete e menu de contexto) passam
@@ -1304,28 +1769,47 @@ export function CollectionTree({
     if (nodes.length === 0) return
     // Guardado ANTES de apagar: o Undo reinsere cada um no lugar de onde
     // saiu (restoreRemoved), sem desfazer o que foi editado depois.
-    const removed = captureRemoval(items, nodes.map(n => n.id))
+    let removed = captureRemoval(items, nodes.map(n => n.id))
     const updated = nodes.reduce((acc, node) => removeNode(acc, node.id), items)
     onUpdateItems(updated)
-    toast(
+    const entry = recordUndo(
       nodes.length === 1 ? `Deleted "${nodes[0].name}"` : `Deleted ${nodes.length} items`,
-      {
-        action: {
-          label: 'Undo',
-          onClick: () => onUpdateItems(restoreRemoved(itemsRef.current, removed)),
-        },
-        duration: 8000,
+      () => (applyUndo(now => restoreRemoved(now, removed), removed) ? removed.map(r => r.node.id) : null),
+      () => {
+        const now = itemsRef.current
+        // Relidos: o que foi salvo neles depois do Ctrl+Z volta no próximo.
+        const again = captureRemoval(now, removed.map(r => r.node.id))
+        if (again.length === 0) {
+          toast.warning('Not redone: the items are no longer in the tree.')
+          return null
+        }
+        removed = again
+        const ids = again.map(r => r.node.id)
+        onUpdateItems(ids.reduce((acc, id) => removeNode(acc, id), now))
+        setFocusedId(focusAfterRemoval(now, ids))
+        return []
       }
     )
+    entry.toastId = toast(entry.label, { action: undoAction(entry), duration: 8000 })
     setSelectedIds(new Set())
     // Foco vai pra linha anterior visível (a apagada some).
     const rows = getVisibleRows()
-    const idx = rows.findIndex(r => r.id === focusedId)
-    const deletedIds = new Set(nodes.map(n => n.id))
-    const fallback = rows.slice(0, Math.max(idx, 0)).reverse().find(r => !deletedIds.has(r.id))
+    const idx = rows.findIndex(r => r.id === currentRowId)
+    // Tudo o que sai, descendentes incluídos (pela árvore inteira: com busca
+    // o nó recebido pode ser a cópia podada). Antes só os ids clicados
+    // contavam, e com o foco num item de dentro da pasta apagada ele caía
+    // num irmão apagado junto — e a seta ↓ voltava pro topo da árvore.
+    const deletedIds = new Set(
+      nodes.flatMap(n => [...collectAllIds([findNodeById(items, n.id) ?? n])])
+    )
+    // Nada acima (era a primeira linha): a de baixo. Sem linha nenhuma, o
+    // foco pulava pra da aba aberta, longe dali.
+    const fallback =
+      rows.slice(0, Math.max(idx, 0)).reverse().find(r => !deletedIds.has(r.id)) ??
+      (idx >= 0 ? rows.slice(idx).find(r => !deletedIds.has(r.id)) : undefined)
     setFocusedId(fallback?.id ?? null)
     requestAnimationFrame(() => scrollRef.current?.focus({ preventScroll: true }))
-  }, [items, onUpdateItems, getVisibleRows, focusedId])
+  }, [items, onUpdateItems, getVisibleRows, currentRowId, undoAction, recordUndo, applyUndo])
 
   const confirmDelete = useCallback(() => {
     if (!pendingDelete) return
@@ -1337,30 +1821,114 @@ export function CollectionTree({
   // pastas até ele, recebe o foco e — pra pasta/request em branco — já entra
   // em rename. Antes o "New Request" nascia sem pedir nome e, com filtro,
   // sumia no próprio clique.
-  const afterCreate = useCallback((parentId: string, newId: string, rename: boolean) => {
+  //
+  // Também vale pra duplicar (a cópia tem o mesmo nome — o foco diz qual é
+  // ela), importar um cURL e criar uma collection (parentId null = raiz).
+  const afterCreate = useCallback((parentId: string | null, newId: string, rename: boolean) => {
     reveal(newId)
-    expandPath([...(findPathToItem(items, parentId) ?? []), parentId])
+    if (parentId !== null) expandPath([...(findPathToItem(items, parentId) ?? []), parentId])
     setFocusedId(newId)
     if (rename) setRenamingId(newId)
   }, [items, reveal, expandPath])
 
+  // Collection criada fora da árvore (botão "New Collection" do Sidebar):
+  // cada nonce novo é tratado uma vez, no próprio render que já tem a
+  // collection nova — o mesmo ajuste-no-render do exportHtmlId, sem efeito.
+  const [handledCreatedNonce, setHandledCreatedNonce] = useState(createdCollection?.nonce)
+  if (createdCollection && createdCollection.nonce !== handledCreatedNonce) {
+    setHandledCreatedNonce(createdCollection.nonce)
+    afterCreate(null, createdCollection.id, createdCollection.rename ?? true)
+  }
+  const recordedNonceRef = useRef(createdCollection?.nonce)
+  useEffect(() => {
+    if (!createdCollection || createdCollection.nonce === recordedNonceRef.current) return
+    recordedNonceRef.current = createdCollection.nonce
+    recordCreated(createdCollection.rename === false ? 'Imported' : 'Created', [createdCollection.id], null, 'a collection')
+  }, [createdCollection, recordCreated])
+
+  // Cópia colada (Ctrl+V / Paste): abre a pasta, aparece mesmo com busca e
+  // recebe o foco — a primeira, quando são várias. Antes, colar numa pasta
+  // fechada não dava sinal nenhum e convidava a colar de novo.
+  if (pasted) {
+    setPasted(null)
+    const ids = pasted.ids.filter(id => findNodeById(items, id))
+    if (ids.length > 0) {
+      ids.slice(1).forEach(id => reveal(id))
+      afterCreate(pasted.parentId !== undefined ? pasted.parentId : findParentId(items, ids[0]) ?? null, ids[0], false)
+    }
+  }
+
+  // Ctrl+Z: a última ação da árvore feita neste workspace (o toast dela, se
+  // ainda está na tela, sai junto). Ctrl+Shift+Z / Ctrl+Y: a última desfeita.
+  const travelHistory = useCallback((verb: 'undo' | 'redo') => {
+    const [from, to] = verb === 'undo' ? [undoStackRef, redoStackRef] : [redoStackRef, undoStackRef]
+    const entry = from.current.findLast(x => x.madeIn === workspaceKeyRef.current)
+    if (!entry) {
+      toast.info(`Nothing to ${verb} in the tree`)
+      return
+    }
+    from.current = from.current.filter(x => x !== entry)
+    // O foco sai da linha ANTES de desfazer: se for ela que some (o item
+    // recém-criado), o foco ia pro body, o teclado da árvore parava e o
+    // Ctrl+Z seguinte desfazia a request aberta.
+    scrollRef.current?.focus({ preventScroll: true })
+    if (entry.toastId !== undefined) toast.dismiss(entry.toastId)
+    scrolledFocusRef.current = null // o item pode voltar pra fora da tela
+    const ids = verb === 'undo' ? entry.run() : entry.redo()
+    if (!ids) return
+    to.current = [...to.current, entry]
+    toast(`${verb === 'undo' ? 'Undone' : 'Redone'}: ${entry.label}`, { duration: 3000 })
+    if (ids.length > 0) setPasted({ ids })
+  }, [])
+
   // Memoizado pelo mesmo motivo do `actions` do hook: desce pra todo TreeNode.
   const actionsWithImport = useMemo(() => ({
     ...actions,
+    toggleStar: toggleStarWithUndo,
+    // Com a busca ativa, um nome novo que não casa mais fazia a linha sumir
+    // no Enter (e o foco ir junto). Fica à vista até a busca mudar, como um
+    // item recém-criado.
+    rename: (id: string, name: string) => {
+      reveal(id)
+      const before = findNodeById(items, id)?.name
+      actions.rename(id, name)
+      if (before === undefined) return
+      const swapName = (from: string, to: string, verb: 'undone' | 'redone') => {
+        if (findNodeById(itemsRef.current, id)?.name !== from) {
+          toast.warning(`Not ${verb}: "${from}" was renamed again or deleted.`)
+          return null
+        }
+        onUpdateItems(renameNode(itemsRef.current, id, to))
+        onRename?.(id, to)
+        return [id]
+      }
+      recordUndo(`Renamed "${before}"`, () => swapName(name, before, 'undone'), () => swapName(before, name, 'redone'))
+    },
     createRequest: (parentId: string) => {
       const id = actions.createRequest(parentId)
+      recordCreated('Created', [id], parentId)
       afterCreate(parentId, id, true)
       return id
     },
     createGrpcRequest: (parentId: string) => {
       const id = actions.createGrpcRequest(parentId)
+      recordCreated('Created', [id], parentId)
       afterCreate(parentId, id, true)
       return id
     },
     createFolder: (parentId: string) => {
       const id = actions.createFolder(parentId)
+      recordCreated('Created', [id], parentId)
       afterCreate(parentId, id, true)
       return id
+    },
+    duplicate: (id: string) => {
+      const copyId = actions.duplicate(id)
+      if (copyId) {
+        recordCreated('Duplicated', [copyId], id)
+        afterCreate(findParentId(items, id) ?? null, copyId, false)
+      }
+      return copyId
     },
     // Excluir pelo menu "…" passa pela mesma regra (e pelo mesmo Undo) da
     // tecla Delete e do clique direito.
@@ -1370,27 +1938,76 @@ export function CollectionTree({
     },
     export: exportWithSecretCheck,
     exportHtml: exportFlowAsHtml,
-    copyUrl: (item: CollectionItem) => copyText(buildItemUrl(item, envMap), 'URL'),
-    copyCurl: (item: CollectionItem) => copyText(buildItemCurl(item, envMap), 'cURL'),
+    copyUrl: (item: CollectionItem) => copyText(buildItemUrl(item, envMap), item.protocol === 'grpc' ? 'address' : 'URL'),
+    copyCurl: (item: CollectionItem) =>
+      item.protocol === 'grpc'
+        ? copyText(buildItemGrpcurl(item, envMap), 'grpcurl command')
+        : copyText(buildItemCurl(item, envMap), 'cURL'),
     importCurl: (parentId: string) => setCurlDialogParentId(parentId),
     run: onRunItem ? (item: CollectionItem) => onRunItem(item) : undefined,
-    loadTest: onLoadTestItem ? (item: CollectionItem) => onLoadTestItem(item) : undefined,
+    // Com busca ou filtro de marcador, o menu passa a cópia podada da pasta:
+    // o teste rodaria só as requests visíveis e gravaria o histórico como se
+    // fosse da pasta inteira.
+    loadTest: onLoadTestItem
+      ? (item: CollectionItem) => onLoadTestItem(findNodeById(items, item.id) ?? item)
+      : undefined,
+    checkVariables: (item: CollectionItem) => setCheckVarsId(item.id),
     pushCollection: onPushCollection ? (item: CollectionItem) => onPushCollection(item) : undefined,
     openSync: onOpenSync ? (item: CollectionItem) => onOpenSync(item) : undefined,
     addExample: onAddExampleItem
-      ? (item: CollectionItem) => onAddExampleItem(actions.createExample(item))
+      ? (item: CollectionItem) => {
+          const example = actions.createExample(item)
+          recordCreated('Created', [example.id], item.id, 'an example')
+          onAddExampleItem(example)
+        }
       : undefined,
   }), [
     actions, afterCreate, items, deleteNodes, exportWithSecretCheck, exportFlowAsHtml, copyText,
-    envMap, onRunItem, onLoadTestItem, onPushCollection, onOpenSync, onAddExampleItem,
+    envMap, onRunItem, onLoadTestItem, onPushCollection, onOpenSync, onAddExampleItem, reveal,
+    recordUndo, recordCreated, onUpdateItems, onRename, toggleStarWithUndo,
   ])
+
+  // Ctrl+D com seleção: cada cópia logo abaixo do seu original, num desfazer
+  // só. As cópias ficam selecionadas: têm o mesmo nome, e é a seleção que diz
+  // quais são elas. false = não há seleção.
+  const duplicateSelection = useCallback((): boolean => {
+    const originals = topLevelInTreeOrder(items, selectedIds)
+    if (originals.length === 0) return false
+    const copies = originals.map(cloneItemWithNewIds)
+    const ids = copies.map(copy => copy.id)
+    onUpdateItems(originals.reduce((tree, node, i) => pasteNodesBeside(tree, node.id, [copies[i]], 'after'), items))
+    recordCreated('Duplicated', ids, originals[0].id)
+    setPasted({ ids })
+    setSelectedIds(new Set(ids))
+    selectionAnchorRef.current = ids[0]
+    if (ids.length > 1) toast.success(`${ids.length} items duplicated`)
+    return true
+  }, [items, selectedIds, onUpdateItems, recordCreated])
 
   const handleTreeKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
     if (isTextInput(e.target)) return
 
+    // Esc desfaz um Ctrl+X, como no Explorer: as linhas voltam ao normal e o
+    // clipboard esvazia (deixar só as cópias faria o Ctrl+V seguinte colar
+    // duplicatas do que o usuário desistiu de mover). Não para o evento: o
+    // mesmo Esc também limpa a seleção múltipla.
+    if (e.key === 'Escape' && cutIds.size > 0) {
+      cancelCut()
+      return
+    }
+
+    // Antes de olhar as linhas: apagada a única collection, ainda vale.
+    const history = folderPickMode ? null : undoShortcut(e)
+    if (history) {
+      e.preventDefault()
+      e.stopPropagation()
+      if (!e.repeat) travelHistory(history)
+      return
+    }
+
     const rows = getVisibleRows()
     if (rows.length === 0) return
-    const idx = rows.findIndex(r => r.id === focusedId)
+    const idx = rows.findIndex(r => r.id === currentRowId)
     const current = idx >= 0 ? rows[idx] : null
     const node = current ? findNodeById(uniqueFilteredItems, current.id) ?? null : null
     const isOpen = !!node && effectiveExpandedIds.has(node.id)
@@ -1423,20 +2040,49 @@ export function CollectionTree({
     const moveAndExtend = (to: number) => {
       const target = rows[Math.max(0, Math.min(rows.length - 1, to))]
       if (!target) return
-      const anchor = selectionAnchorRef.current ?? current?.id ?? target.id
+      // Sem nada selecionado a seleção começa na linha atual. A âncora podia
+      // ser de um clique antigo: ← e favorito mudam de linha sem passar por
+      // ela, e o Shift+seta selecionava a partir de lá.
+      const anchor = (selectedIds.size > 0 ? selectionAnchorRef.current : null) ?? current?.id ?? target.id
       selectionAnchorRef.current = anchor
       setFocusedId(target.id)
       setSelectedIds(new Set(rangeIds(rows, anchor, target.id)))
     }
 
+    // Home, End, PageUp e PageDown: com Shift, selecionam até lá.
+    const walk = (to: number) => (e.shiftKey && !folderPickMode ? moveAndExtend(to) : move(to))
+
+    // Alt+seta: muda o item de lugar entre os irmãos à vista, como o "Move
+    // up/down" do menu. Só um item: com vários selecionados, moveria só o
+    // atual e separaria a seleção.
+    const nudge = (step: typeof moveUp) => {
+      if (!node || folderPickMode) return
+      if (selectedIds.size > 1) {
+        toast.info('Select a single item to move it with the keyboard.')
+        return
+      }
+      scrolledFocusRef.current = null // segue o item se ele sair da tela
+      moveWithUndo(node.id, step(items, node.id, uniqueFilteredItems), true)
+    }
+
+    // Tecla segurada só repete o que anda (setas, Home, End, digitação).
+    // Ctrl+D segurado criava uma cópia atrás da outra.
+    if (e.repeat && !(printable && typing) && (mod || shortcutFor(e))) {
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
+
     let handled = true
     switch (e.key) {
       case 'ArrowDown':
-        if (e.shiftKey && !folderPickMode) moveAndExtend(idx < 0 ? 0 : idx + 1)
+        if (e.altKey && !e.shiftKey) nudge(moveDown)
+        else if (e.shiftKey && !folderPickMode) moveAndExtend(idx < 0 ? 0 : idx + 1)
         else move(idx < 0 ? 0 : idx + 1)
         break
       case 'ArrowUp':
-        if (e.shiftKey && !folderPickMode) moveAndExtend(idx < 0 ? 0 : idx - 1)
+        if (e.altKey && !e.shiftKey) nudge(moveUp)
+        else if (e.shiftKey && !folderPickMode) moveAndExtend(idx < 0 ? 0 : idx - 1)
         else move(idx < 0 ? 0 : idx - 1)
         break
       case ' ':
@@ -1447,11 +2093,19 @@ export function CollectionTree({
         else handled = false
         break
       case 'Home':
-        move(0)
+        walk(0)
         break
       case 'End':
-        move(rows.length - 1)
+        walk(rows.length - 1)
         break
+      // Uma tela de linhas, com uma de sobra pra não perder o fio. Sem isto só
+      // a rolagem andava, e a seta seguinte voltava pra linha de antes.
+      case 'PageDown':
+      case 'PageUp': {
+        const page = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 0) / TREE_ROW_HEIGHT) - 1)
+        walk(idx < 0 ? 0 : e.key === 'PageDown' ? idx + page : idx - page)
+        break
+      }
       case 'ArrowRight':
         if (!node) break
         if (canExpand && !isOpen) setExpanded(node.id, true)
@@ -1465,6 +2119,7 @@ export function CollectionTree({
           const rootId = rootIdOf(items, node.id)
           if (rootId) {
             collapseSubtree(rootId)
+            selectionAnchorRef.current = rootId
             setFocusedId(rootId)
           }
           break
@@ -1473,7 +2128,10 @@ export function CollectionTree({
           setExpanded(node.id, false)
         } else {
           const parentId = findParentId(items, node.id)
-          if (parentId) setFocusedId(parentId)
+          if (parentId) {
+            selectionAnchorRef.current = parentId
+            setFocusedId(parentId)
+          }
         }
         break
       }
@@ -1488,7 +2146,12 @@ export function CollectionTree({
         }
         break
       case 'F2':
-        if (node && !folderPickMode) setRenamingId(node.id)
+        if (node && !folderPickMode) {
+          // A linha atual pode ter rolado pra fora da tela (e nem estar
+          // desenhada): o campo só abriria quando alguém rolasse até ela.
+          scrollRowIntoView(node.id)
+          setRenamingId(node.id)
+        }
         break
       case 'Delete': {
         if (folderPickMode) break
@@ -1517,23 +2180,24 @@ export function CollectionTree({
         } else if (mod && e.key.toLowerCase() === 'v' && !folderPickMode) {
           if (!pasteInto(node)) toast.info('Nothing to paste')
         } else if (mod && e.key.toLowerCase() === 'd' && !folderPickMode) {
-          // Mesmo alvo único do "Duplicate" do menu "..." — duplicar nunca
-          // suportou seleção múltipla, então aqui também é só o item com foco.
-          if (node) actions.duplicate(node.id)
+          // Com seleção, ela inteira (como Ctrl+C e Delete); senão, a linha
+          // atual. O "Duplicate" do menu "…" é sempre o da própria linha.
+          if (!duplicateSelection() && node) actionsWithImport.duplicate(node.id)
         } else {
           // Os atalhos que o menu "..." mostra ao lado de cada ação (uma
           // tabela só, treeShortcuts). Sempre no item com foco.
           const shortcut = node && !folderPickMode ? shortcutFor(e) : null
           const isFolder = node?.type === 'folder'
           const openMenu = (view: ActionMenuView) => {
+            scrollRowIntoView(node!.id) // idem F2: o menu nasce da linha
             setContextMenu(null)
             setActionMenuView(view)
             setOpenActionMenuId(node!.id)
           }
           switch (shortcut) {
             case 'favorite':
-              if (actions.toggleStar) actions.toggleStar(node!.id)
-              else handled = false
+              scrolledFocusRef.current = null // o item muda de lugar: a tela vai junto
+              toggleStarWithUndo(node!.id)
               break
             case 'run':
               if (isFolder && onRunItem) onRunItem(node!)
@@ -1574,10 +2238,10 @@ export function CollectionTree({
       e.stopPropagation()
     }
   }, [
-    getVisibleRows, focusedId, uniqueFilteredItems, effectiveExpandedIds, setExpanded, items,
-    folderPickMode, onPickFolder, onRequestSelect, copyItems, cutItems, pasteInto, flatRows, handleToggleSelect, collapseSubtree, actions, actionsWithImport, onRunItem,
-    // selectedIds saiu: quem o lê agora é o deleteTargets, que já o captura.
-    deleteTargets,
+    getVisibleRows, currentRowId, selectedIds, uniqueFilteredItems, effectiveExpandedIds, setExpanded, items,
+    folderPickMode, onPickFolder, onRequestSelect, copyItems, cutItems, pasteInto, flatRows, handleToggleSelect, collapseSubtree, toggleStarWithUndo, actionsWithImport, onRunItem,
+    deleteTargets, cutIds, cancelCut, scrollRowIntoView, moveWithUndo, travelHistory,
+    duplicateSelection,
   ])
 
   /*
@@ -1586,14 +2250,27 @@ export function CollectionTree({
    * ============================================================
    */
   const starred = useMemo(() => collectStarred(items), [items])
-  const [favoritesOpen, setFavoritesOpen] = useState(loadFavoritesOpen)
-
-  const toggleFavoritesOpen = () => {
-    setFavoritesOpen(prev => {
-      try { localStorage.setItem(FAVORITES_OPEN_STORAGE_KEY, String(!prev)) } catch {}
-      return !prev
-    })
-  }
+  // Favoritos num menu, aberto pelo chip "★ N" da linha de filtros: como
+  // seção fixa acima da árvore, a lista (ou só o título dela, fechada) ocupava
+  // o topo o tempo todo.
+  const [favoritesOpen, setFavoritesOpen] = useState(false)
+  const favoritesRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!favoritesOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (!favoritesRef.current?.contains(e.target as Node)) setFavoritesOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFavoritesOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [favoritesOpen])
+  if (favoritesOpen && starred.length === 0) setFavoritesOpen(false)
 
   // Clique num favorito: abre o caminho até ele e põe o foco na linha. Pasta
   // também abre ela mesma; request/example abre a aba.
@@ -1612,13 +2289,27 @@ export function CollectionTree({
   const focusItemById = useCallback((id: string) => {
     const item = findNodeById(items, id)
     if (!item) return
+    // Com busca ou filtro de marcador o item pode estar fora do filtro: sem
+    // isto a aba abria e o foco caía numa linha que não está na tela.
+    reveal(id)
     const path = findPathToItem(items, id) ?? []
     expandPath(item.type === 'folder' ? [...path, id] : path)
     scrolledFocusRef.current = null
     setFocusedId(id)
     if (item.type !== 'folder') onRequestSelect?.(item)
     requestAnimationFrame(() => scrollRef.current?.focus({ preventScroll: true }))
-  }, [items, expandPath, onRequestSelect])
+  }, [items, expandPath, onRequestSelect, reveal])
+
+  // Enter na busca. Escolhendo uma pasta, só leva o foco pra árvore: abrir
+  // uma aba ali não é o que se está fazendo.
+  const openFirstResult = () => {
+    if (folderPickMode) {
+      focusTree()
+      return
+    }
+    const first = firstSearchResult(flatRows, searchTokens)
+    if (first) focusItemById(first.id)
+  }
 
   // Pedido externo de "abre onde está X" (ver comentário do prop) — roda
   // toda vez que o nonce muda, nunca ao montar sem pedido nenhum.
@@ -1686,9 +2377,30 @@ export function CollectionTree({
     const offsetY = pointerY - box.top + container.scrollTop
     const rawIndex = Math.floor(offsetY / TREE_ROW_HEIGHT)
     const hitRowAll = flatRows[rawIndex]
-    // Fora de qualquer linha (abaixo da última) ou em cima da própria
-    // subárvore arrastada — sem indicador.
-    if (!hitRowAll || inDragged(hitRowAll.item.id)) {
+    // Espaço vazio abaixo da última linha: o fim da árvore, na raiz. Só pra
+    // pasta (a raiz não guarda request), e não pra que já é a última.
+    if (!hitRowAll) {
+      const lastRoot = flatRows.findLast(row => row.depth === 0)
+      const lastRow = flatRows.findLast(row => !inDragged(row.item.id))
+      if (!lastRoot || !lastRow || inDragged(lastRoot.item.id) || !canDropAt(items, dragged.id, lastRoot.item.id, 'after')) {
+        setDropIndicator(null)
+        return
+      }
+      const atEnd: DropIndicator = {
+        id: lastRow.item.id,
+        position: 'after',
+        targetId: lastRoot.item.id,
+        indentDepth: 0,
+      }
+      setDropIndicator((current) =>
+        current && current.id === atEnd.id && current.targetId === atEnd.targetId && current.position === 'after' && current.indentDepth === 0
+          ? current
+          : atEnd
+      )
+      return
+    }
+    // Em cima da própria subárvore arrastada — sem indicador.
+    if (inDragged(hitRowAll.item.id)) {
       setDropIndicator(null)
       return
     }
@@ -1705,8 +2417,15 @@ export function CollectionTree({
     // bordas pra virar irmão (antes/depois). Dividir em terços dava ~7px por
     // zona numa linha de 22px e acertar o "dentro" virava sorte; a borda fixa
     // torna o gesto previsível sem tirar o espaço de soltar entre duas pastas.
+    //
+    // Uma request vale como "pasta" quando o arrastado é um example: é o
+    // único jeito de pôr um example numa request que ainda não tem nenhum
+    // (sem examples, não há linha entre os dela pra soltar ao lado).
+    const acceptsInside =
+      hitRowAll.item.type === 'folder' ||
+      (hitRowAll.item.type === 'request' && dragged.type === 'example')
     if (
-      hitRowAll.item.type === 'folder' &&
+      acceptsInside &&
       relativeY > FOLDER_EDGE &&
       relativeY < TREE_ROW_HEIGHT - FOLDER_EDGE
     ) {
@@ -1804,6 +2523,15 @@ export function CollectionTree({
   // na linha de antes, que subia junto — o item caía longe do cursor.
   const handleTreeScroll = () => {
     updateRange()
+    updateSticky()
+    // O "…" fecha quando a linha dele sai da tela, como um menu de sistema.
+    // Antes ele sumia com a linha e reabria sozinho ao rolar de volta.
+    const el = scrollRef.current
+    const menuIndex = openActionMenuId ? rowIndexById.get(openActionMenuId) : undefined
+    if (el && menuIndex !== undefined) {
+      const top = menuIndex * TREE_ROW_HEIGHT - el.scrollTop
+      if (top <= -TREE_ROW_HEIGHT || top >= el.clientHeight) setOpenActionMenuId(null)
+    }
     if (activeItem) updateDropIndicator()
   }
 
@@ -1854,14 +2582,19 @@ export function CollectionTree({
 
   return (
     <div className="h-full flex flex-col pb-2"> 
-      <TreeSearch value={search} onChange={setSearch} onArrowDown={focusTree} />
+      <TreeSearch value={search} onChange={setSearch} onArrowDown={focusTree} onEnter={openFirstResult} actions={toolbar} />
 
+      {/* Uma linha só pro caminho da aba aberta e pros filtros: em linhas
+          separadas, o topo comia quase o espaço de três pastas antes da
+          primeira collection. */}
+      {((showBreadcrumb && breadcrumb) || filterBarMarkers.length > 0 || hasPending || starred.length > 0) && (
+      <div ref={favoritesRef} className="relative flex shrink-0 items-start gap-2 px-2 pb-1.5 min-w-0">
       {/* Onde está a aba aberta: Collection › Pasta › Request. Cada parte
           leva até o item na árvore (abre as pastas e rola até ele). */}
-      {breadcrumb && breadcrumb.length > 1 && !folderPickMode && (
+      {showBreadcrumb && breadcrumb && (
         <nav
           aria-label="Open item location"
-          className="flex items-center gap-0.5 px-3 pb-1 text-[11px] text-pm-text-muted min-w-0 overflow-hidden"
+          className="flex h-[19px] flex-1 items-center gap-0.5 px-1 text-[11px] text-pm-text-muted min-w-0 overflow-hidden"
         >
           {breadcrumb.map((node, i) => (
             <span key={node.id} className={`flex items-center gap-0.5 ${i === breadcrumb.length - 1 ? 'min-w-0 shrink' : 'min-w-0 shrink-[2]'}`}>
@@ -1872,6 +2605,13 @@ export function CollectionTree({
                 title={node.name}
                 className={`truncate hover:text-pm-text hover:underline cursor-pointer ${i === breadcrumb.length - 1 ? 'text-pm-text-secondary' : ''}`}
               >
+                {/* A request leva o método: "Authentication › Authentication"
+                    não dizia qual dos dois era a request aberta. */}
+                {i === breadcrumb.length - 1 && node.type === 'request' && (
+                  <span className="mr-1 font-mono text-[9px] font-semibold" style={{ color: methodMeta(node).color }}>
+                    {methodMeta(node).label}
+                  </span>
+                )}
                 {node.name}
               </button>
             </span>
@@ -1882,8 +2622,43 @@ export function CollectionTree({
       {/* Barra de marcadores: só os que estão em uso, logo abaixo da busca.
           Chip aceso = filtrando. Vários acesos é OU — "flaky ou smoke" é o
           que se quer ao varrer; E deixaria quase tudo vazio. */}
-      {filterBarMarkers.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1 px-2 pb-1.5">
+      {(filterBarMarkers.length > 0 || hasPending || starred.length > 0) && (
+        <div className={`flex flex-wrap items-center gap-1 ${showBreadcrumb ? 'max-w-[65%] shrink-0 justify-end' : 'flex-1'}`}>
+          {/* Some quando não há nada a enviar: um filtro que esvazia a
+              árvore não ajuda ninguém. */}
+          {starred.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setFavoritesOpen(open => !open)}
+              aria-expanded={favoritesOpen}
+              aria-haspopup="menu"
+              title="Favorites"
+              className={`flex items-center gap-1 rounded-full border px-2 py-[2px] text-[10.5px] transition-colors ${
+                favoritesOpen
+                  ? 'border-amber-400 bg-amber-400/15 text-pm-text'
+                  : 'border-pm-border text-pm-text-muted hover:text-pm-text'
+              }`}
+            >
+              <Star size={10} className="shrink-0 text-amber-400 fill-amber-400" />
+              <span className="tabular-nums">{starred.length}</span>
+            </button>
+          )}
+          {hasPending && (
+            <button
+              onClick={toggleChangedOnly}
+              aria-pressed={changedOnly}
+              title={changedOnly ? 'Show everything again' : 'Show only what was not pushed to GitHub yet'}
+              className={`flex items-center gap-1.5 rounded-full border px-2 py-[2px] text-[10.5px] transition-colors ${
+                changedOnly
+                  ? 'border-amber-400 bg-amber-400/15 text-pm-text'
+                  : 'border-pm-border text-pm-text-muted hover:text-pm-text'
+              }`}
+            >
+              <span className="h-[7px] w-[7px] shrink-0 rounded-full bg-amber-400" />
+              Changed
+              {changedIds.size > 0 && <span className="tabular-nums">{changedIds.size}</span>}
+            </button>
+          )}
           {filterBarMarkers.map(marker => {
             const on = activeFilterIds.includes(marker.id)
             return (
@@ -1903,9 +2678,9 @@ export function CollectionTree({
               </button>
             )
           })}
-          {activeFilterIds.length > 0 && (
+          {(activeFilterIds.length > 0 || changedOnly) && (
             <button
-              onClick={() => setFilterMarkerIds([])}
+              onClick={() => { setFilterMarkerIds([]); setChangedOnly(false) }}
               className="px-1 text-[10.5px] text-pm-text-muted hover:text-pm-text"
             >
               Clear
@@ -1913,63 +2688,54 @@ export function CollectionTree({
           )}
         </div>
       )}
-
-      {/* Favoritos: atalhos pras pastas favoritadas (em qualquer nível).
-          Some durante a busca pra não disputar espaço com os resultados. */}
-      {!isSearching && starred.length > 0 && (
-        <div className="shrink-0 px-1.5 pb-1.5">
-          <button
-            type="button"
-            onClick={toggleFavoritesOpen}
-            className="flex w-full items-center gap-1 rounded px-1.5 py-1 text-[10px] font-bold uppercase tracking-wider text-pm-text-muted hover:text-pm-text-secondary cursor-pointer"
-          >
-            <ChevronRight
-              size={11}
-              style={{
-                transform: favoritesOpen ? 'rotate(90deg)' : 'rotate(0deg)',
-                transition: 'transform 150ms ease',
+      {favoritesOpen && starred.length > 0 && (
+        <div
+          role="menu"
+          aria-label="Favorites"
+          className="absolute left-2 right-2 top-full z-30 -mt-1 max-h-[260px] overflow-y-auto rounded-md border border-pm-border bg-pm-surface p-1 shadow-xl shadow-black/40"
+        >
+          {starred.map(({ item, rootName }) => (
+            <button
+              key={item.id}
+              type="button"
+              // Escolhendo uma pasta, o favorito segue a regra da linha:
+              // pasta escolhe, o resto não é alvo.
+              disabled={folderPickMode && item.type !== 'folder'}
+              onClick={() => {
+                setFavoritesOpen(false)
+                if (folderPickMode) onPickFolder?.(item.id)
+                else openFavorite(item)
               }}
-            />
-            Favorites
-            <span className="font-normal tabular-nums">({starred.length})</span>
-          </button>
-
-          {favoritesOpen && (
-            <div className="max-h-[132px] overflow-y-auto">
-              {starred.map(({ item, rootName }) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => openFavorite(item)}
-                  title={rootName ? `${rootName} / ${item.name}` : item.name}
-                  className="flex h-[22px] w-full items-center gap-1.5 rounded-[5px] pl-5 pr-2 text-left text-[12px] text-pm-text hover:bg-pm-hover cursor-pointer"
+              title={rootName ? `${rootName} / ${item.name}` : item.name}
+              role="menuitem"
+              className="flex h-[24px] w-full items-center gap-1.5 rounded-[5px] px-2 text-left text-[12px] text-pm-text hover:bg-pm-hover cursor-pointer disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent"
+            >
+              <Star size={11} className="shrink-0 text-amber-400 fill-amber-400" />
+              {item.type === 'folder' ? (
+                <Folder size={12} className="shrink-0 text-pm-text-muted" />
+              ) : item.type === 'example' ? (
+                <FileText size={11} className="shrink-0 text-pm-text-muted" />
+              ) : (
+                <span
+                  className="shrink-0 font-mono text-[9px] font-semibold"
+                  style={{ color: methodMeta(item).color }}
                 >
-                  <Star size={11} className="shrink-0 text-amber-400 fill-amber-400" />
-                  {item.type === 'folder' ? (
-                    <Folder size={12} className="shrink-0 text-pm-text-muted" />
-                  ) : item.type === 'example' ? (
-                    <FileText size={11} className="shrink-0 text-pm-text-muted" />
-                  ) : (
-                    <span
-                      className="shrink-0 font-mono text-[9px] font-semibold"
-                      style={{ color: METHOD_COLORS[item.method ?? ''] ?? '#888' }}
-                    >
-                      {item.method === 'DELETE' ? 'DEL' : item.method ?? 'GET'}
-                    </span>
-                  )}
-                  <span className="truncate">{item.name}</span>
-                  {rootName && (
-                    <span className="ml-auto shrink-0 max-w-[45%] truncate text-[10px] text-pm-text-muted">
-                      {rootName}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          )}
-          <div className="mx-1.5 mt-1 h-px bg-pm-border" />
+                  {methodMeta(item).label}
+                </span>
+              )}
+              <span className="truncate">{item.name}</span>
+              {rootName && (
+                <span className="ml-auto shrink-0 max-w-[45%] truncate text-[10px] text-pm-text-muted">
+                  {rootName}
+                </span>
+              )}
+            </button>
+          ))}
         </div>
       )}
+      </div>
+      )}
+
 
       {/* As "setinhas" nativas repetidas que apareciam aqui não eram do
           scrollbar deste container — vinham de cada linha da árvore
@@ -1978,7 +2744,34 @@ export function CollectionTree({
           rolagem vertical. Corrigido usando overflow-x: clip nas linhas
           (TreeNode.tsx), que não cria contexto de rolagem. Este container
           agora pode expor a scrollbar normalmente. */}
-      <div className="flex-1 min-h-0">
+      <div className="relative flex-1 min-h-0">
+      {sticky && flatRows[sticky.index] && (
+        <button
+          type="button"
+          tabIndex={-1}
+          data-tree-sticky
+          onClick={() => {
+            const el = scrollRef.current
+            const id = flatRows[sticky.index].item.id
+            if (el) el.scrollTop = sticky.index * TREE_ROW_HEIGHT
+            setFocusedId(id)
+            el?.focus({ preventScroll: true })
+          }}
+          title={`${flatRows[sticky.index].item.name} — go to the top of this collection`}
+          className="absolute left-0 right-2 z-20 flex items-center border-b border-pm-border/60 bg-pm-sidebar pr-2 text-left text-[12px] text-pm-text hover:bg-pm-hover cursor-pointer"
+          style={{ top: sticky.offset, height: TREE_ROW_HEIGHT }}
+        >
+          {/* Mesmo recuo da linha da collection: espaço, seta, ícone. */}
+          <span className="shrink-0" style={{ width: 12 }} />
+          <span className="flex shrink-0 items-center justify-center text-pm-text-muted" style={{ width: 16 }}>
+            <ChevronRight size={11} style={{ transform: 'rotate(90deg)' }} />
+          </span>
+          <Layers size={13} className="mr-1.5 shrink-0 text-pm-text-muted" />
+          <span className={`truncate ${flatRows[sticky.index].item.id === activeRootId ? 'font-semibold' : ''}`}>
+            {flatRows[sticky.index].item.name}
+          </span>
+        </button>
+      )}
       <div
         ref={scrollRef}
         className="tree-scroll h-full overflow-y-auto overflow-x-hidden outline-none"
@@ -1990,7 +2783,7 @@ export function CollectionTree({
         role="tree"
         aria-label="Collections"
         aria-multiselectable
-        aria-activedescendant={treeFocused && focusedId && rowIndexById.has(focusedId) ? treeRowDomId(focusedId) : undefined}
+        aria-activedescendant={treeFocused && currentRowId ? treeRowDomId(currentRowId) : undefined}
         onScroll={handleTreeScroll}
         onKeyDown={handleTreeKeyDown}
         onFocus={handleTreeFocus}
@@ -2000,10 +2793,16 @@ export function CollectionTree({
           <div className="px-4 py-6 text-[12px] text-pm-text-muted">
             {isSearching ? (
               <>
-                No results for <b className="text-pm-text-secondary">&ldquo;{search.trim()}&rdquo;</b>.
+                {/* Sem texto digitado, quem esvaziou foi um chip: a frase com
+                    aspas vazias não dizia o quê. */}
+                {search.trim() ? (
+                  <>No results for <b className="text-pm-text-secondary">&ldquo;{search.trim()}&rdquo;</b>.</>
+                ) : (
+                  'Nothing matches the filter.'
+                )}
                 <button
                   type="button"
-                  onClick={() => setSearch('')}
+                  onClick={() => { setSearch(''); setFilterMarkerIds([]); setChangedOnly(false) }}
                   className="ml-1 text-[#3794ff] hover:underline cursor-pointer"
                 >
                   Clear filter
@@ -2034,7 +2833,7 @@ export function CollectionTree({
                   const id = row.item.id
                   return (
                     <div
-                      key={id}
+                      key={row.key}
                       role="none"
                       style={{ position: 'absolute', top: index * TREE_ROW_HEIGHT, left: 0, right: 0, height: TREE_ROW_HEIGHT }}
                     >
@@ -2046,14 +2845,18 @@ export function CollectionTree({
                         posInSet={row.posInSet}
                         setSize={row.setSize}
                         isActive={activeRequestId === id}
+                        containsActive={row.depth === 0 && activeRootId === id}
                         isSelected={selectedIds.has(id)}
                         isCut={cutIds.has(id)}
                         activeGuideLevel={guide && index >= guide.start && index < guide.end ? guide.level : undefined}
-                        isFocused={treeFocused && focusedId === id}
+                        isFocused={treeFocused && currentRowId === id}
                         isPendingPush={row.depth === 0 ? pendingPushIds?.has(id) : undefined}
                         pendingCount={row.depth === 0 ? pendingChanges?.get(id)?.count : undefined}
                         isChanged={row.depth > 0 && changedIds.has(id)}
-                        totalRequests={row.depth === 0 && isSearching ? rootRequestTotals.get(id) : undefined}
+                        isCreated={row.depth > 0 && createdIds.has(id)}
+                        changedInside={row.isOpen ? undefined : changedInside.get(id)}
+                        requestCount={shownRequestCounts.get(id)}
+                        totalRequests={isSearching ? requestTotals.get(id) : undefined}
                         onRequestSelect={handleRowSelect}
                         actions={actionsWithImport}
                         dropIndicator={dropIndicator?.id === id ? dropIndicator : null}
@@ -2073,6 +2876,7 @@ export function CollectionTree({
                         onRecolorMarker={handleRecolorMarker}
                         onManageMarkers={onMarkersChange ? openManageMarkers : undefined}
                         onSaveDescription={handleSaveDescription}
+                        onOpenDocs={handleOpenDocs}
                         actionMenuOpen={openActionMenuId === id}
                         actionMenuView={actionMenuView}
                         onActionMenuOpenChange={handleActionMenuOpenChange}
@@ -2115,6 +2919,8 @@ export function CollectionTree({
 
                   {activeItem.type === 'folder' ? (
                     <Folder size={13} style={{ color: '#6b7280', flexShrink: 0 }} />
+                  ) : activeItem.type === 'example' ? (
+                    <FileText size={11} style={{ color: '#6b7280', flexShrink: 0 }} />
                   ) : (
                     <span
                       style={{
@@ -2122,10 +2928,10 @@ export function CollectionTree({
                         fontWeight: 700,
                         width: '38px',
                         flexShrink: 0,
-                        color: METHOD_COLORS[activeItem.method ?? ''] ?? '#888',
+                        color: methodMeta(activeItem).color,
                       }}
                     >
-                      {activeItem.method}
+                      {methodMeta(activeItem).label}
                     </span>
                   )}
 
@@ -2150,7 +2956,11 @@ export function CollectionTree({
           open={!!curlDialogParentId}
           onClose={() => setCurlDialogParentId(null)}
           onImport={(parsedRequest) => {
-            actions.createRequestFromCurl(curlDialogParentId, parsedRequest)
+            const id = actions.createRequestFromCurl(curlDialogParentId, parsedRequest)
+            recordCreated('Imported', [id], curlDialogParentId)
+            // Como um "New Request": aparece com filtro, abre a pasta e
+            // recebe o foco. Sem rename — o nome vem da URL importada.
+            afterCreate(curlDialogParentId, id, false)
             setCurlDialogParentId(null)
           }}
         />
@@ -2164,14 +2974,27 @@ export function CollectionTree({
           selectionCount={selectionCount}
           canPaste={contextMenu.canPaste}
           onCopy={() => handleCopySelected(contextMenu.item?.id)}
+          onCopyLink={
+            contextMenu.item
+              ? () => {
+                  const path = itemPathText(items, contextMenu.item!.id)
+                  if (path) copyText(path, 'Link')
+                }
+              : undefined
+          }
           onCut={folderPickMode ? undefined : () => cutItems(contextMenu.item?.id)}
           onRename={
             contextMenu.item ? () => setRenamingId(contextMenu.item!.id) : undefined
           }
           onPaste={handlePaste}
           onPasteBeside={contextMenu.item ? handlePasteBeside : undefined}
-          move={contextMenu.item ? buildMoveActions(contextMenu.item.id) : undefined}
-          numberableCount={contextMenu.item?.item?.length ?? 0}
+          move={contextMenu.item ? buildMoveActions(contextMenu.item.id, uniqueFilteredItems) : undefined}
+          // Da árvore inteira: com a busca ativa o menu recebe a pasta
+          // podada, e a numeração renomeia todos os filhos, não só os
+          // que aparecem.
+          numberableCount={
+            contextMenu.item ? findNodeById(items, contextMenu.item.id)?.item?.length ?? 0 : 0
+          }
           onNumberChildren={
             contextMenu.item?.type === 'folder'
               ? () => handleNumberChildren(contextMenu.item!.id)
@@ -2186,6 +3009,14 @@ export function CollectionTree({
           onClose={() => setContextMenu(null)}
         />
       )}
+
+      <FolderDocsDialog
+        folder={docsFolderId ? findNodeById(items, docsFolderId) ?? null : null}
+        onSave={handleSaveDescription}
+        onOpenRequestDocs={onOpenRequestDocs}
+        onOpenAiPanel={onOpenAiPanel}
+        onClose={() => setDocsFolderId(null)}
+      />
 
       {openMarker && markerMap.has(openMarker.markerId) && (
         <MarkerPopover
@@ -2270,12 +3101,23 @@ export function CollectionTree({
 
       {/* Escolhas do "Export as HTML runner". `key` remonta a janela a cada
           pasta, pra ela abrir sempre com o environment ativo de agora. */}
+      <MissingVariablesDialog
+        open={!!checkVarsItem}
+        title={checkVarsItem?.name ?? ''}
+        requests={checkVarsRequests}
+        environments={environments}
+        initialEnvId={activeEnv?.id ?? null}
+        onOpenRequest={request => focusItemById(request.id)}
+        onSetVariable={(envId, key, value) => patchEnvironmentVariables(envId, {}, { [key]: value })}
+        onClose={() => setCheckVarsId(null)}
+      />
+
       <ExportFlowHtmlDialog
         key={exportHtmlItem?.id ?? 'closed'}
         item={exportHtmlItem}
         environments={environments}
         activeEnvId={activeEnv?.id ?? null}
-        onCancel={() => setExportHtmlItem(null)}
+        onCancel={() => setExportHtmlId(null)}
         onExport={choice => { if (exportHtmlItem) void runExportFlowHtml(exportHtmlItem, choice) }}
       />
 
@@ -2285,114 +3127,15 @@ export function CollectionTree({
           item na árvore SEM fechar, pra revisar vários sem reabrir a tela
           toda vez — e pra isso dar certo com a árvore por baixo, precisa dar
           pra tirar o diálogo do caminho. */}
-      <Dialog
-        open={!!pendingExportSecrets}
-        modal={false}
-        onOpenChange={(open) => { if (!open) setPendingExportSecrets(null) }}
-      >
-        <DialogContent
-          showCloseButton={false}
-          showOverlay={false}
-          onPointerDownOutside={(e) => e.preventDefault()}
-          onInteractOutside={(e) => e.preventDefault()}
-          {...exportSecretsDrag.contentProps}
-          className="bg-pm-bg border border-pm-border text-pm-text sm:max-w-md p-0 flex flex-col overflow-hidden rounded-lg gap-0"
-        >
-          <div
-            {...exportSecretsDrag.handleProps}
-            onDoubleClick={exportSecretsDrag.reset}
-            title="Drag to move — double-click to recenter"
-            className="h-11 shrink-0 flex items-center gap-1.5 px-4 border-b border-pm-border select-none"
-          >
-            <ShieldAlert size={14} className="text-amber-400 shrink-0" />
-            <DialogTitle className="text-[13px] font-semibold text-pm-text flex-1 truncate">
-              {pendingExportSecrets?.findings.length === 1
-                ? '1 hard-coded credential found'
-                : `${pendingExportSecrets?.findings.length ?? 0} hard-coded credentials found`}
-            </DialogTitle>
-            <button
-              onClick={() => setPendingExportSecrets(null)}
-              className="h-6 w-6 flex items-center justify-center rounded-md text-pm-text-muted hover:text-pm-text hover:bg-pm-hover transition-colors cursor-pointer shrink-0"
-            >
-              <X size={14} />
-            </button>
-          </div>
-
-          <div className="px-4 pt-3 pb-1">
-            <p className="text-[11.5px] text-pm-text-secondary leading-relaxed">
-              This export would include a token, key or password written straight into a
-              request instead of a <code className="text-[10.5px] rounded bg-pm-hover px-1 py-px">{'{{variable}}'}</code> —
-              anyone who imports the file gets the real value.
-            </p>
-          </div>
-
-          <div className="mx-4 mb-2 max-h-52 overflow-y-auto rounded-lg border border-pm-border divide-y divide-pm-border/60">
-            {pendingExportSecrets?.findings.map((f, i) => (
-              <button
-                key={`${f.requestId}-${i}`}
-                type="button"
-                onClick={() => focusItemById(f.requestId)}
-                title={`Open "${f.requestName}" in the tree`}
-                className="group flex w-full items-start gap-2 px-3 py-2 text-left cursor-pointer hover:bg-pm-hover transition-colors"
-              >
-                {f.expired === true ? (
-                  <ShieldAlert size={13} className="mt-0.5 shrink-0 text-pm-text-muted" />
-                ) : (
-                  <KeyRound size={13} className="mt-0.5 shrink-0 text-amber-400" />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="text-[11.5px] text-pm-text truncate">{f.requestName}</div>
-                  <div className="mt-0.5 flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[10px] font-mono text-pm-text-secondary">
-                      {f.location.type === 'header'
-                        ? f.location.key
-                        : f.location.type === 'exampleHeader'
-                          ? `example response · ${f.location.key}`
-                          : f.location.type === 'oauth2'
-                            ? `oauth2 · ${f.location.key}`
-                            : `auth · ${f.location.field}`}
-                    </span>
-                    <span className="text-[10px] font-mono text-pm-text-muted">{f.preview}</span>
-                    {f.expired === true && (
-                      <span className="text-[9.5px] rounded-sm bg-pm-border px-1 text-pm-text-muted">
-                        expired {f.expiredDaysAgo}d ago
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <ArrowUpRight
-                  size={12}
-                  className="mt-0.5 shrink-0 text-pm-text-muted opacity-0 group-hover:opacity-100 transition-opacity"
-                />
-              </button>
-            ))}
-          </div>
-
-          <p className="px-4 pb-3 text-[10.5px] text-pm-text-muted">
-            Click one to open it in the tree — this stays open so you can check more than one.
-            To fix them first, open <strong className="text-pm-text-secondary">Settings → Security</strong> and
-            extract them into environment variables, then export again.
-          </p>
-
-          <div className="h-12 shrink-0 flex items-center justify-end gap-2 px-4 border-t border-pm-border">
-            <button
-              onClick={() => setPendingExportSecrets(null)}
-              className="h-7 px-3 rounded-md text-xs font-medium border border-pm-border text-pm-text-secondary hover:bg-pm-hover transition-colors cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={() => {
-                if (pendingExportSecrets) void runExport(pendingExportSecrets.item)
-                setPendingExportSecrets(null)
-              }}
-              className="h-7 px-3 rounded-md text-xs font-semibold bg-amber-500 text-white hover:bg-amber-400 transition-colors cursor-pointer"
-            >
-              Export anyway
-            </button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <ExportSecretsDialog
+        // Estado do diálogo (linha marcada) é de UM pedido de export: um
+        // novo pedido começa sem nada marcado.
+        key={pendingExportId ?? 'none'}
+        item={pendingExportItem}
+        onOpenItem={focusItemById}
+        onCancel={closeExportSecrets}
+        onExport={exportDespiteSecrets}
+      />
 
     </div>
   )

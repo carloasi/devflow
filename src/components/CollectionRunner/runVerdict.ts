@@ -1,4 +1,4 @@
-import type { RunEntry } from './runCollectionRequest';
+import type { RunEntry, RunItemOutcome } from './runCollectionRequest';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Decide se uma linha do Runner conta como falha, e monta o texto do motivo.
@@ -18,18 +18,47 @@ import type { RunEntry } from './runCollectionRequest';
 // código de status.
 // ─────────────────────────────────────────────────────────────────────────
 
-export function hasFailureReason(entry: RunEntry): boolean {
-  const o = entry.outcome;
-  if (!o) return false;
+/**
+ * Os testes que olharam a RESPOSTA — os do Post-response. Um pm.test do
+ * Pre-request ("o localizador existe") roda antes do envio e não sabe nada do
+ * status; deixar ele "declarar" um 500 como esperado escondia erro de verdade.
+ */
+export function responseTests(o: RunItemOutcome) {
+  return o.tests.filter(t => t.phase !== 'pre-request');
+}
 
+/**
+ * A regra, num lugar só — a tela do Runner, o run_collection, o get_last_run
+ * e o explain_failure do MCP usam esta. Antes eram quatro cópias.
+ */
+export function outcomeFailed(o: RunItemOutcome): boolean {
   // Nem chegou a responder, ou o script quebrou: não há asserção que torne
   // isso intencional.
   if (o.status === 'error' || o.scriptError) return true;
 
-  // Tem asserção: ela manda, inclusive pra transformar um 400 em sucesso.
-  if (o.tests.length > 0) return o.tests.some(t => !t.passed);
+  // Qualquer teste que falhou, de qualquer script, reprova.
+  if (o.tests.some(t => !t.passed)) return true;
+
+  // Tem asserção sobre a resposta: ela manda, inclusive pra transformar um
+  // 400 em sucesso.
+  if (responseTests(o).length > 0) return false;
 
   return o.httpStatus !== undefined && o.httpStatus >= 400;
+}
+
+/**
+ * A falha que é da REQUEST, e não de uma asserção: não respondeu, o script
+ * quebrou, ou um status de erro sem asserção que o declare esperado. O JUnit
+ * usa isto pro caso "request" — antes ele entrava também quando só um
+ * pm.test falhava, e a mesma falha contava duas vezes.
+ */
+export function requestFailed(o: RunItemOutcome): boolean {
+  if (o.status === 'error' || o.scriptError) return true;
+  return responseTests(o).length === 0 && o.httpStatus !== undefined && o.httpStatus >= 400;
+}
+
+export function hasFailureReason(entry: RunEntry): boolean {
+  return !!entry.outcome && outcomeFailed(entry.outcome);
 }
 
 /**
@@ -46,6 +75,24 @@ export function failureReason(entry: RunEntry, includeBody = true): string {
   const lines: string[] = [];
 
   const failedTests = o.tests.filter(t => !t.passed);
+
+  // Com teste de resposta, quem decide são os testes — o 400 de um cenário
+  // negativo é o esperado. Antes o motivo abria com "HTTP 400" e quem lia
+  // culpava o status, não o teste que falhou: agora os testes vêm primeiro e
+  // a resposta depois, só como contexto.
+  if (o.status !== 'error' && !o.scriptError && failedTests.length > 0 && responseTests(o).length > 0) {
+    for (const t of failedTests) lines.push(`✗ ${t.name}${t.message ? `: ${t.message}` : ''}`);
+    if (o.httpStatus !== undefined) {
+      lines.push('');
+      lines.push(`Response: HTTP ${o.httpStatus}`);
+      if (includeBody && o.responseBodySnippet?.trim()) lines.push(o.responseBodySnippet.trim());
+    }
+    if (o.resolvedUrl) {
+      lines.push('');
+      lines.push(`URL: ${o.resolvedUrl}`);
+    }
+    return lines.join('\n');
+  }
 
   if (o.status === 'error' && o.errorMessage) {
     lines.push(`Request failed: ${o.errorMessage}`);
@@ -87,7 +134,7 @@ export function failureReason(entry: RunEntry, includeBody = true): string {
 export function isExpectedErrorStatus(entry: RunEntry): boolean {
   const o = entry.outcome;
   if (!o || o.scriptError || o.status === 'error') return false;
-  if (o.tests.length === 0) return false;
+  if (responseTests(o).length === 0) return false;
   if (o.tests.some(t => !t.passed)) return false;
   return o.httpStatus !== undefined && o.httpStatus >= 400;
 }

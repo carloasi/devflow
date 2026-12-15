@@ -12,6 +12,7 @@ import {
 } from './claudeHistoryStore';
 import { CLAUDE_API_KEY_SECRET, readClaudeAuthMode, readClaudeIsolated } from './useClaudeAuth';
 import { getSecret } from '@/lib/secureStorage';
+import { openSecureLocal } from '@/storage/secureLocal';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Conversa com o Claude Code em modo headless (ver claude_cli.rs).
@@ -22,7 +23,7 @@ import { getSecret } from '@/lib/secureStorage';
 // thinking), que existe pro protocolo, não pro usuário.
 // ─────────────────────────────────────────────────────────────────────────
 
-const BINARY_PATH_KEY = 'devflow_claude_binary_path';
+import { claudeBinaryPath } from './binaryPath';
 const CWD_KEY = 'devflow_claude_cwd';
 
 // Sem isso o modelo trata a sessão como um projeto de código: tenta Glob,
@@ -140,7 +141,7 @@ export function useClaudeChat(mcp: McpBridge): UseClaudeChatResult {
   const mcpRef = useRef(mcp);
   mcpRef.current = mcp;
 
-  const binaryPath = () => localStorage.getItem(BINARY_PATH_KEY) ?? undefined;
+  const binaryPath = claudeBinaryPath;
 
   // Lida na hora do envio, e não guardada em estado: assim trocar de modo ou
   // de chave nas configurações já vale na próxima mensagem, sem o painel
@@ -351,7 +352,7 @@ export function useClaudeChat(mcp: McpBridge): UseClaudeChatResult {
   }, [messages]);
 
   useEffect(() => {
-    setHistory(listConversations());
+    void openSecureLocal().then(() => setHistory(listConversations()));
   }, []);
 
   const reset = useCallback(() => {

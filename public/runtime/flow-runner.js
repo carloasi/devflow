@@ -88,10 +88,23 @@
     return typeof outcome.httpStatus === 'number' && outcome.httpStatus >= 400;
   }
 
-  function sameHeaders(a, b) {
-    var ka = Object.keys(a);
-    var kb = Object.keys(b);
-    return ka.length === kb.length && ka.every(function (k) { return b[k] === a[k]; });
+  /**
+   * Headers decididos um a um: o que o script escreveu fica, o que ele apagou
+   * não volta, e o resto vale com as variáveis de agora (antes, adicionar um
+   * X-Sign congelava o Authorization com o token velho).
+   */
+  function mergeHeaders(before, after, fresh, env) {
+    var result = {};
+    var written = Object.keys(after).filter(function (k) { return before[k] !== after[k]; });
+    var names = written.map(function (k) { return k.toLowerCase(); });
+    Object.keys(fresh).forEach(function (k) {
+      var removed = has(before, k) && !has(after, k);
+      if (!removed && names.indexOf(k.toLowerCase()) === -1) result[k] = fresh[k];
+    });
+    written.forEach(function (k) {
+      result[substitute(k, env)] = substitute(String(after[k] == null ? '' : after[k]), env);
+    });
+    return result;
   }
 
   /**
@@ -108,15 +121,7 @@
       return rebuilt;
     }
     var url = after && after.url && after.url !== before.url ? substitute(after.url, env) : fresh().url;
-    var headers;
-    if (after && after.headers && !sameHeaders(after.headers, before.headers)) {
-      headers = {};
-      Object.keys(after.headers).forEach(function (k) {
-        headers[substitute(k, env)] = substitute(String(after.headers[k] == null ? '' : after.headers[k]), env);
-      });
-    } else {
-      headers = fresh().headers;
-    }
+    var headers = after && after.headers ? mergeHeaders(before.headers, after.headers, fresh().headers, env) : fresh().headers;
     var body = after && after.body !== undefined && after.body !== before.body ? substitute(after.body, env) : fresh().body;
     return { url: url, headers: headers, body: body };
   }
@@ -677,6 +682,19 @@
     return node;
   }
 
+  // A doc (aba Docs): a primeira frase à vista e, ao abrir, a doc inteira já
+  // formatada (HTML gerado no export a partir do Markdown, sem HTML cru).
+  function docBlock(text, html, summary) {
+    if (!text) return null;
+    if (!html) return el('p', { class: 'desc', text: text });
+    var box = el('div', { class: 'doc-md' });
+    box.innerHTML = html;
+    return el('details', { class: 'doc' }, [
+      el('summary', {}, [el('span', { class: 'doc-tag', text: 'Docs' }), summary || 'Documentation']),
+      box,
+    ]);
+  }
+
   function pretty(text) {
     try { return JSON.stringify(JSON.parse(text), null, 2); } catch (e) { return text; }
   }
@@ -759,6 +777,36 @@
 
     var app = document.getElementById('app');
 
+    // Links da doc (aba Docs): nunca tiram o runner da tela (uma execução ou
+    // os resultados se perderiam). "#seção" rola até o título naquela doc;
+    // link com {{variável}} usa o environment escolhido aqui; o resto abre
+    // numa aba nova.
+    app.addEventListener('click', function (e) {
+      var a = e.target && e.target.closest ? e.target.closest('.doc-md a') : null;
+      if (!a) return;
+      e.preventDefault();
+      var raw = a.getAttribute('href') || '';
+      if (raw.charAt(0) === '#') {
+        var target = raw.slice(1);
+        try { target = decodeURIComponent(target); } catch (err) { /* fica como veio */ }
+        var slug = target.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+        var box = a.closest('.doc-md');
+        var esc = function (s) { return window.CSS && CSS.escape ? CSS.escape(s) : s; };
+        var hit = (box && (box.querySelector('#' + esc('doc-' + target)) || box.querySelector('#' + esc('doc-' + slug)))) ||
+          document.getElementById(target);
+        if (hit) hit.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      var url = substitute(raw.replace(/%7B%7B/gi, '{{').replace(/%7D%7D/gi, '}}'), env);
+      var missing = url.match(/\{\{[^{}]+\}\}/g);
+      if (missing) {
+        window.alert('This link uses variables the "' + currentEnvName + '" environment does not have: ' + missing.join(', '));
+        return;
+      }
+      if (/^(https?:\/\/|mailto:)/i.test(url)) window.open(url, '_blank', 'noopener');
+      else window.alert('This link has no web address to open: ' + url);
+    });
+
     // Cabeçalho
     var runAllBtn = el('button', { class: 'primary', text: 'Run all', onclick: function () { runFrom(0); } });
     var harBtn = el('button', {
@@ -817,7 +865,7 @@
       el('div', {}, [
         el('h1', { text: flow.name }),
         el('div', { class: 'muted small', text: flow.path.join(' / ') + ' · exported from DevFlow ' + new Date(flow.generatedAt).toLocaleString() }),
-        flow.description ? el('p', { class: 'desc', text: flow.description }) : null,
+        docBlock(flow.description, flow.descriptionHtml, flow.descriptionSummary),
       ]),
       el('div', { class: 'actions' }, [
         el('label', { class: 'env-picker' }, ['Environment ', envSelect]),
@@ -946,7 +994,7 @@
       var urlCode = el('code', { text: substitute(step.url, env) || '(none)', title: step.url || '' });
       urlViews.push({ step: step, code: urlCode });
       var bodyBox = el('div', { class: 'step-body' }, [
-        step.description ? el('p', { class: 'desc', text: step.description }) : null,
+        docBlock(step.description, step.descriptionHtml, step.descriptionSummary),
         el('div', { class: 'kv' }, [el('span', { class: 'label', text: 'URL' }), urlCode]),
         shownHeaders.length
           ? el('details', {}, [el('summary', { text: 'Headers (' + shownHeaders.length + ')' }), el('pre', { text: shownHeaders.join('\n') })])

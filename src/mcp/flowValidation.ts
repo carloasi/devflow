@@ -1,4 +1,6 @@
+import { parse } from 'acorn';
 import type { CollectionItem } from '@/app/types/CollectionItem';
+import { DYNAMIC_VARIABLES } from '@/lib/resolveVariables';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Validação estática de um flow (validate_flow / create_flow do MCP).
@@ -24,7 +26,12 @@ export interface FlowProblem {
     | 'grpc-not-runnable'
     | 'json-body-without-content-type'
     | 'script-syntax'
-    | 'literal-secret';
+    | 'literal-secret'
+    | 'next-request-target'
+    | 'next-request-ambiguous'
+    | 'script-reads-missing'
+    | 'masked-value'
+    | 'empty-variable';
   message: string;
   variable?: string;
 }
@@ -49,17 +56,65 @@ export interface FlowReport {
   warnings: number;
   /** Consumidas por algum passo, sem produtor e sem existir no environment. */
   missingVariables: string[];
+  /** Consumidas, sem produtor, e VAZIAS no environment (só os nomes): o usuário preenche. */
+  emptyVariables: string[];
 }
 
 const VAR_RE = /\{\{\s*([^{}\s]+?)\s*\}\}/g;
-const SET_RE = /pm\.(?:environment|variables|globals|collectionVariables)\.set\(\s*(['"`])([^'"`]+)\1/g;
+// Também a API antiga (postman.setEnvironmentVariable / setGlobalVariable), que o runtime
+// aceita: sem ela, o que um script importado do Postman grava aparecia como
+// "missing-variable" — e a entrega mandava o usuário criar variáveis que o flow produz.
+const SET_RE = /(?:pm\.(?:environment|variables|globals|collectionVariables)\.set|postman\.set(?:Environment|Global)Variable)\(\s*(['"`])([^'"`]+)\1/g;
+// pm.environment.get("x") (ou postman.getEnvironmentVariable) num script: a variável é usada, mesmo fora de {{...}}.
+const GET_RE = /(?:pm\.(?:environment|variables|globals|collectionVariables)\.get|postman\.get(?:Environment|Global)Variable)\(\s*(['"`])([^'"`]+)\1/g;
+// pm.execution.setNextRequest("Nome") / pm.setNextRequest("Nome"): o nome tem que ser de um passo.
+// postman.setNextRequest é a API antiga, que o runtime também aceita: sem ela aqui, um
+// salto quebrado passava no validate e no aviso do rename.
+// Grupos: 1 = a chamada, 2 = a aspa, 3 = o nome do passo.
+export const NEXT_REQUEST_RE = /(pm\.(?:execution\.)?setNextRequest|postman\.setNextRequest)\(\s*(['"`])([^'"`]+)\2\s*\)/g;
+
+/** Campos da request com a máscara "•••" salva no lugar de um valor. */
+function maskedFields(item: CollectionItem): string[] {
+  const req = item.request;
+  if (!req) return [];
+  const has = (value: unknown) => typeof value === 'string' && value.includes('•••');
+  const out: string[] = [];
+  if (has(req.url)) out.push('url');
+  if ((req.headers ?? []).some(h => h.enabled !== false && has(h.value))) out.push('headers');
+  if (has(req.body)) out.push('body');
+  const auth = req.auth;
+  if (auth && [auth.token, auth.username, auth.password, auth.key, auth.value, ...(auth.oauth2 ?? []).map(e => e.value)].some(has)) out.push('auth');
+  if (has(req.scripts?.preRequest) || has(req.scripts?.postResponse)) out.push('scripts');
+  return out;
+}
+
+/** Variáveis que os scripts do passo LEEM (pm.environment.get…). */
+export function scriptReadVariables(item: CollectionItem): string[] {
+  const out = new Set<string>();
+  for (const code of [item.request?.scripts?.preRequest, item.request?.scripts?.postResponse]) {
+    for (const match of String(code ?? '').matchAll(GET_RE)) out.add(match[2]);
+  }
+  return [...out];
+}
+
+/** Nomes que os scripts do passo passam pro setNextRequest. */
+export function nextRequestTargets(item: CollectionItem): string[] {
+  const out = new Set<string>();
+  for (const code of [item.request?.scripts?.preRequest, item.request?.scripts?.postResponse]) {
+    for (const match of String(code ?? '').matchAll(NEXT_REQUEST_RE)) out.add(match[3]);
+  }
+  return [...out];
+}
+
 // Mesma regra de nome da redação de segredos (redactSecrets).
 const SECRET_NAME_RE = /auth|token|key|secret|password|senha|cookie|session/i;
 
 function varsIn(text: string | undefined | null, out: Set<string>) {
   for (const match of String(text ?? '').matchAll(VAR_RE)) {
-    // {{$guid}}, {{$timestamp}}… são variáveis dinâmicas do runtime.
-    if (!match[1].startsWith('$')) out.add(match[1]);
+    // {{$guid}}, {{$timestamp}}… o envio resolve sozinho. Uma dinâmica que o
+    // DevFlow NÃO conhece ({{$randomFirstName}}) iria literal — então conta
+    // como variável faltando, em vez de passar calada.
+    if (!DYNAMIC_VARIABLES.has(match[1])) out.add(match[1]);
   }
 }
 
@@ -119,14 +174,18 @@ export function consumedVariables(item: CollectionItem): string[] {
   return [...out];
 }
 
+/** Mensagem de erro de sintaxe do script (null = compila, ou vazio). O set_request_script usa ao gravar. */
+export function scriptSyntaxError(phase: string, code: string | undefined): string | null {
+  return syntaxProblem(phase, code)?.message ?? null;
+}
+
 function syntaxProblem(phase: string, code: string | undefined): FlowProblem | null {
   if (!code?.trim()) return null;
   try {
-    // Só compila (não executa). O QuickJS do DevFlow tem a mesma sintaxe.
-    new Function(code);
+    // Só lê (não executa). Com new Function a CSP da janela barrava, e todo script "compilava".
+    parse(code, { ecmaVersion: 'latest', sourceType: 'script', allowReturnOutsideFunction: true });
     return null;
   } catch (e) {
-    // EvalError/CSP: o ambiente não deixa compilar — não é erro do script.
     if (!(e instanceof SyntaxError)) return null;
     return { level: 'error', code: 'script-syntax', message: `${phase} script does not compile: ${e.message}` };
   }
@@ -165,8 +224,22 @@ function literalSecretProblems(item: CollectionItem): FlowProblem[] {
  * Valida os passos de um flow, na ordem em que rodam.
  * `environmentNames`: nomes das variáveis do environment (null = sem environment pra conferir).
  */
-export function validateFlow(steps: CollectionItem[], environmentNames: Iterable<string> | null): FlowReport {
+export function validateFlow(
+  steps: CollectionItem[],
+  environmentNames: Iterable<string> | null,
+  options: {
+    /** Flow (subpasta) de cada passo numa pasta com vários flows; '' = solto na raiz. */
+    flowOf?: (item: CollectionItem) => string;
+    flowName?: (item: CollectionItem) => string | undefined;
+    /** Nomes de variáveis do environment que estão vazias (o app sabe; o agente nunca vê o valor). */
+    emptyEnvNames?: Iterable<string>;
+    /** Variáveis secretas do environment (nome + valor): o valor escrito literal na request é acusado pelo nome. */
+    secretValues?: { key: string; value: string }[];
+  } = {}
+): FlowReport {
   const env = new Set(environmentNames ?? []);
+  const emptyInEnv = new Set(options.emptyEnvNames ?? []);
+  const flowOf = options.flowOf ?? (() => '');
   const producedBy = new Map<string, number>(); // variável → 1º passo que a produz
   const plan = steps.map((item, index) => {
     const pre = setsIn(item.request?.scripts?.preRequest);
@@ -178,12 +251,27 @@ export function validateFlow(steps: CollectionItem[], environmentNames: Iterable
   });
 
   const missing = new Set<string>();
+  const empty = new Set<string>();
   const reports: FlowStepReport[] = plan.map(({ item, index, pre, produces }) => {
     const problems: FlowProblem[] = [];
     const consumes = consumedVariables(item);
     for (const name of consumes) {
       const first = producedBy.get(name);
-      if (pre.has(name) || (first !== undefined && first < index) || env.has(name)) continue;
+      if (pre.has(name) || (first !== undefined && first < index)) continue;
+      if (env.has(name)) {
+        // Existe no environment, mas vazia (credencial, URL não preenchida): antes passava
+        // no check e só falhava no run ("Invalid URL", 401). Só o nome, nunca o valor.
+        if (emptyInEnv.has(name) && first === undefined) {
+          empty.add(name);
+          problems.push({
+            level: 'warning',
+            code: 'empty-variable',
+            variable: name,
+            message: `{{${name}}} exists in the environment but is empty, and no step sets it — the user has to fill it in DevFlow.`,
+          });
+        }
+        continue;
+      }
       if (first !== undefined && first >= index) {
         problems.push({
           level: 'error',
@@ -227,6 +315,76 @@ export function validateFlow(steps: CollectionItem[], environmentNames: Iterable
       if (p) problems.push(p);
     }
     problems.push(...literalSecretProblems(item));
+    // O valor real de uma variável secreta escrito na request (só o nome sai na mensagem).
+    const req2 = item.request;
+    if (req2 && options.secretValues?.length) {
+      const texts = [req2.url, req2.body, req2.scripts?.preRequest, req2.scripts?.postResponse, ...(req2.headers ?? []).map(h => h.value), req2.auth?.token, req2.auth?.password, req2.auth?.value, ...(req2.auth?.oauth2 ?? []).map(e => e.value)];
+      const hit = options.secretValues.find(s => texts.some(x => typeof x === 'string' && x.includes(s.value)));
+      if (hit) {
+        problems.push({
+          level: 'error',
+          code: 'literal-secret',
+          message: `The request has the real value of the secret variable {{${hit.key}}} written in it — use {{${hit.key}}}: the collection is synced to GitHub.`,
+        });
+      }
+    }
+
+    // "•••" salvo na request: é a máscara de segredo das leituras do MCP,
+    // gravada de volta (antes da trava no update_request) no lugar do valor
+    // real. A request vai sair com ele e o servidor recusar.
+    const maskedIn = maskedFields(item);
+    if (maskedIn.length > 0) {
+      problems.push({
+        level: 'error',
+        code: 'masked-value',
+        message: `${maskedIn.join(', ')} contains "•••" — a masked value saved in place of the real one. Ask the user to put the real value back in DevFlow.`,
+      });
+    }
+
+    // Salto pra um nome que não é de passo nenhum: só aparecia no meio do run
+    // ("no step with that exact name") — um rename, ou a numeração do
+    // create_flow ("Checkout" → "07 - Checkout"), quebrava calado.
+    // Com vários flows (subpastas), o run só resolve o salto dentro do flow do passo;
+    // passo solto na raiz (flow '') salta para qualquer um; um passo de flow, só dentro
+    // dele (nem para a raiz). Mesma regra do makeSameUnit/nextRequestTarget do runFlowRules.
+    const myFlow = flowOf(item);
+    const reachable = (other: CollectionItem) => myFlow === '' || flowOf(other) === myFlow;
+    for (const target of nextRequestTargets(item)) {
+      const named = steps.map((s, i) => ({ s, i })).filter(({ s }) => s.name === target);
+      const inReach = named.filter(({ s }) => reachable(s));
+      if (inReach.length === 0) {
+        const elsewhere = named[0] ? options.flowName?.(named[0].s) : undefined;
+        problems.push({
+          level: 'error',
+          code: 'next-request-target',
+          message: named.length
+            ? `setNextRequest("${target}"): "${target}" is a step of ${elsewhere ? `"${elsewhere}"` : 'another flow'}, not of this flow — a jump only goes to a step of the same flow.`
+            : `setNextRequest("${target}") points to no step of this flow — the name must match a step exactly (e.g. "${steps[0]?.name ?? ''}").`,
+        });
+      } else if (inReach.length > 1) {
+        problems.push({
+          level: 'warning',
+          code: 'next-request-ambiguous',
+          message: `setNextRequest("${target}"): ${inReach.length} steps have this name — the jump always goes to the first (step ${inReach[0].i + 1}). Rename one of them.`,
+        });
+      }
+    }
+    // Lida por script sem ninguém gravar: aviso, não erro — um contador
+    // (pm.environment.get("attempt") || 0) é lido sem existir de propósito.
+    for (const name of scriptReadVariables(item)) {
+      if (produces.includes(name) || env.has(name) || consumes.includes(name)) continue;
+      const first = producedBy.get(name);
+      if (first !== undefined && first < index) continue;
+      problems.push({
+        level: 'warning',
+        code: 'script-reads-missing',
+        variable: name,
+        message:
+          first !== undefined
+            ? `A script reads "${name}", but only step ${first + 1} ("${steps[first].name}") sets it, after this one.`
+            : `A script reads "${name}", but no step sets it and the environment does not have it — fine only if the script handles it missing.`,
+      });
+    }
 
     return {
       position: index + 1,
@@ -242,5 +400,5 @@ export function validateFlow(steps: CollectionItem[], environmentNames: Iterable
 
   const errors = reports.reduce((n, r) => n + r.problems.filter(p => p.level === 'error').length, 0);
   const warnings = reports.reduce((n, r) => n + r.problems.filter(p => p.level === 'warning').length, 0);
-  return { ok: errors === 0, steps: reports, errors, warnings, missingVariables: [...missing] };
+  return { ok: errors === 0, steps: reports, errors, warnings, missingVariables: [...missing], emptyVariables: [...empty] };
 }

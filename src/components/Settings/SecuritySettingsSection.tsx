@@ -16,9 +16,11 @@ interface Props {
     variables: { key: string; value: string }[]
   ) => Promise<void> | void;
   onJumpToItem?: (requestId: string) => void;
+  /** Ver SecretScanPanel: `null` = nenhum environment ativo. */
+  environmentVariables?: { key: string; value: string }[] | null;
 }
 
-export function SecuritySettingsSection({ collections, onApplySecrets, onJumpToItem }: Props = {}) {
+export function SecuritySettingsSection({ collections, onApplySecrets, onJumpToItem, environmentVariables }: Props = {}) {
   const [verifySSL, setVerifySSL] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -75,7 +77,7 @@ export function SecuritySettingsSection({ collections, onApplySecrets, onJumpToI
         </div>
       )}
       {collections && onApplySecrets && (
-        <SecretScanPanel collections={collections} onApply={onApplySecrets} onJumpToItem={onJumpToItem} />
+        <SecretScanPanel collections={collections} onApply={onApplySecrets} onJumpToItem={onJumpToItem} environmentVariables={environmentVariables} />
       )}
 
     </div>

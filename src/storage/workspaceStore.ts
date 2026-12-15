@@ -3,7 +3,7 @@ import { LazyStore } from '@tauri-apps/plugin-store';
 // Arquivo próprio em app_data_dir — lista de workspaces e qual está selecionado.
 // Totalmente desacoplado do GitHub: existe e funciona mesmo sem nenhuma
 // configuração de sincronização remota.
-const store = new LazyStore('workspaces.json', { autoSave: 300 });
+const store = new LazyStore('workspaces.devflow', { autoSave: 300 });
 
 const WORKSPACES_KEY = 'workspaces';
 const SELECTED_WORKSPACE_KEY = 'selectedWorkspace';

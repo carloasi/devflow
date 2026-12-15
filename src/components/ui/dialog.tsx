@@ -4,6 +4,7 @@ import * as React from "react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
+import { clickLandsInside } from "@/lib/clickOutside"
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
 
@@ -56,16 +57,45 @@ function DialogContent({
   // continuar utilizável, ele tem que sair — senão o `modal={false}` não
   // adianta nada, porque o overlay segue bloqueando o caminho.
   showOverlay = true,
+  onPointerDownOutside,
+  onInteractOutside,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
   showOverlay?: boolean
 }) {
+  const contentRef = React.useRef<HTMLDivElement>(null)
+  // Quando o conteúdo do diálogo tem sua própria área com overflow-y-auto, a
+  // barra de rolagem nativa do WebView2 no Windows não conta como um nó do
+  // DOM pra containment: o clique nela chega com o alvo fora do
+  // DialogContent, e o Radix o fecha como se fosse um clique de verdade fora
+  // dele. Só ignora quando o clique caiu dentro do próprio retângulo; um
+  // clique fora de verdade continua fechando. (Se o diálogo já tem seu
+  // próprio onPointerDownOutside/onInteractOutside — ex. SyncCenter, que
+  // bloqueia incondicionalmente pra não fechar durante um sync em segundo
+  // plano — ele roda primeiro, e esta checagem fica sem efeito.)
+  const ignoreIfOwnScrollbar = (
+    event: Parameters<NonNullable<typeof onPointerDownOutside | typeof onInteractOutside>>[0]
+  ) => {
+    if (event.defaultPrevented) return
+    const original = event.detail.originalEvent
+    if (!("clientX" in original) || !("clientY" in original)) return
+    if (clickLandsInside(contentRef.current, original)) event.preventDefault()
+  }
   return (
     <DialogPortal>
       {showOverlay && <DialogOverlay />}
       <DialogPrimitive.Content
+        ref={contentRef}
         data-slot="dialog-content"
+        onPointerDownOutside={(event) => {
+          onPointerDownOutside?.(event)
+          ignoreIfOwnScrollbar(event)
+        }}
+        onInteractOutside={(event) => {
+          onInteractOutside?.(event)
+          ignoreIfOwnScrollbar(event)
+        }}
         className={cn(
           // Sem ring-foreground/10: esse token shadcn nunca foi tingido pro
           // tema escuro do app (só os pm-* foram), e sobrava como um halo

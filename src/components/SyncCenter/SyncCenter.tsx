@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronRight, Columns3, ExternalLink, Maximize2, Minimize2, RefreshCw, Trash2, X } from 'lucide-react'
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronRight, Columns3, ExternalLink, Maximize2, Minimize2, RefreshCw, Trash2, Undo2, X } from 'lucide-react'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -83,6 +83,8 @@ interface Props {
   runAction: (action: SyncAction, scope?: SyncActionScope, hint?: { outgoing?: boolean }) => Promise<SyncActionResult>
   /** Volta um item (ou uma variável) daqui à versão do GitHub — nada é enviado. */
   discard: (target: { itemId?: string; envName?: string; label: string }) => Promise<SyncActionResult>
+  /** O workspace inteiro fica igual ao GitHub — nada é enviado. */
+  discardAll: () => Promise<SyncActionResult>
   /** Abre a request numa aba. */
   openItem: (itemId: string) => void
   /** Para a ação em curso no próximo ponto seguro. */
@@ -122,6 +124,7 @@ function DiffDirection({
   item,
   lastChangeOf,
   onAct,
+  onUndo,
   busy,
 }: {
   tab: SyncCenterTab
@@ -129,6 +132,8 @@ function DiffDirection({
   lastChangeOf: Props['lastChangeOf']
   /** Receber, enviar ou resolver SÓ este item. */
   onAct?: () => void
+  /** "Para enviar": desfazer a mudança daqui (o item volta ao do GitHub). */
+  onUndo?: () => void
   busy?: boolean
 }) {
   const t = useSyncDiffStrings()
@@ -192,6 +197,18 @@ function DiffDirection({
         {tab !== 'outgoing' && remoteAuthor && <span className="text-[11px] text-pm-text-secondary">{remoteAuthor}</span>}
         {tab === 'conflicts' && <span className="text-[11px] text-pm-text-secondary">{you}</span>}
       </div>
+      {onUndo && (
+        <button
+          type="button"
+          onClick={onUndo}
+          disabled={busy}
+          title={item.change === 'new' ? t.scDiscardTitle : t.scUndoTitle}
+          className="shrink-0 h-7 px-2.5 inline-flex items-center gap-1.5 rounded-md text-[11.5px] font-semibold bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 disabled:opacity-40 transition-colors cursor-pointer"
+        >
+          {item.change === 'new' ? <Trash2 size={13} /> : <Undo2 size={13} />}
+          {item.change === 'new' ? t.scRemoveHere : t.scUndo}
+        </button>
+      )}
       {onAct && (
         <button
           type="button"
@@ -229,6 +246,8 @@ function groupByCollection(items: SyncItem[]): { name: string; rootId?: string; 
 function DiscardConfirm({
   title,
   text,
+  warning,
+  confirmLabel,
   deletes = false,
   onConfirm,
   onCancel,
@@ -236,6 +255,9 @@ function DiscardConfirm({
 }: {
   title: string
   text: string
+  /** Aviso e botão próprios ("Descartar tudo"); sem eles, os de um item. */
+  warning?: string
+  confirmLabel?: string
   /** Apaga o item (criado aqui): o aviso e o botão dizem "apagar". */
   deletes?: boolean
   onConfirm: () => void
@@ -254,10 +276,10 @@ function DiscardConfirm({
         </div>
         <div className="flex flex-col gap-2 px-4 py-3">
           <p className="rounded-md border border-rose-500/30 bg-rose-500/5 px-2.5 py-2 text-[12px] font-medium text-rose-200 leading-relaxed">
-            {deletes ? t.scDeleteNotJustCommit : t.scDiscardNotJustCommit}
+            {warning ?? (deletes ? t.scDeleteNotJustCommit : t.scDiscardNotJustCommit)}
           </p>
           <AlertDialogDescription className="text-[12px] text-pm-text-secondary leading-relaxed text-left">{text}</AlertDialogDescription>
-          <p className="text-[11px] text-pm-text-muted">{t.scSendWithoutHint}</p>
+          {!warning && <p className="text-[11px] text-pm-text-muted">{t.scSendWithoutHint}</p>}
         </div>
         <div className="flex justify-end gap-2 px-4 py-3 border-t border-pm-border">
           <AlertDialogCancel className="h-7! px-3! rounded-md! text-xs! font-medium! border! border-pm-border! bg-transparent! text-pm-text-secondary! hover:bg-pm-hover! cursor-pointer">
@@ -268,7 +290,7 @@ function DiscardConfirm({
             disabled={busy}
             className="h-7! px-3! rounded-md! text-xs! font-semibold! text-white! bg-rose-600! hover:bg-rose-600/90! disabled:opacity-50 cursor-pointer"
           >
-            {deletes ? t.scRemoveHere : t.scDiscard}
+            {confirmLabel ?? (deletes ? t.scRemoveHere : t.scDiscard)}
           </AlertDialogAction>
         </div>
       </AlertDialogContent>
@@ -424,7 +446,10 @@ function ItemRow({
           {name}
         </span>
         {fieldDiffs.length > 0 && (
-          <span className={`shrink-0 truncate max-w-[180px] text-[10.5px] text-pm-text-muted ${onSend || onReceive ? 'pr-20' : 'pr-6'}`}>
+          <span
+            className={`shrink-0 truncate max-w-[180px] text-[10.5px] text-pm-text-muted ${onSend || onReceive ? 'pr-20' : 'pr-6'}`}
+            title={fieldDiffs.map(f => f.field).join(', ')}
+          >
             {fieldDiffs.map(f => f.field).join(', ')}
           </span>
         )}
@@ -788,7 +813,11 @@ function CollectionGroup({
 // (quem decide é o corpo; o Dialog só pergunta).
 let escapeOverride: (() => boolean) | null = null
 
-function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, discard, openItem, cancelAction, initialTab, filter, initialResult, onWideChange, dragHandle, maximize }: Props & {
+// Ctrl/Cmd+Enter dispara "Sincronizar tudo" — mesma ideia do escapeOverride:
+// quem decide se pode (busy, canAll) é o corpo; o Dialog só repassa a tecla.
+let syncAllOverride: (() => void) | null = null
+
+function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, discard, discardAll, openItem, cancelAction, initialTab, filter, initialResult, onWideChange, dragHandle, maximize }: Props & {
   initialTab?: SyncCenterTab
   filter?: SyncCenterFilter
   /** A ação que terminou depois da revisão (a Central voltou com ela). */
@@ -813,6 +842,25 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
   const behindCount = useRemoteBehind(workspace) ?? 0
   const [checkedAt, setCheckedAt] = useState<Date | null>(null)
   const locale = useLanguage()
+
+  // "Quem mexeu por último" é por collection (rootId), não por item — mas a
+  // diferença lado a lado desenha um DiffDirection por item, e várias linhas
+  // da mesma collection chamavam lastChangeOf de novo pra achar a mesma
+  // resposta. Guarda por rootId (dura só enquanto a Central está aberta —
+  // remonta com key={nonce} a cada abertura) e reaproveita entre a lista e
+  // o lado a lado.
+  const lastChangeCache = useRef(new Map<string, Promise<LastChange | null>>())
+  const cachedLastChangeOf = useCallback(
+    (rootId: string) => {
+      let pending = lastChangeCache.current.get(rootId)
+      if (!pending) {
+        pending = lastChangeOf(rootId)
+        lastChangeCache.current.set(rootId, pending)
+      }
+      return pending
+    },
+    [lastChangeOf]
+  )
 
   // Cada leitura tem um número: só a última vale. Uma leitura cancelada (ou
   // ultrapassada por outra mais nova) termina sem mexer na lista.
@@ -992,6 +1040,9 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
     void refresh()
   }
   const [discarding, setDiscarding] = useState(false)
+  // "Desfazer" da visão lado a lado: confirma antes (a mesma janela da lista).
+  const [undoItem, setUndoItem] = useState<SyncItem | null>(null)
+  const undoName = undoItem ? undoItem.path[undoItem.path.length - 1] : ''
   const busy = running !== null || loading || discarding
   // "Cancelar": durante uma ação, pede pra parar no próximo ponto seguro (o
   // botão fica em "Cancelando…" até ela voltar); só lendo, descarta a leitura.
@@ -1006,15 +1057,38 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
   }
   const canCancel = running !== null ? !!cancelAction : loading
   // "Descartar": o resultado (com "Desfazer") vai pra faixa, e a lista recarrega.
-  const discardTarget = async (target: { itemId?: string; envName?: string; label: string }) => {
+  const runDiscard = async (action: () => Promise<SyncActionResult>) => {
     setDiscarding(true)
     setLastResult(null)
     try {
-      setLastResult(await discard(target))
+      setLastResult(await action())
     } finally {
       setDiscarding(false)
     }
     void refresh()
+  }
+  const discardTarget = (target: { itemId?: string; envName?: string; label: string }) => runDiscard(() => discard(target))
+  // "Descartar tudo": o workspace inteiro. Com a Central filtrada, cada
+  // collection tem o seu.
+  const [confirmingEverything, setConfirmingEverything] = useState(false)
+  const canDiscardAll = !scope && !!total && total.outgoing + total.conflicts > 0
+  const everythingText = () => {
+    if (!overview || !total) return ''
+    const created = overview.outgoing.filter(i => i.change === 'new')
+    return t.scDiscardEverythingConfirm({
+      // Pasta ou collection nova conta pelas requests de dentro.
+      created: created.reduce((n, i) => n + (i.insideRequests || 1), 0),
+      changed: overview.outgoing.length - created.length,
+      conflicts: overview.conflicts.length,
+      envs: overview.envOutgoing.length + overview.envKeptMine.length,
+      incoming: total.incoming,
+    })
+  }
+  const confirmUndo = () => {
+    if (!undoItem) return
+    const target = { itemId: undoItem.id, label: undoName }
+    setUndoItem(null)
+    void discardTarget(target)
   }
   // Com arquivo mudado lá e nada a mesclar (mudança igual à sua), o receber
   // ainda é o que marca esses arquivos como lidos e zera o ↓ da barra.
@@ -1022,6 +1096,18 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
   // Filtrada: só o que é do item conta pro "Enviar só ...".
   const canSend = scope ? !!counts && counts.outgoing > 0 : !!total && total.outgoing > 0
   const canAll = !!total && (total.incoming + total.outgoing + total.conflicts > 0 || behindCount > 0)
+  // Atalho (Ctrl/Cmd+Enter) pro botão em destaque — ver syncAllOverride.
+  // Sem array de deps de propósito: roda a cada render, não só quando
+  // busy/canAll mudam — `run` fecha sobre `total`/`scope`/`activeTab`/
+  // `filter` do render atual, e um array [busy, canAll] guardaria uma versão
+  // velha de `run` (mesma pendência pra sincronizar, mas depois de trocar de
+  // aba ou filtro) até um dos dois mudar de novo.
+  useEffect(() => {
+    syncAllOverride = !busy && canAll ? () => void run('all') : null
+  })
+  useEffect(() => () => {
+    syncAllOverride = null
+  }, [])
   const markerRows = shown && activeTab === 'incoming'
     ? [
         ...shown.markers.added.map(name => ({ name, kind: 'new' })),
@@ -1063,6 +1149,15 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
           <span className="truncate text-[11px] text-[#9fd3f7]">{running ? t.scRunning : t.scRefreshing}</span>
         )}
         <div className="flex-1" />
+        {/* Sem isto, só a tela "tudo sincronizado" dizia quando a lista foi
+            conferida — com algo pra revisar, não tinha como saber se o que
+            está na tela é de agora ou de uma checagem antiga sem clicar em
+            atualizar só pra descobrir. */}
+        {checkedAt && !loading && running === null && (
+          <span className="truncate text-[10.5px] text-pm-text-muted">
+            {t.scCheckedAt(checkedAt.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }))}
+          </span>
+        )}
         {maximize && (
           <button
             type="button"
@@ -1077,7 +1172,9 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
         <button
           type="button"
           onClick={() => void refresh()}
-          disabled={loading || !workspace}
+          // Não só "loading": atualizar no meio de um envio/recebimento faria
+          // a lista mudar debaixo da ação em curso, e gasta uma leitura à toa.
+          disabled={busy || !workspace}
           title={t.scRefresh}
           aria-label={t.scRefresh}
           className="h-6 w-6 flex items-center justify-center rounded-md text-pm-text-muted hover:text-pm-text hover:bg-pm-hover disabled:opacity-40 transition-colors cursor-pointer"
@@ -1087,9 +1184,12 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
         <button
           type="button"
           onClick={closeSyncCenter}
+          // Mesma trava do Esc e do clique fora: uma ação pode estar esperando
+          // uma resposta num aviso por cima da Central (ver comentário acima).
+          disabled={busy}
           aria-label={t.close}
           title={`${t.close} (Esc)`}
-          className="h-6 w-6 flex items-center justify-center rounded-md text-pm-text-muted hover:text-pm-text hover:bg-pm-hover transition-colors cursor-pointer"
+          className="h-6 w-6 flex items-center justify-center rounded-md text-pm-text-muted hover:text-pm-text hover:bg-pm-hover disabled:opacity-40 transition-colors cursor-pointer"
         >
           <X size={14} />
         </button>
@@ -1143,31 +1243,41 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
           role="status"
         >
           <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-            {resultMessages(lastResult)
+            {(() => {
+              const all = resultMessages(lastResult)
               // Falhou: os erros. Senão, os resultados de cada passo (sem o
               // progresso, que empurrava pra fora o "Pulled N [Desfazer]").
-              .slice(-4)
-              .map((m, i) => (
-                <div key={i} className="flex items-baseline gap-2">
-                  <span className={m.type === 'error' ? 'text-rose-300' : m.type === 'success' ? 'text-[#4ff09d]' : 'text-[#9fd3f7]'}>
-                    {m.type === 'error' ? '!' : m.type === 'success' ? '✓' : 'i'}
-                  </span>
-                  <span className="min-w-0 break-words">{m.message}</span>
-                  {m.action && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        m.action?.run()
-                        setLastResult(null)
-                        void refresh()
-                      }}
-                      className="shrink-0 text-[#9fd3f7] hover:underline cursor-pointer"
-                    >
-                      {m.action.label}
-                    </button>
+              const shown = all.slice(-4)
+              const hidden = all.length - shown.length
+              return (
+                <>
+                  {hidden > 0 && (
+                    <div className="text-pm-text-muted">{t.scResultMore(hidden)}</div>
                   )}
-                </div>
-              ))}
+                  {shown.map((m, i) => (
+                    <div key={i} className="flex items-baseline gap-2">
+                      <span className={m.type === 'error' ? 'text-rose-300' : m.type === 'success' ? 'text-[#4ff09d]' : 'text-[#9fd3f7]'}>
+                        {m.type === 'error' ? '!' : m.type === 'success' ? '✓' : 'i'}
+                      </span>
+                      <span className="min-w-0 break-words">{m.message}</span>
+                      {m.action && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            m.action?.run()
+                            setLastResult(null)
+                            void refresh()
+                          }}
+                          className="shrink-0 text-[#9fd3f7] hover:underline cursor-pointer"
+                        >
+                          {m.action.label}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </>
+              )
+            })()}
           </div>
           <button
             type="button"
@@ -1204,6 +1314,16 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
               {t.scOpenInWindow}
             </button>
           </div>
+          {undoItem && (
+            <DiscardConfirm
+              title={undoItem.change === 'new' ? t.scDeleteDialogTitle(undoName) : t.scDiscardDialogTitle(undoName)}
+              deletes={undoItem.change === 'new'}
+              text={`${t.scDiscardConfirm(undoItem.change, undoName, undoItem.kind === 'folder', undoItem.insideRequests ?? 0)}${undoItem.missingParent ? ` ${t.scDiscardNeedsParent(undoName, undoItem.missingParent)}` : ''}`}
+              busy={busy}
+              onCancel={() => setUndoItem(null)}
+              onConfirm={confirmUndo}
+            />
+          )}
           <MergeDiffPanel
             key={`${activeTab}:${diffFocusId}`}
             items={forMergeDiff(items)}
@@ -1229,8 +1349,11 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
                   key={full.id}
                   tab={activeTab}
                   item={full}
-                  lastChangeOf={lastChangeOf}
+                  lastChangeOf={cachedLastChangeOf}
                   onAct={onAct}
+                  // Desfazer a mudança daqui (inclusive trazer de volta um
+                  // item apagado) — a mesma ação do "Descartar" da lista.
+                  onUndo={activeTab === 'outgoing' ? () => setUndoItem(full) : undefined}
                   busy={busy}
                 />
               )
@@ -1238,7 +1361,14 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
           />
         </>
       ) : (
-      <div className="flex-1 min-h-0 overflow-y-auto p-3">
+      /* pr-5 (não p-3 nos 4 lados): dá mais respiro entre a borda das linhas
+         e a barra de rolagem. Os botões de ação de cada linha (Enviar,
+         Receber) ficam ABSOLUTOS perto da borda direita e continuam
+         clicáveis mesmo invisíveis (opacity-0 só os esconde) — com pouco
+         respiro, um clique querendo pegar a rolagem (mais larga que o
+         previsto quando o WebView2 cai pro scrollbar nativo) acertava um
+         deles, e Enviar/Receber pode levar pra revisão e fechar a Central. */
+      <div className="flex-1 min-h-0 overflow-y-auto pl-3 pr-5 py-3">
         {!workspace ? (
           <p className="text-[12px] text-pm-text-muted">{t.scNoWorkspace}</p>
         ) : error ? (
@@ -1313,7 +1443,7 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
                 key={`${activeTab}:${group.rootId ?? group.name}`}
                 group={group}
                 tab={activeTab}
-                lastChangeOf={lastChangeOf}
+                lastChangeOf={cachedLastChangeOf}
                 openId={openId}
                 setOpenId={setOpenId}
                 onViewDiff={viewDiff}
@@ -1368,6 +1498,32 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
         <span className="min-w-0 flex-1 truncate text-[10.5px] text-pm-text-muted">
           {cancelling ? t.scCancelling : running ? t.scRunning : scope ? t.scScopedHint : t.scSyncAllHint}
         </span>
+        {confirmingEverything && (
+          <DiscardConfirm
+            title={t.scDiscardEverythingTitle(workspace)}
+            warning={t.scDiscardEverythingWarning}
+            text={everythingText()}
+            confirmLabel={t.scDiscardAll}
+            busy={busy}
+            onCancel={() => setConfirmingEverything(false)}
+            onConfirm={() => {
+              setConfirmingEverything(false)
+              void runDiscard(discardAll)
+            }}
+          />
+        )}
+        {!scope && (
+          <button
+            type="button"
+            onClick={() => setConfirmingEverything(true)}
+            disabled={busy || !canDiscardAll}
+            title={t.scDiscardEverythingHint}
+            className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md text-xs font-medium border border-rose-500/40 text-rose-200 hover:bg-rose-500/10 disabled:opacity-40 transition-colors cursor-pointer"
+          >
+            <Trash2 size={12} />
+            {t.scDiscardAll}
+          </button>
+        )}
         {(running !== null || (loading && !!shown)) && canCancel && (
           <button
             type="button"
@@ -1452,6 +1608,15 @@ export function SyncCenter(props: Props) {
         onInteractOutside={e => e.preventDefault()}
         onEscapeKeyDown={e => {
           if (escapeOverride?.()) e.preventDefault()
+        }}
+        onKeyDown={e => {
+          // Ctrl/Cmd+Enter dispara o botão em destaque ("Sincronizar tudo")
+          // sem precisar do mouse — só enquanto o foco está na Central (este
+          // handler só vê teclas que vieram de dentro do DialogContent).
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && syncAllOverride) {
+            e.preventDefault()
+            syncAllOverride()
+          }
         }}
         {...drag.contentProps}
         style={{ ...drag.contentProps.style, ...resize.style }}

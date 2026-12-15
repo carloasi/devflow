@@ -36,6 +36,8 @@ tokio = { version = "1.52.3", features = ["full"] }
 base64 = "0.22"
 url = "2.5.8"
 keyring = "2"
+# Dados locais cifrados no disco (storage_crypto.rs). Já vinha com o rustls.
+ring = "0.17"
 tauri-plugin-store = "2"
 tauri-plugin-clipboard-manager = "2.3.2"
 
@@ -58,6 +60,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 tower = { version = "0.5", features = ["util"] }
+tauri-plugin-single-instance = "2"
 
 # Só existe no Windows. Estava como dependência comum, o que fazia o build
 # falhar em macOS e Linux antes mesmo de chegar no nosso código — o crate não
@@ -65,6 +68,8 @@ tower = { version = "0.5", features = ["util"] }
 # registro atrás de #[cfg(target_os = "windows")].
 [target.'cfg(windows)'.dependencies]
 winreg = "0.52"
+# Aviso antes de existir janela (storage_crypto.rs). Já vinha com o plugin de diálogo.
+rfd = { version = "0.16", default-features = false }
 
 # Só pros testes: certificado autoassinado pro servidor gRPC local do teste
 # de "ignorar certificado inválido" (grpc.rs).

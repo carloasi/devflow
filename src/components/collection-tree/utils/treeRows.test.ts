@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  stickyRoot,
   flattenVisibleTree,
   visibleRange,
   scrollTopToReveal,
@@ -107,3 +108,24 @@ describe('keepVisibleSelection', () => {
     expect(keepVisibleSelection(empty, new Set())).toBe(empty);
   });
 });
+
+describe('stickyRoot', () => {
+  // C1 com 5 itens dentro, depois C2 com 2.
+  const rows = [0, 1, 2, 2, 1, 1, 0, 1, 1].map(depth => ({ depth }))
+
+  it('nada no topo da lista, nem enquanto a linha da collection aparece', () => {
+    expect(stickyRoot(rows, 0, 20)).toBeNull()
+    expect(stickyRoot(rows, 120, 20)).toBeNull()
+  })
+
+  it('fixa a collection da primeira linha à vista', () => {
+    expect(stickyRoot(rows, 30, 20)).toEqual({ index: 0, offset: 0 })
+    expect(stickyRoot(rows, 150, 20)).toEqual({ index: 6, offset: 0 })
+  })
+
+  it('a próxima collection empurra o cabeçalho para cima', () => {
+    expect(stickyRoot(rows, 90, 20)).toEqual({ index: 0, offset: 0 })
+    expect(stickyRoot(rows, 110, 20)).toEqual({ index: 0, offset: -10 })
+    expect(stickyRoot(rows, 115, 20)).toEqual({ index: 0, offset: -15 })
+  })
+})

@@ -68,16 +68,46 @@ export function evaluateWhen(when: string, answers: Record<string, string>, used
   return op === '==' ? hit : !hit;
 }
 
-const ROUTE = /([A-Za-z]{3})\s*(?:→|->|>|–|-|\/|\bpara\b|\baté\b|\ba\b)\s*([A-Za-z]{3})\b/i;
+// O código precisa ser uma palavra inteira: sem isso "Belo Horizonte a Rio" virava NTE → RIO.
+const ROUTE = /(?<!\p{L})([A-Za-z]{3})\s*(?:→|->|>|–|-|\/|\bpara\b|\baté\b|\ba\b|\bx\b)\s*([A-Za-z]{3})(?!\p{L})/iu;
 
-/** Valor de um marcador `<<id>>`, `<<id.number>>`, `<<id.origin>>`, `<<id.destination>>`. */
+/** Origem e destino: dois códigos IATA em maiúsculas no texto ("São Paulo (GRU) → Recife (REC)") ou "vcp para sdu". */
+function routeOf(answer: string): [string, string] | undefined {
+  const codes = answer.match(/(?<!\p{L})[A-Z]{3}(?!\p{L})/gu) ?? [];
+  if (codes.length === 2) return [codes[0], codes[1]];
+  const route = answer.replace(/\([^)]*\)/g, ' ').match(ROUTE);
+  return route ? [route[1].toUpperCase(), route[2].toUpperCase()] : undefined;
+}
+
+/**
+ * Horas de uma resposta livre: "2 horas" → "2", "30 min" → "0.5", "1h30" → "1.5",
+ * "1,5 hora" → "1.5". Sem número → undefined (vira pergunta, não script quebrado).
+ * O `.number` pegava só o 1º inteiro: "30 min" virava 30 horas e a janela de voo ficava vazia.
+ */
+export function hoursFromAnswer(answer: string): string | undefined {
+  const a = normalizeAnswer(answer).replace(/(\d),(\d)/g, '$1.$2');
+  let hours: number;
+  const hm = a.match(/(\d+(?:\.\d+)?)\s*h(?:oras?)?\s*(\d+)/);
+  if (hm) {
+    hours = Number(hm[1]) + Number(hm[2]) / 60;
+  } else {
+    const m = a.match(/(\d+(?:\.\d+)?)\s*(min(?:utos?)?\b|m\b)?/);
+    if (!m) return undefined;
+    hours = m[2] ? Number(m[1]) / 60 : Number(m[1]);
+  }
+  return String(Math.round(hours * 100) / 100);
+}
+
+/** Valor de um marcador `<<id>>`, `<<id.number>>`, `<<id.hours>>`, `<<id.origin>>`, `<<id.destination>>`. */
 function answerPart(answer: string, part: string | undefined): string | undefined {
   if (!part) return normalizeAnswer(answer);
-  if (part === 'number') return answer.match(/\d+/)?.[0];
+  // Sem o que está entre parênteses: "outro (digite, ≥ 10)" é rótulo da opção, não 10.
+  if (part === 'number') return normalizeAnswer(answer).match(/\d+/)?.[0];
+  if (part === 'hours') return hoursFromAnswer(answer);
   if (part === 'origin' || part === 'destination') {
-    const route = answer.match(ROUTE);
+    const route = routeOf(answer);
     if (!route) return undefined;
-    return (part === 'origin' ? route[1] : route[2]).toUpperCase();
+    return part === 'origin' ? route[0] : route[1];
   }
   return undefined;
 }
@@ -152,24 +182,28 @@ export function planRecipe(
   const needsConfirmation: string[] = [];
   const unresolved: string[] = [];
 
-  // Autenticação primeiro: o bloco cujo `when` bate.
+  // 1º o plano sem overrides — autenticação (o bloco cujo `when` bate) e os passos cujo
+  // `when` bate —, porque o número de um override é a posição NESTE plano, a mesma que o
+  // dryRun mostra (antes era a posição na receita: "4" mexia no passo errado).
+  type Candidate = { recipeName: string; auth?: Json; step?: Json };
+  const candidates: Candidate[] = [];
+  const allNames = new Set<string>();
   for (const include of (recipe.include as { when: string; file: string }[] | undefined) ?? []) {
+    const block = authBlocks[include.file];
     const hit = evaluateWhen(include.when, answers, used);
+    for (const spec of block ? authBlockSteps(block) : []) allNames.add(String(spec.name ?? '').trim().toLowerCase());
     if (hit === undefined) {
       missing.add(include.when.split(/==|!=/)[0].trim());
       continue;
     }
     if (!hit) continue;
-    const block = authBlocks[include.file];
     if (!block) throw new Error(`The recipe includes "${include.file}", which this DevFlow does not ship.`);
-    for (const spec of authBlockSteps(block)) {
-      steps.push({ recipeName: String(spec.name ?? ''), spec, status: 'confirmado' });
-    }
+    for (const spec of authBlockSteps(block)) candidates.push({ recipeName: String(spec.name ?? ''), auth: spec });
   }
-
   const recipeSteps = (recipe.steps as Json[] | undefined) ?? [];
   recipeSteps.forEach((step, index) => {
     const recipeName = String(step.name ?? `step ${index + 1}`);
+    allNames.add(recipeName.trim().toLowerCase());
     if (typeof step.when === 'string') {
       const hit = evaluateWhen(step.when, answers, used);
       if (hit === undefined) {
@@ -178,9 +212,39 @@ export function planRecipe(
       }
       if (!hit) return;
     }
+    candidates.push({ recipeName, step });
+  });
 
-    const override = overrides[recipeName] ?? overrides[String(index + 1)] ?? {};
+  // Chave que não é nome de passo nem posição do plano: recusa (antes era ignorada sem aviso).
+  const byName = new Map(Object.entries(overrides).map(([key, value]) => [key.trim().toLowerCase(), value]));
+  for (const key of Object.keys(overrides)) {
+    const position = /^\d+$/.test(key.trim()) ? Number(key) : NaN;
+    if (allNames.has(key.trim().toLowerCase()) || (position >= 1 && position <= candidates.length)) continue;
+    throw new Error(
+      `Invalid override "${key}": not a step of this plan. Use the step name or its position in the dryRun plan: ` +
+        candidates.map((c, i) => `${i + 1} = "${c.recipeName}"`).join(', ') +
+        '. Nothing was created.'
+    );
+  }
+  const overrideFor = (name: string, position: number): Record<string, unknown> =>
+    (byName.get(name.trim().toLowerCase()) as Record<string, unknown> | undefined) ?? overrides[String(position)] ?? {};
+
+  candidates.forEach(({ recipeName, auth, step: recipeStep }, index) => {
+    const override = overrideFor(recipeName, index + 1);
     if (override.skip === true) return;
+
+    if (auth) {
+      // Bloco de autenticação: o override troca a origem (copyFrom/duplicateFrom) e os campos.
+      const spec: Json = { ...auth };
+      if (override.copyFrom !== undefined || override.duplicateFrom !== undefined) {
+        delete spec.copyFrom;
+        delete spec.duplicateFrom;
+      }
+      for (const [key, value] of Object.entries(override)) if (key !== 'skip' && value !== undefined) spec[key] = value;
+      steps.push({ recipeName, spec, status: 'confirmado' });
+      return;
+    }
+    const step = recipeStep!;
 
     const spec: Json = {};
     for (const key of STEP_FIELDS) if (step[key] !== undefined) spec[key] = step[key];
@@ -221,7 +285,35 @@ export function planRecipe(
   // Marcadores dos blocos de autenticação também.
   for (const planned of steps) planned.spec = fillMarkers(planned.spec, answers, missing, used) as Json;
 
-  const missingAnswers = asks.filter(q => [...missing].some(m => m === q.id || m.startsWith(`${q.id} `)));
+  // Resposta de pergunta usada em `when` que não bate com nenhuma opção: antes nenhum
+  // `when` batia e os passos sumiam calados ("reserva paga" tirava o Order v1 E o v2).
+  const whenTokens = new Map<string, Set<string>>();
+  const freeText = new Set<string>();
+  const allWhens = [
+    ...((recipe.include as { when?: string }[] | undefined) ?? []).map(i => i.when),
+    ...recipeSteps.flatMap(s => [s.when, ...((s.replace as { when?: string }[] | undefined) ?? []).map(r => r.when)]),
+  ];
+  for (const when of allWhens) {
+    const match = typeof when === 'string' ? when.match(/^\s*([\w-]+)\s*(==|!=)\s*(.+?)\s*$/) : null;
+    if (!match) continue;
+    // `!=` aceita qualquer outra resposta (ex. a ação do pós-venda): texto livre é válido.
+    if (match[2] === '!=') freeText.add(match[1]);
+    whenTokens.set(match[1], (whenTokens.get(match[1]) ?? new Set()).add(match[3]));
+  }
+  for (const [id, tokens] of whenTokens) {
+    const answer = (answers[id] ?? '').trim();
+    if (!answer || missing.has(id) || freeText.has(id)) continue;
+    const options = asks.find(q => q.id === id)?.options ?? [];
+    if (options.some(o => /digite/i.test(o))) continue;
+    const firstWords = options.map(o => normalizeAnswer(o).split(/[\s,]/)[0]).filter(Boolean);
+    if ([...tokens, ...firstWords].some(t => answerStartsWith(answer, t))) continue;
+    missing.add(`${id} (could not match "${answer}" to: ${[...tokens].join(', ')} — send one of the options)`);
+  }
+
+  const detailOf = (id: string) => [...missing].find(m => m.startsWith(`${id} (`))?.slice(id.length + 1);
+  const missingAnswers = asks
+    .filter(q => [...missing].some(m => m === q.id || m.startsWith(`${q.id} `)))
+    .map(q => (detailOf(q.id) ? { ...q, question: `${q.question} ${detailOf(q.id)}` } : q));
   const unknown = [...missing].filter(m => !asks.some(q => m === q.id || m.startsWith(`${q.id} `)));
   for (const id of unknown) missingAnswers.push({ id, question: `Answer "${id}"`, options: [] });
 

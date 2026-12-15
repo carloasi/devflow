@@ -9,7 +9,7 @@ import { LazyStore } from '@tauri-apps/plugin-store';
 // MESMO id (ex: puxadas do GitHub a partir de uma pasta copiada/duplicada),
 // fazendo o app achar erroneamente que a env antiga "ainda é válida" no
 // workspace novo.
-const store = new LazyStore('active-environment.json', { autoSave: 300 });
+const store = new LazyStore('active-environment.devflow', { autoSave: 300 });
 
 const ACTIVE_ENV_KEY_PREFIX = 'activeEnvironmentId';
 

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, ZoomIn } from 'lucide-react';
 import { MAX_ZOOM, MIN_ZOOM } from '@/lib/useAppZoom';
+import { clickLandsInside } from '@/lib/clickOutside';
 
 // Níveis oferecidos na lista. Ficam dentro de MIN_ZOOM/MAX_ZOOM porque o
 // clamp do useAppZoom recortaria qualquer coisa fora — oferecer um nível que
@@ -44,7 +45,9 @@ export function ZoomControl({ zoom, onChange }: ZoomControlProps) {
     if (!isOpen) return;
 
     const onMouseDown = (e: MouseEvent) => {
-      if (!containerRef.current?.contains(e.target as Node)) setIsOpen(false);
+      const el = containerRef.current;
+      if (!el || el.contains(e.target as Node) || clickLandsInside(el, e)) return;
+      setIsOpen(false);
     };
     // stopPropagation pra que fechar este menu não dispare também o Esc de
     // outros componentes montados (dropdowns da barra superior, popovers).

@@ -180,6 +180,18 @@ describe('flow-runner core', () => {
     expect(core.substitute('{{a}}/{{ b }}/{{missing}}', { a: '1', b: '' })).toBe('1//{{missing}}');
   });
 
+  it('a script that adds a header does not freeze the renewed token', () => {
+    type Parts = { url: string; headers: Record<string, string>; body: string };
+    const core = loadCore() as {
+      resolveAfterPreRequest: (before: Parts, after: Parts, rebuild: (e: Record<string, string>) => Parts, env: Record<string, string>) => Parts;
+    };
+    const build = (e: Record<string, string>) => ({ url: 'u', headers: { Authorization: 'Bearer ' + e.token }, body: '' });
+    const before = build({ token: 'OLD' });
+    const after = { ...before, headers: { ...before.headers, 'X-Sign': '1' } };
+    expect(core.resolveAfterPreRequest(before, after, build, { token: 'NEW' }).headers).toEqual({ Authorization: 'Bearer NEW', 'X-Sign': '1' });
+    expect(core.resolveAfterPreRequest(before, { ...before, headers: {} }, build, { token: 'NEW' }).headers).toEqual({});
+  });
+
   it('leaves out the headers a browser cannot send', () => {
     const core = loadCore() as { splitForbidden: (h: Record<string, string>) => { allowed: Record<string, string>; dropped: string[] } };
     expect(core.splitForbidden({ 'User-Agent': 'x', Connection: 'keep-alive', Accept: '*/*', 'Ocp-Apim-Subscription-Key': 'k' })).toEqual({

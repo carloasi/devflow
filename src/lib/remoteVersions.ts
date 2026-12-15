@@ -120,7 +120,7 @@ export function workspaceShaChanges(
 
 // ── Persistência ─────────────────────────────────────────────────────────
 
-const store = new LazyStore('sync-remote-versions.json', { autoSave: 300 });
+const store = new LazyStore('sync-remote-versions.devflow', { autoSave: 300 });
 const cache = new Map<string, FileShas>();
 
 /**

@@ -75,3 +75,19 @@ pm.test("terceiro", function () { pm.expect(2).to.equal(2); });`;
     expect(acceptTestExpectation(script, 'x', 'expected 200 to equal 200')).toBeNull();
   });
 });
+
+describe('acceptTestExpectation só mexe na asserção e no nome', () => {
+  it('não troca outra chamada do bloco com o mesmo número (ex. status(200))', () => {
+    const script = [
+      'pm.test("Pedido criado (200)", function () {',
+      '  pm.response.to.have.status(200);',
+      '  pm.expect(pm.response.json().itens.length).to.equal(200);',
+      '});',
+    ].join('\n');
+    const out = acceptTestExpectation(script, 'Pedido criado (200)', 'expected 3 to equal 200');
+    // Antes: status(200) virava status(3).
+    expect(out).toContain('pm.response.to.have.status(200);');
+    expect(out).toContain('.to.equal(3);');
+    expect(out).toContain('pm.test("Pedido criado (3)"');
+  });
+});

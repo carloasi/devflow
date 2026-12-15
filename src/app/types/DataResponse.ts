@@ -10,6 +10,13 @@ export class ApiResponse {
   headers: Record<string, string>;
   parsedBody: any;
   isBinary: boolean;
+  /**
+   * O texto como o servidor mandou. O parsedBody passa pelo JSON.parse, que
+   * reescreve número: 98765432109876543210 vira …540000 e 99.90 vira 99.9 —
+   * e era isso que a tela, o "Save as example" e o get_response mostravam.
+   * Ausente em respostas restauradas de antes desta versão.
+   */
+  rawBody?: string;
 
   constructor(raw: DataResponse) {
     this.status     = raw.status;
@@ -20,6 +27,7 @@ export class ApiResponse {
       // Guarda o base64 bruto — será decodificado no download
       this.parsedBody = raw.body;
     } else {
+      this.rawBody = raw.body;
       try {
         this.parsedBody = JSON.parse(raw.body);
       } catch {

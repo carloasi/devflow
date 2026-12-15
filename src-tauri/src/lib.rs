@@ -9,21 +9,24 @@ use std::{
 use base64::{engine::general_purpose, Engine as _};
 
 mod secure_storage;
+mod storage_crypto;
 use secure_storage::{save_secret, get_secret, delete_secret};
 
 mod user_photo;
 use user_photo::get_windows_user_photo;
 
 mod load_test;
-use load_test::{start_load_test, stop_load_test, LoadTestRegistry};
+use load_test::{load_test_flow_vus_in_use, start_load_test, stop_load_test, LoadTestRegistry};
 
 mod mcp_server;
-use mcp_server::{start_mcp_server, stop_mcp_server, mcp_respond, mcp_heartbeat, mcp_end_session};
+mod azul_engai;
+use azul_engai::{azul_engai_connect, azul_engai_disconnect, azul_engai_status};
+use mcp_server::{start_mcp_server, stop_mcp_server, mcp_respond, mcp_heartbeat, mcp_end_session, mcp_probe_devflow, mcp_log_tail, mcp_progress};
 
 mod claude_cli;
 use claude_cli::{
-    claude_auth_login, claude_auth_logout, claude_auth_status, claude_available, claude_cancel,
-    claude_send,
+    claude_auth_login, claude_auth_logout, claude_auth_status, claude_available, claude_cancel, claude_mcp, claude_mcp_entries,
+    claude_generate, claude_generate_cancel, claude_send,
 };
 
 mod extensions;
@@ -68,6 +71,46 @@ impl Default for CookieJarState {
     }
 }
 
+/// Pote de cookies de UM run do Runner que não pode ver os cookies dos outros
+/// ("Run again in…": o mesmo flow em outro environment). Com o pote comum, a
+/// sessão aberta no primeiro environment ia junto no segundo quando os dois
+/// usam o mesmo domínio.
+///
+/// Guarda só o do último run: um id novo começa um pote vazio no lugar.
+#[derive(Default)]
+struct RunCookieJarState(std::sync::Mutex<Option<(String, std::sync::Arc<reqwest::cookie::Jar>)>>);
+
+impl RunCookieJarState {
+    fn jar(&self, id: &str) -> Result<std::sync::Arc<reqwest::cookie::Jar>, String> {
+        let mut guard = self.0.lock().map_err(|e| e.to_string())?;
+        if let Some((current, jar)) = guard.as_ref() {
+            if current == id {
+                return Ok(jar.clone());
+            }
+        }
+        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        *guard = Some((id.to_string(), jar.clone()));
+        Ok(jar)
+    }
+}
+
+#[cfg(test)]
+mod run_cookie_jar_tests {
+    use super::RunCookieJarState;
+    use reqwest::cookie::CookieStore;
+
+    #[test]
+    fn each_run_has_its_own_cookies() {
+        let state = RunCookieJarState::default();
+        let url: reqwest::Url = "https://api.test/".parse().unwrap();
+        state.jar("run-1").unwrap().add_cookie_str("session=a", &url);
+        // Os passos do mesmo run veem o cookie do login.
+        assert!(state.jar("run-1").unwrap().cookies(&url).is_some());
+        // Outro run, mesmo domínio: começa sem nenhum.
+        assert!(state.jar("run-2").unwrap().cookies(&url).is_none());
+    }
+}
+
 const MOMENT_JS: &str = include_str!("../../public/runtime/moment.min.js");
 // Runtime da API pm.* — compartilhado com o HTML exportado de um flow.
 const PM_BOOTSTRAP_JS: &str = include_str!("../../public/runtime/pm-bootstrap.js");
@@ -78,17 +121,131 @@ fn open_browser_url(url: String) -> Result<(), String> {
 }
 
 fn is_binary_content_type(ct: &str) -> bool {
+    // "application/vnd.github+json" é JSON, e "image/svg+xml" é texto: o sufixo
+    // diz o formato. Sem isto a resposta virava base64 na tela.
+    let essence = ct.split(';').next().unwrap_or("").trim();
+    if essence.ends_with("+json") || essence.ends_with("+xml") {
+        return false;
+    }
     let binary_types = [
         "application/zip",
         "application/x-zip",
         "application/octet-stream",
         "application/pdf",
-        "application/vnd.",      
+        "application/vnd.",
+        "application/gzip",
+        "application/x-gzip",
+        "application/msword",
+        "application/x-7z",
+        "application/x-rar",
+        "application/x-tar",
+        "application/x-bzip",
+        "application/x-pdf",
+        "application/force-download",
+        "application/x-download",
+        "application/download",
+        "application/java-archive",
+        "application/x-msdownload",
+        "font/",
         "image/",
         "audio/",
         "video/",
     ];
     binary_types.iter().any(|t| ct.contains(t))
+}
+
+/// O nome do arquivo (Content-Disposition) diz que é binário: um zip mandado como
+/// text/plain era lido como texto, e o arquivo salvo saía corrompido. JSON e HTML
+/// continuam texto: é o erro que veio no lugar do arquivo.
+fn is_binary_response(content_type: &str, disposition: &str) -> bool {
+    if is_binary_content_type(content_type) {
+        return true;
+    }
+    if content_type.contains("json") || content_type.contains("html") {
+        return false;
+    }
+    const EXTENSIONS: [&str; 20] = [
+        "zip", "gz", "tgz", "7z", "rar", "tar", "bz2", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "png", "jpg",
+        "jpeg", "gif", "webp", "jar",
+    ];
+    disposition.to_lowercase().split(';').any(|part| {
+        let Some((key, value)) = part.split_once('=') else { return false };
+        key.trim().starts_with("filename")
+            && value.trim().trim_matches('"').rsplit_once('.').is_some_and(|(_, ext)| EXTENSIONS.contains(&ext))
+    })
+}
+
+/// Valor de header como vai na rede: sem espaço nem quebra de linha nas pontas
+/// (token colado ou gravado por script) e com acento em UTF-8. None = tem um
+/// caractere de controle no meio.
+pub(crate) fn header_value(value: &str) -> Option<HeaderValue> {
+    HeaderValue::from_bytes(value.trim().as_bytes()).ok()
+}
+
+/// Headers da resposta como texto. Um nome repetido (vários Set-Cookie) junta os
+/// valores com ", ", como o Headers.get do navegador: num mapa simples só o
+/// último sobrava. Nomes já vêm em minúsculas.
+pub(crate) fn response_headers_map(headers: &HeaderMap) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = HashMap::new();
+    for (name, value) in headers {
+        let text = String::from_utf8_lossy(value.as_bytes());
+        out.entry(name.to_string())
+            .and_modify(|all| {
+                all.push_str(", ");
+                all.push_str(&text);
+            })
+            .or_insert_with(|| text.to_string());
+    }
+    out
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::{header_value, response_headers_map, HeaderMap, HeaderValue};
+
+    #[test]
+    fn header_value_accepts_accents_and_trims_the_ends() {
+        assert_eq!(header_value("João").unwrap().as_bytes(), "João".as_bytes());
+        assert_eq!(header_value(" Bearer abc\r\n").unwrap(), "Bearer abc");
+        assert!(header_value("a\nb").is_none());
+    }
+
+    #[test]
+    fn repeated_response_headers_are_all_kept() {
+        let mut headers = HeaderMap::new();
+        headers.append("set-cookie", HeaderValue::from_static("a=1; Path=/"));
+        headers.append("set-cookie", HeaderValue::from_static("b=2"));
+        headers.append("x-nome", HeaderValue::from_bytes("João".as_bytes()).unwrap());
+        let map = response_headers_map(&headers);
+        assert_eq!(map["set-cookie"], "a=1; Path=/, b=2");
+        assert_eq!(map["x-nome"], "João");
+    }
+}
+
+#[cfg(test)]
+mod content_type_tests {
+    use super::{is_binary_content_type, is_binary_response};
+
+    #[test]
+    fn files_are_read_as_bytes() {
+        for ct in ["application/gzip", "application/msword", "application/x-7z-compressed", "application/force-download"] {
+            assert!(is_binary_response(ct, ""), "{ct}");
+        }
+        assert!(is_binary_response("text/plain", "attachment; filename=\"Lote 1.ZIP\""));
+        assert!(is_binary_response("", "attachment; filename*=UTF-8''a.pdf"));
+        assert!(!is_binary_response("application/json", "attachment; filename=a.zip"));
+        assert!(!is_binary_response("text/csv", "attachment; filename=a.csv"));
+    }
+
+    #[test]
+    fn json_and_xml_suffixes_are_text() {
+        for ct in ["application/vnd.github+json; charset=utf-8", "application/vnd.api+json", "image/svg+xml", "application/json"] {
+            assert!(!is_binary_content_type(ct), "{ct}");
+        }
+        for ct in ["application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "image/png", "application/pdf"] {
+            assert!(is_binary_content_type(ct), "{ct}");
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
@@ -144,6 +301,17 @@ pub struct ScriptContext {
     // relatório do Runner, mesmo tendo acontecido de verdade.
     #[serde(default)]
     pub set_variables: Vec<VariableSetEntry>,
+    // pm.execution.skipRequest() no Pre-request: o Runner não envia esta
+    // request (compatível com o Postman).
+    #[serde(default)]
+    pub skip_request: bool,
+    // pm.execution.setNextRequest(nome) / postman.setNextRequest(nome): o
+    // Runner salta pra request com esse nome. next_request_set distingue
+    // "não chamou" de setNextRequest(null), que encerra a iteração.
+    #[serde(default)]
+    pub next_request: Option<String>,
+    #[serde(default)]
+    pub next_request_set: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -215,6 +383,8 @@ fn execute_script_backend(
     let shared_tests: Arc<Mutex<Vec<TestResult>>> = Arc::new(Mutex::new(Vec::new()));
     let shared_logs: Arc<Mutex<Vec<ScriptLogEntry>>> = Arc::new(Mutex::new(Vec::new()));
     let shared_set_ops: Arc<Mutex<Vec<VariableSetEntry>>> = Arc::new(Mutex::new(Vec::new()));
+    // (skipRequest, setNextRequest chamado, nome — None = null/encerrar)
+    let shared_exec: Arc<Mutex<(bool, bool, Option<String>)>> = Arc::new(Mutex::new((false, false, None)));
 
     // Dados de resposta usados por pm.response (code/headers/responseTime) e
     // pelas assertions pm.response.to.have.status/header. Extraídos aqui do
@@ -430,6 +600,26 @@ fn execute_script_backend(
         });
         globals.set("__test_record", test_record_fn).map_err(|e| e.to_string())?;
 
+        // ── pm.execution: skipRequest / setNextRequest ────────────────────
+        let exec_record = Arc::clone(&shared_exec);
+        let exec_control_fn = Func::from(move |kind: String, value: String| {
+            if let Ok(mut state) = exec_record.lock() {
+                match kind.as_str() {
+                    "skip" => state.0 = true,
+                    "next" => {
+                        state.1 = true;
+                        state.2 = Some(value);
+                    }
+                    "stop" => {
+                        state.1 = true;
+                        state.2 = None;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        globals.set("__exec_control", exec_control_fn).map_err(|e| e.to_string())?;
+
         // O runtime do pm.* mora em public/runtime/pm-bootstrap.js: o HTML
         // exportado de um flow roda o MESMO arquivo, então os scripts se
         // comportam igual nos dois lugares.
@@ -525,6 +715,7 @@ fn execute_script_backend(
     let final_tests = shared_tests.lock().unwrap().clone();
     let final_logs = shared_logs.lock().unwrap().clone();
     let final_set_ops = shared_set_ops.lock().unwrap().clone();
+    let (final_skip, final_next_set, final_next) = shared_exec.lock().unwrap().clone();
 
     Ok(ScriptContext {
         env: final_env,
@@ -536,6 +727,9 @@ fn execute_script_backend(
         script_error,
         logs: final_logs,
         set_variables: final_set_ops,
+        skip_request: final_skip,
+        next_request: final_next,
+        next_request_set: final_next_set,
     })
 }
 
@@ -573,15 +767,16 @@ async fn start_login_window(
     }
 
     let parsed_auth_url = auth_url.parse().map_err(|e: url::ParseError| e.to_string())?;
+    let redirect: url::Url = redirect_uri
+        .parse()
+        .map_err(|_| "The Callback URL is not a valid address.".to_string())?;
     let app_handle = app.clone();
 
     WebviewWindowBuilder::new(&app, "login-microsoft", WebviewUrl::External(parsed_auth_url))
         .title("Fazer login com a Microsoft")
         .inner_size(600.0, 700.0)
         .on_navigation(move |url| {
-            let url_str = url.as_str();
-
-            if url_str.starts_with(&redirect_uri) {
+            if is_callback(url, &redirect) {
                 let mut code = None;
                 let mut error = None;
                 let mut error_description = None;
@@ -617,6 +812,15 @@ async fn start_login_window(
     Ok(())
 }
 
+/// A navegação chegou na Callback URL? Pelo endereço inteiro, não pelo começo do
+/// texto: "https://app" também é o começo de "https://app.outro".
+fn is_callback(url: &url::Url, redirect: &url::Url) -> bool {
+    url.scheme() == redirect.scheme()
+        && url.host_str() == redirect.host_str()
+        && url.port_or_known_default() == redirect.port_or_known_default()
+        && url.path().trim_end_matches('/') == redirect.path().trim_end_matches('/')
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TokenResponse {
     access_token: Option<String>,
@@ -628,8 +832,61 @@ pub struct TokenResponse {
     error_description: Option<String>,
 }
 
+/// A resposta do endpoint de token. Nenhuma mensagem leva o corpo: ele traz o
+/// token, e o erro vai para a tela, o Runner e o agente. O expires_in vem como
+/// número ou como texto (Azure AD v1).
+fn parse_token_response(status: u16, body: &str) -> Result<TokenResponse, String> {
+    let json: serde_json::Value = serde_json::from_str(body)
+        .map_err(|_| format!("The token endpoint answered HTTP {status} with something that is not JSON."))?;
+    let text = |key: &str| json.get(key).and_then(|v| v.as_str()).map(str::to_string);
+    let token = TokenResponse {
+        access_token: text("access_token"),
+        id_token: text("id_token"),
+        refresh_token: text("refresh_token"),
+        token_type: text("token_type"),
+        expires_in: json
+            .get("expires_in")
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))),
+        error: text("error"),
+        error_description: text("error_description"),
+    };
+    if token.access_token.is_none() && token.error.is_none() && token.error_description.is_none() {
+        return Err(format!("The token endpoint answered HTTP {status} without an access token."));
+    }
+    Ok(token)
+}
+
+/// POST no endpoint de token com a rede do app: verificação SSL e tempo limite
+/// das configurações, como no envio das requests.
+async fn request_token(
+    ssl: &SslVerifyState,
+    timeout: &RequestTimeoutState,
+    access_token_url: &str,
+    params: &[(&str, &str)],
+) -> Result<TokenResponse, String> {
+    let mut builder = reqwest::Client::builder().danger_accept_invalid_certs(!ssl.0.load(Ordering::Relaxed));
+    let timeout_ms = timeout.0.load(Ordering::Relaxed);
+    if timeout_ms > 0 {
+        builder = builder.timeout(Duration::from_millis(timeout_ms));
+    }
+    let client = builder.build().map_err(|e| e.to_string())?;
+    let sent: Vec<_> = params.iter().filter(|(_, value)| !value.is_empty()).collect();
+    let response = client
+        .post(access_token_url)
+        .form(&sent)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status().as_u16();
+    let body = response.text().await.map_err(|e| e.to_string())?;
+    parse_token_response(status, &body)
+}
+
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn exchange_code_for_token(
+    ssl: tauri::State<'_, SslVerifyState>,
+    timeout: tauri::State<'_, RequestTimeoutState>,
     access_token_url: String,
     client_id: String,
     client_secret: String,
@@ -638,31 +895,77 @@ async fn exchange_code_for_token(
     code_verifier: String,
     scope: String,
 ) -> Result<TokenResponse, String> {
-    let client = reqwest::Client::new();
+    request_token(
+        &ssl,
+        &timeout,
+        &access_token_url,
+        &[
+            ("client_id", &client_id),
+            ("client_secret", &client_secret),
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", &redirect_uri),
+            ("code_verifier", &code_verifier),
+            ("scope", &scope),
+        ],
+    )
+    .await
+}
 
-    let params = [
-        ("client_id", client_id.as_str()),
-        ("client_secret", client_secret.as_str()),
-        ("grant_type", "authorization_code"),
-        ("code", code.as_str()),
-        ("redirect_uri", redirect_uri.as_str()),
-        ("code_verifier", code_verifier.as_str()),
-        ("scope", scope.as_str()),
-    ];
+/// Grant type Client Credentials: o token sai direto, sem login.
+#[tauri::command]
+async fn request_client_credentials_token(
+    ssl: tauri::State<'_, SslVerifyState>,
+    timeout: tauri::State<'_, RequestTimeoutState>,
+    access_token_url: String,
+    client_id: String,
+    client_secret: String,
+    scope: String,
+) -> Result<TokenResponse, String> {
+    request_token(
+        &ssl,
+        &timeout,
+        &access_token_url,
+        &[
+            ("client_id", &client_id),
+            ("client_secret", &client_secret),
+            ("grant_type", "client_credentials"),
+            ("scope", &scope),
+        ],
+    )
+    .await
+}
 
-    let response = client
-        .post(&access_token_url)
-        .form(&params)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+#[cfg(test)]
+mod token_tests {
+    use super::{is_callback, parse_token_response};
 
-    let status = response.status();
-    let body = response.text().await.map_err(|e| e.to_string())?;
+    #[test]
+    fn expires_in_as_text_or_number() {
+        for body in [r#"{"access_token":"T","expires_in":"3599"}"#, r#"{"access_token":"T","expires_in":3599}"#] {
+            let token = parse_token_response(200, body).unwrap();
+            assert_eq!((token.access_token.as_deref(), token.expires_in), (Some("T"), Some(3599)));
+        }
+    }
 
-    serde_json::from_str::<TokenResponse>(&body).map_err(|e| {
-        format!("Erro ao interpretar resposta ({}): {} — corpo: {}", status, e, body)
-    })
+    #[test]
+    fn errors_never_carry_the_body() {
+        for body in ["<html>SEGREDO</html>", r#"{"token":"SEGREDO"}"#] {
+            let err = parse_token_response(502, body).unwrap_err();
+            assert!(err.contains("502") && !err.contains("SEGREDO"), "{err}");
+        }
+        let refused = parse_token_response(400, r#"{"error":"invalid_client"}"#).unwrap();
+        assert_eq!(refused.error.as_deref(), Some("invalid_client"));
+    }
+
+    #[test]
+    fn callback_is_matched_by_the_whole_address() {
+        let url = |s: &str| s.parse::<url::Url>().unwrap();
+        assert!(is_callback(&url("http://localhost/?code=1"), &url("http://localhost")));
+        assert!(is_callback(&url("https://app/cb?code=1"), &url("https://APP/cb/")));
+        assert!(!is_callback(&url("https://app.outro/cb?code=1"), &url("https://app/cb")));
+        assert!(!is_callback(&url("https://app/cb2"), &url("https://app/cb")));
+    }
 }
 
 #[tauri::command]
@@ -678,7 +981,7 @@ fn set_ssl_verification(
 ) -> Result<(), String> {
     state.0.store(value, Ordering::Relaxed);
 
-    let store = app.store("settings.json").map_err(|e| e.to_string())?;
+    let store = app.store("settings.devflow").map_err(|e| e.to_string())?;
     store.set("verify_ssl", serde_json::json!(value));
     store.save().map_err(|e| e.to_string())?;
 
@@ -698,7 +1001,7 @@ fn set_request_timeout_ms(
 ) -> Result<(), String> {
     state.0.store(value, Ordering::Relaxed);
 
-    let store = app.store("settings.json").map_err(|e| e.to_string())?;
+    let store = app.store("settings.devflow").map_err(|e| e.to_string())?;
     store.set("request_timeout_ms", serde_json::json!(value));
     store.save().map_err(|e| e.to_string())?;
 
@@ -712,7 +1015,7 @@ fn save_environments(
 ) -> Result<(), String> {
 
     let store = app
-        .store("environments.json")
+        .store("environments.devflow")
         .map_err(|e| e.to_string())?;
 
     store.set(
@@ -733,7 +1036,7 @@ fn load_environments(
 ) -> Result<Option<serde_json::Value>, String> {
 
     let store = app
-        .store("environments.json")
+        .store("environments.devflow")
         .map_err(|e| e.to_string())?;
 
     Ok(
@@ -747,7 +1050,7 @@ fn store_get(
     key: String,
 ) -> Result<Option<serde_json::Value>, String> {
     let store = app
-        .store("settings.json")
+        .store("settings.devflow")
         .map_err(|e| e.to_string())?;
 
     Ok(store.get(&key))
@@ -762,7 +1065,7 @@ fn store_set(
 ) -> Result<(), String> {
 
     let store = app
-        .store("settings.json")
+        .store("settings.devflow")
         .map_err(|e| e.to_string())?;
 
     store.set(key, value);
@@ -782,7 +1085,7 @@ fn store_delete(
 ) -> Result<(), String> {
 
     let store = app
-        .store("settings.json")
+        .store("settings.devflow")
         .map_err(|e| e.to_string())?;
 
     store.delete(key);
@@ -802,7 +1105,7 @@ fn save_local_store(
 ) -> Result<(), String> {
 
     let store = app
-        .store("settings.json")
+        .store("settings.devflow")
         .map_err(|e| e.to_string())?;
 
     store.set(key, value);
@@ -821,7 +1124,7 @@ fn get_local_store(
 ) -> Result<Option<serde_json::Value>, String> {
 
     let store = app
-        .store("settings.json")
+        .store("settings.devflow")
         .map_err(|e| e.to_string())?;
 
     Ok(store.get(key))
@@ -835,7 +1138,7 @@ fn get_local_store(
 #[tauri::command]
 fn clear_local_store_prefix(app: AppHandle, prefix: String) -> Result<(), String> {
     let store = app
-        .store("settings.json")
+        .store("settings.devflow")
         .map_err(|e| e.to_string())?;
 
     let keys_to_remove: Vec<String> = store
@@ -859,18 +1162,39 @@ fn clear_local_store_prefix(app: AppHandle, prefix: String) -> Result<(), String
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Uma janela só: abrir o DevFlow de novo (outro atalho, a build de dev
+        // e o .exe) traz a que já está aberta. Duas instâncias dividiam o token
+        // gravado e a porta do MCP — a segunda caía numa porta de reserva e o
+        // Claude Code falava com a outra. Tem de ser o primeiro plugin.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.webview_windows().values().next() {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        // Antes de qualquer store abrir (ver storage_crypto): troca os .json
+        // antigos pelos cifrados e confere todos.
+        .plugin(storage_crypto::init())
+        .register_uri_scheme_protocol("devflow-ext", |_ctx, _request| extensions::frame_response())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_oauth::init())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_store::Builder::default().build())
+        .plugin(
+            tauri_plugin_store::Builder::default()
+                .default_serialize_fn(storage_crypto::serialize)
+                .default_deserialize_fn(storage_crypto::deserialize)
+                .build(),
+        )
         .manage(SslVerifyState(AtomicBool::new(true)))
         .manage(RequestTimeoutState(AtomicU64::new(DEFAULT_REQUEST_TIMEOUT_MS)))
         .manage(LoadTestRegistry::default())
         .manage(GrpcStreams::default())
         .manage(CookieJarState::default())
+        .manage(RunCookieJarState::default())
         .manage(HttpCancelRegistry::default())
         .invoke_handler(tauri::generate_handler![
             make_http_request,
@@ -878,16 +1202,19 @@ pub fn run() {
             clear_cookies,
             execute_script_backend,
             start_load_test,
+            load_test_flow_vus_in_use,
             stop_load_test,
             open_browser_url,
             start_login_window,
             cancel_login_window,
             exchange_code_for_token,
+            request_client_credentials_token,
             open_url,
             get_windows_username,
             save_secret,
             get_secret,
             delete_secret,
+            storage_crypto::delete_storage_copies,
             get_windows_user_photo,
             get_ssl_verification,
             set_ssl_verification,
@@ -906,9 +1233,19 @@ pub fn run() {
             mcp_respond,
             mcp_heartbeat,
             mcp_end_session,
+            mcp_probe_devflow,
+            azul_engai_status,
+            azul_engai_connect,
+            azul_engai_disconnect,
+            mcp_log_tail,
+            mcp_progress,
             claude_available,
+            claude_mcp,
+            claude_mcp_entries,
             claude_send,
             claude_cancel,
+            claude_generate,
+            claude_generate_cancel,
             claude_auth_status,
             claude_auth_login,
             claude_auth_logout,
@@ -935,7 +1272,7 @@ pub fn run() {
             }
 
             // Carrega settings.json e sincroniza o estado em memória
-            let store = app.store("settings.json")?;
+            let store = app.store("settings.devflow")?;
             if let Some(val) = store.get("verify_ssl") {
                 if let Some(b) = val.as_bool() {
                     let state = app.state::<SslVerifyState>();
@@ -991,7 +1328,11 @@ async fn open_url(app: AppHandle, url: String) -> Result<(), String> {
 /// reqwest só sabe guardar e devolver, não expõe remoção. As requests
 /// seguintes pegam o pote novo porque o cliente é construído na hora.
 #[tauri::command]
-fn clear_cookies(cookies: tauri::State<'_, CookieJarState>) -> Result<(), String> {
+fn clear_cookies(
+    cookies: tauri::State<'_, CookieJarState>,
+    run_cookies: tauri::State<'_, RunCookieJarState>,
+) -> Result<(), String> {
+    *run_cookies.0.lock().map_err(|e| e.to_string())? = None;
     let mut guard = cookies.0.lock().map_err(|e| e.to_string())?;
     *guard = std::sync::Arc::new(reqwest::cookie::Jar::default());
     Ok(())
@@ -1023,6 +1364,7 @@ async fn make_http_request(
     state: tauri::State<'_, SslVerifyState>,
     timeout_state: tauri::State<'_, RequestTimeoutState>,
     cookies: tauri::State<'_, CookieJarState>,
+    run_cookies: tauri::State<'_, RunCookieJarState>,
     cancels: tauri::State<'_, HttpCancelRegistry>,
     method: String,
     url: String,
@@ -1031,9 +1373,19 @@ async fn make_http_request(
     // Opcional: só quem pode cancelar manda (o envio da tela). Runner, MCP e
     // chamadas internas continuam iguais.
     request_id: Option<String>,
+    // Só nas execuções pedidas por um agente (MCP): ver allowed_redirects.
+    allowed_origins: Option<Vec<String>>,
+    // Id do run com cookies só dele (ver RunCookieJarState). Ausente = o pote comum.
+    cookie_jar: Option<String>,
 ) -> Result<HttpResponse, String> {
+    // Clona só o Arc: o pote em si é o mesmo entre as requests, que é o
+    // ponto. O lock é solto antes do await — guard de Mutex não é Send.
+    let jar = match cookie_jar {
+        Some(id) => run_cookies.jar(&id)?,
+        None => cookies.0.lock().map_err(|e| e.to_string())?.clone(),
+    };
     let Some(request_id) = request_id else {
-        return perform_http_request(state, timeout_state, cookies, method, url, body, headers_input).await;
+        return perform_http_request_with_jar(state, timeout_state, jar, method, url, body, headers_input, allowed_origins).await;
     };
 
     let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
@@ -1044,7 +1396,7 @@ async fn make_http_request(
         .insert(request_id.clone(), cancel_tx);
 
     let result = tokio::select! {
-        result = perform_http_request(state, timeout_state, cookies, method, url, body, headers_input) => result,
+        result = perform_http_request_with_jar(state, timeout_state, jar, method, url, body, headers_input, allowed_origins) => result,
         // Só um envio de verdade conta: se o sender sumir sem enviar, o
         // branch fica desabilitado e a request segue normal.
         Ok(()) = cancel_rx => Err(REQUEST_CANCELLED.to_string()),
@@ -1067,25 +1419,29 @@ fn cancel_http_request(cancels: tauri::State<'_, HttpCancelRegistry>, request_id
     })
 }
 
-pub(crate) async fn perform_http_request(
-    state: tauri::State<'_, SslVerifyState>,
-    timeout_state: tauri::State<'_, RequestTimeoutState>,
-    cookies: tauri::State<'_, CookieJarState>,
-    method: String,
-    url: String,
-    body: Option<String>,
-    headers_input: Option<HashMap<String, String>>,
-) -> Result<HttpResponse, String> {
-    // Clona só o Arc: o pote em si é o mesmo entre as requests, que é o
-    // ponto. O lock é solto antes do await — guard de Mutex não é Send.
-    let jar = {
-        let guard = cookies.0.lock().map_err(|e| e.to_string())?;
-        guard.clone()
-    };
-    perform_http_request_with_jar(state, timeout_state, jar, method, url, body, headers_input).await
+/// "https://host:porta" de uma URL, no mesmo formato do `URL.origin` do JS.
+pub(crate) fn origin_of(url: &reqwest::Url) -> String {
+    url.origin().ascii_serialization()
+}
+
+/// Redirect de uma execução pedida por um agente: só segue entre os endereços
+/// que o usuário liberou. O reqwest leva os headers próprios (x-api-key) pro
+/// destino, e um redirect aberto num host liberado furaria a aprovação. Parado,
+/// a resposta é o próprio 3xx.
+pub(crate) fn allowed_redirects(allowed: Vec<String>) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() > 10 {
+            attempt.error("too many redirects")
+        } else if allowed.contains(&origin_of(attempt.url())) {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
 }
 
 /// O envio em si, com o pote de cookies recebido.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn perform_http_request_with_jar(
     state: tauri::State<'_, SslVerifyState>,
     timeout_state: tauri::State<'_, RequestTimeoutState>,
@@ -1094,6 +1450,7 @@ pub(crate) async fn perform_http_request_with_jar(
     url: String,
     body: Option<String>,
     headers_input: Option<HashMap<String, String>>,
+    allowed_origins: Option<Vec<String>>,
 ) -> Result<HttpResponse, String> {
     let start_time = Instant::now();
 
@@ -1105,6 +1462,9 @@ pub(crate) async fn perform_http_request_with_jar(
     let mut client_builder = reqwest::Client::builder()
         .danger_accept_invalid_certs(!verify_ssl)
         .cookie_provider(jar);
+    if let Some(allowed) = allowed_origins {
+        client_builder = client_builder.redirect(allowed_redirects(allowed));
+    }
     if timeout_ms > 0 {
         client_builder = client_builder.timeout(Duration::from_millis(timeout_ms));
     }
@@ -1130,8 +1490,10 @@ pub(crate) async fn perform_http_request_with_jar(
                 eprintln!("{}", err);
                 err
             })?;
-            let val = HeaderValue::from_str(&v).map_err(|e| {
-                let err = format!("❌ [HTTP] Valor de header inválido para {}: {} ({})", k, v, e);
+            // Sem o valor na mensagem: ele pode ser um token, e o erro vai para a
+            // tela e o console.
+            let val = header_value(&v).ok_or_else(|| {
+                let err = format!("❌ [HTTP] Valor de header inválido para {}: tem quebra de linha ou outro caractere de controle no meio", k);
                 eprintln!("{}", err);
                 err
             })?;
@@ -1200,20 +1562,17 @@ pub(crate) async fn perform_http_request_with_jar(
 
     let status = response.status().as_u16();
 
-    let mut response_headers = HashMap::new();
-    for (name, value) in response.headers().iter() {
-        response_headers.insert(
-            name.to_string(),
-            value.to_str().unwrap_or("").to_string(),
-        );
-    }
+    let response_headers = response_headers_map(response.headers());
 
     let content_type = response_headers
         .get("content-type")
         .map(|s| s.to_lowercase())
         .unwrap_or_default();
 
-    let binary = is_binary_content_type(&content_type);
+    let binary = is_binary_response(
+        &content_type,
+        response_headers.get("content-disposition").map_or("", String::as_str),
+    );
 
     let body_string = if binary {
         let bytes = response.bytes().await.map_err(|e| {

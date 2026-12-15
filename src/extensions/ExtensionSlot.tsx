@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef } from 'react';
+import { convertFileSrc } from '@tauri-apps/api/core';
 import { EXTENSION_API_SCRIPT, UseExtensionHostResult } from './useExtensionHost';
 
 interface ExtensionSlotProps {
@@ -27,6 +28,16 @@ function readThemeVars(): string {
   if (typeof document === 'undefined') return '';
   const styles = getComputedStyle(document.documentElement);
   return THEME_VARS.map(name => `${name}: ${styles.getPropertyValue(name).trim()};`).join(' ');
+}
+
+// Um iframe com srcDoc herda a CSP da janela, que não roda script embutido — e a
+// extensão é toda embutida. Por isso, no app, ela roda numa moldura que o Rust
+// serve (extensions.rs) e que pede o HTML quando está pronta. Fora do Tauri, srcDoc.
+const FRAME_READY = 'devflow-extension-ready';
+
+function frameUrl(): string | undefined {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return undefined;
+  return convertFileSrc('frame', 'devflow-ext');
 }
 
 export function ExtensionSlot({ host, slot }: ExtensionSlotProps) {
@@ -84,15 +95,29 @@ function ExtensionFrame({ host, id, name, html, themeCss }: ExtensionFrameProps)
     host.registerFrame(id, ref.current?.contentWindow ?? null);
   }, [host, id, srcDoc]);
 
+  const src = frameUrl();
+  useEffect(() => {
+    if (!src) return;
+    const answer = (event: MessageEvent) => {
+      if (event.data !== FRAME_READY || !event.source || event.source !== ref.current?.contentWindow) return;
+      // '*': a moldura tem origem opaca; quem recebe é a janela conferida acima.
+      (event.source as Window).postMessage({ devflowExtensionHtml: srcDoc }, '*');
+    };
+    window.addEventListener('message', answer);
+    return () => window.removeEventListener('message', answer);
+  }, [src, srcDoc]);
+
   return (
     <div className="relative flex h-full items-center" style={{ width: slotWidth }}>
       <iframe
+        // HTML ou tema novo: moldura nova, que pede o conteúdo de novo.
+        key={srcDoc}
         ref={ref}
         title={name}
         // allow-scripts sem allow-same-origin: a extensão roda em origem
         // opaca, sem acesso a storage/cookies do app.
         sandbox="allow-scripts"
-        srcDoc={srcDoc}
+        {...(src ? { src } : { srcDoc })}
         onLoad={() => host.registerFrame(id, ref.current?.contentWindow ?? null)}
         style={
           size.expanded

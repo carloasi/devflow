@@ -1,4 +1,5 @@
 import { LoadTestRunRecord } from './types';
+import { checksSummary, statusCodeIsFailure, stoppedLabel } from './loadTestLabels';
 
 // Gera um relatório em PDF de uma run de load test (ao vivo ou do histórico)
 // e salva num arquivo escolhido pelo usuário. Mesmo padrão de diálogo que
@@ -26,6 +27,22 @@ function modeLabel(record: LoadTestRunRecord): string {
     return `${record.config.vus ?? '?'} VUs · ${record.config.iterationsPerVu ?? '?'} iterations/VU`;
   }
   return `${record.config.vus ?? '?'} VUs · ${record.config.durationSecs ?? '?'}s`;
+}
+
+/** Quebra um texto em linhas de até `max` caracteres, nos espaços. */
+export function wrapText(text: string, max: number): string[] {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    if (line && line.length + 1 + word.length > max) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = line ? `${line} ${word}` : word;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
 }
 
 export async function exportLoadTestRecordAsPdf(record: LoadTestRunRecord): Promise<void> {
@@ -59,6 +76,23 @@ export async function exportLoadTestRecordAsPdf(record: LoadTestRunRecord): Prom
   y += 13;
   doc.text(`Config: ${modeLabel(record)}`, marginX, y);
   y += 13;
+  // Run parada antes do fim: antes o PDF não dizia, e 0,3 s de carga saíam como o teste pedido.
+  // Avisos de antes do start (ex.: token que vencia antes do fim do teste).
+  for (const warning of record.warnings ?? []) {
+    doc.setTextColor(...RED);
+    for (const line of wrapText(warning, 110)) {
+      doc.text(line, marginX, y);
+      y += 13;
+    }
+    doc.setTextColor(...GRAY);
+  }
+  const stopped = stoppedLabel(record);
+  if (stopped) {
+    doc.setTextColor(...RED);
+    doc.text(`${stopped} — partial result, thresholds not evaluated.`, marginX, y);
+    doc.setTextColor(...GRAY);
+    y += 13;
+  }
   const envVarCount = Object.keys(record.config.environment || {}).length;
   doc.text(
     `Flow: ${record.config.flow.length} request${record.config.flow.length === 1 ? '' : 's'} · Environment: ${envVarCount} variable${envVarCount === 1 ? '' : 's'}`,
@@ -132,8 +166,9 @@ export async function exportLoadTestRecordAsPdf(record: LoadTestRunRecord): Prom
       body: s.thresholdResults.map(t => [
         t.metric,
         `${t.operator} ${t.value}`,
-        formatMs(t.actual),
-        t.passed ? 'PASS' : 'FAIL',
+        t.note ? '—' : formatMs(t.actual),
+        // Sem nenhuma request o motor não avalia o threshold.
+        t.note ? 'NOT EVALUATED' : t.passed ? 'PASS' : 'FAIL',
       ]),
       theme: 'grid',
       headStyles: { fillColor: [40, 40, 40], textColor: 255, fontSize: 9 },
@@ -145,6 +180,62 @@ export async function exportLoadTestRecordAsPdf(record: LoadTestRunRecord): Prom
           data.cell.styles.fontStyle = 'bold';
         }
       },
+    });
+    // @ts-expect-error -- jspdf-autotable anexa lastAutoTable no doc em runtime
+    y = doc.lastAutoTable.finalY + 24;
+  }
+
+  // ── Checks (pm.test): antes descartados sob carga ─────────────────────
+  const checks = checksSummary(s);
+  if (checks) {
+    if (y > doc.internal.pageSize.getHeight() - 150) {
+      doc.addPage();
+      y = 50;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(...(checks.failed > 0 ? RED : GREEN));
+    doc.text(`Checks (pm.test): ${checks.pct.toFixed(1)}% passed — ${checks.passed} of ${checks.total}`, marginX, y);
+    doc.setTextColor(...DARK);
+    y += 8;
+    const failures = s.checkFailureSamples ?? [];
+    if (failures.length > 0) {
+      autoTable(doc, {
+        startY: y,
+        margin: { left: marginX, right: marginX },
+        head: [['Count', 'Step', 'Test', 'Message']],
+        body: failures.map(c => [String(c.count), c.step, c.name, c.message]),
+        theme: 'grid',
+        headStyles: { fillColor: [40, 40, 40], textColor: 255, fontSize: 9 },
+        bodyStyles: { fontSize: 9, textColor: DARK },
+      });
+      // @ts-expect-error -- jspdf-autotable anexa lastAutoTable no doc em runtime
+      y = doc.lastAutoTable.finalY + 24;
+    } else {
+      y += 16;
+    }
+  }
+
+  // ── Script errors (quais: antes o PDF só trazia a contagem) ───────────
+  const scriptErrorSamples = s.scriptErrorSamples ?? [];
+  if (scriptErrorSamples.length > 0) {
+    if (y > doc.internal.pageSize.getHeight() - 150) {
+      doc.addPage();
+      y = 50;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(...DARK);
+    doc.text('Script errors', marginX, y);
+    y += 8;
+    autoTable(doc, {
+      startY: y,
+      margin: { left: marginX, right: marginX },
+      head: [['Count', 'Step', 'Phase', 'Message']],
+      body: scriptErrorSamples.map(e => [String(e.count), e.step, e.phase, e.message]),
+      theme: 'grid',
+      headStyles: { fillColor: [40, 40, 40], textColor: 255, fontSize: 9 },
+      bodyStyles: { fontSize: 9, textColor: DARK },
     });
     // @ts-expect-error -- jspdf-autotable anexa lastAutoTable no doc em runtime
     y = doc.lastAutoTable.finalY + 24;
@@ -178,7 +269,7 @@ export async function exportLoadTestRecordAsPdf(record: LoadTestRunRecord): Prom
       didParseCell: (data: any) => {
         if (data.section === 'body' && data.column.index === 0) {
           const code = String(data.cell.raw);
-          data.cell.styles.textColor = code === 'error' || code.startsWith('5') || code.startsWith('4')
+          data.cell.styles.textColor = statusCodeIsFailure(code)
             ? RED
             : GREEN;
           data.cell.styles.fontStyle = 'bold';

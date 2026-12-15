@@ -6,8 +6,8 @@ import { emptyGrpcRequest } from '@/app/types/Grpc'
 import {
   addNode,
   cloneItemWithNewIds,
-  duplicateNode,
   filterTree,
+  findNodeById,
   pasteNodes,
   pasteNodesBeside,
   removeNode,
@@ -25,15 +25,29 @@ interface Params {
   onRename?: (id: string, newName: string) => void 
 }
 
-type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
+type HttpMethod = NonNullable<CollectionItem['method']>
 
-const VALID_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH']
+const VALID_METHODS: HttpMethod[] = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS']
 
 function normalizeMethod(method: string): HttpMethod {
   const upper = method.trim().toUpperCase()
   return (VALID_METHODS as string[]).includes(upper)
     ? (upper as HttpMethod)
     : 'GET'
+}
+
+// Nome de uma request vinda de cURL: "POST /v1/orders". A URL inteira como
+// nome enchia a linha da árvore com o host, igual em todas.
+function curlRequestName(method: string, baseUrl: string): string {
+  let path: string
+  try {
+    path = new URL(baseUrl).pathname
+  } catch {
+    // {{baseUrl}}/orders e afins: tira a variável do começo.
+    path = baseUrl.replace(/^\{\{[^}]*\}\}/, '')
+  }
+  if (!path) return baseUrl ? `${method} ${baseUrl}` : 'Imported Request'
+  return `${method} ${path.startsWith('/') ? path : `/${path}`}`
 }
 
 // ─── Hook ────────────────────────────────────────────────────────────────────
@@ -153,29 +167,32 @@ export function useCollectionTree({ items, onUpdateItems,onRename }: Params) {
   parentId: string,
   parsed: ParsedCurlRequest
 ): string => {
-  const rawUrl = parsed.queryParams.length
-    ? `${parsed.baseUrl}?${parsed.queryParams
-        .map((p) => `${p.key}=${p.value}`)
-        .join('&')}`
-    : parsed.baseUrl
+  // A URL como veio no comando. Remontar a query com os valores já
+  // decodificados (q=a%26b -> q=a&b) mudava a chamada: um `&`, `=` ou `#`
+  // dentro de um valor virava outro parâmetro.
+  const rawUrl = parsed.url || parsed.baseUrl
+  const method = normalizeMethod(parsed.method)
+
+  // `-u usuário:senha`. O Bearer não entra aqui: ele já vem como header
+  // Authorization, e marcar o auth também mandaria o token duas vezes.
+  const auth: RequestDetails['auth'] =
+    parsed.auth?.type === 'basic'
+      ? { type: 'basic', username: parsed.auth.username ?? '', password: parsed.auth.password ?? '' } as RequestDetails['auth']
+      : { type: 'none', token: '' }
 
   const node: CollectionItem = {
     id:     crypto.randomUUID(),
-    name:   parsed.baseUrl || 'Imported Request',
+    name:   curlRequestName(method, parsed.baseUrl),
     type:   'request',
-    method: normalizeMethod(parsed.method),
+    method,
     request: {
       url: rawUrl,
       urlexport: {
         host: [],
         path: [],
         raw: rawUrl,
-        variable: parsed.queryParams.map((p) => ({
-          id:      crypto.randomUUID(), // 👈 obrigatório pelo tipo QueryParam
-          key:     p.key,
-          value:   p.value,
-          enabled: true,                // 👈 obrigatório pelo tipo QueryParam
-        })),
+        // `variable` guarda as variáveis de caminho (:id), não a query.
+        variable: [],
       },
       headers: parsed.headers.map((h) => ({
         key: h.key,
@@ -183,7 +200,7 @@ export function useCollectionTree({ items, onUpdateItems,onRename }: Params) {
         enabled: true,
       })),
       body: parsed.body ?? '',
-      auth:    { type: 'none', token: '' },
+      auth,
       scripts: { preRequest: '', postResponse: '' },
     },
   }
@@ -228,23 +245,43 @@ export function useCollectionTree({ items, onUpdateItems,onRename }: Params) {
     onUpdateItems(toggleStarNode(items, id))
   }, [items, onUpdateItems])
 
-  const duplicate = useCallback((id: string) => {
-    onUpdateItems(duplicateNode(items, id))
+  // Devolve o id da cópia (null se o item não existe): ela tem o mesmo nome
+  // do original, então a árvore põe o foco nela pra dizer qual é qual.
+  const duplicate = useCallback((id: string): string | null => {
+    const node = findNodeById(items, id)
+    if (!node) return null
+    // Mesmo resultado do duplicateNode (cópia logo depois do original, ids
+    // novos, sem a estrela), mas sabendo o id da cópia.
+    const copy = cloneItemWithNewIds(node)
+    const next = pasteNodesBeside(items, id, [copy], 'after')
+    if (next === items) return null
+    onUpdateItems(next)
+    return copy.id
   }, [items, onUpdateItems])
 
   // Cola os itens copiados (clonando cada um com ids novos, recursivamente,
   // pra nunca duplicar ids já existentes na árvore) dentro de parentId — ou
   // na raiz se parentId for null.
-  const pasteItems = useCallback((parentId: string | null, nodes: CollectionItem[]) => {
+  //
+  // Devolvem os ids das cópias que entraram (o que não cabe no pai fica de
+  // fora): a árvore revela e foca a cópia, senão numa pasta fechada ou com
+  // busca ativa o colar parecia não ter feito nada.
+  const pasteItems = useCallback((parentId: string | null, nodes: CollectionItem[]): string[] => {
     const cloned = nodes.map(cloneItemWithNewIds)
-    onUpdateItems(pasteNodes(items, parentId, cloned))
+    const next = pasteNodes(items, parentId, cloned)
+    if (next === items) return []
+    onUpdateItems(next)
+    return cloned.map(c => c.id).filter(id => findNodeById(next, id))
   }, [items, onUpdateItems])
 
   // Mesma clonagem do pasteItems, mas como irmão de targetId — logo antes ou
   // logo depois dele — em vez de sempre no fim da lista do pai.
-  const pasteItemsBeside = useCallback((targetId: string, nodes: CollectionItem[], position: 'before' | 'after') => {
+  const pasteItemsBeside = useCallback((targetId: string, nodes: CollectionItem[], position: 'before' | 'after'): string[] => {
     const cloned = nodes.map(cloneItemWithNewIds)
-    onUpdateItems(pasteNodesBeside(items, targetId, cloned, position))
+    const next = pasteNodesBeside(items, targetId, cloned, position)
+    if (next === items) return []
+    onUpdateItems(next)
+    return cloned.map(c => c.id).filter(id => findNodeById(next, id))
   }, [items, onUpdateItems])
 
   // Itens criados com o filtro ativo: aparecem mesmo sem casar com a busca,

@@ -4,7 +4,7 @@ import { stripTabsForSession } from './tabSessions';
 
 // Arquivo próprio em app_data_dir — sobrevive à limpeza de localStorage/cache do webview.
 // autoSave com debounce de 300ms evita gravar em disco a cada tecla ao renomear.
-const store = new LazyStore('tab-sessions.json', { autoSave: 300 });
+const store = new LazyStore('tab-sessions.devflow', { autoSave: 300 });
 
 const SESSIONS_KEY = 'sessions';
 const CURRENT_ID_KEY = 'currentSessionId';

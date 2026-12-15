@@ -82,6 +82,35 @@ export function getDefaultHeaderStates(options: {
 
 // Headers finais da request: padrões → headers da request → auth, cada
 // camada substituindo a anterior sem diferenciar maiúsculas/minúsculas.
+// Base64 dos bytes UTF-8, como o Postman (e o Load Test em Rust) fazem no
+// Basic auth. O btoa direto só aceita Latin-1: "joão" saía codificado em
+// Latin-1 (o servidor lia "jo�o" e recusava) e um "€" ou emoji na senha
+// quebrava a montagem com "Invalid character" — a request nem saía.
+function base64Utf8(text: string): string {
+  let binary = '';
+  for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+/**
+ * O access token de uma request com auth OAuth 2.0 e o prefixo do header,
+ * como o Postman manda (addTokenTo "header", o padrão; prefixo "Bearer" ou o
+ * headerPrefix da request). null quando não há token, ou quando a request
+ * pede o token na query (o DevFlow só o manda no header).
+ *
+ * Antes o OAuth 2.0 não mandava nada: uma request importada do Postman com
+ * OAuth 2.0 na própria aba de autorização saía sem Authorization (401).
+ */
+export function oauth2AccessToken(auth: AuthorizationDetails | undefined): { token: string; prefix: string } | null {
+  if (auth?.type !== 'oauth2') return null;
+  const field = (key: string) => String(auth.oauth2?.find(e => e.key === key && e.enabled !== false)?.value ?? '').trim();
+  const addTo = field('addTokenTo');
+  if (addTo && addTo !== 'header') return null;
+  const token = field('accessToken');
+  if (!token) return null;
+  return { token, prefix: field('headerPrefix') || 'Bearer' };
+}
+
 export function buildRequestHeaders(options: {
   userHeaders: HeaderInput[];
   disabledDefaults?: string[];
@@ -101,7 +130,11 @@ export function buildRequestHeaders(options: {
   }
 
   for (const h of options.userHeaders) {
-    if (h.enabled !== false && h.key.trim()) set(h.key, resolve(h.value || ''));
+    if (h.enabled === false) continue;
+    // O nome também aceita {{variável}}, e espaço nas pontas sai: "Content-Type "
+    // não substituía o padrão, e o envio recusava o nome.
+    const key = resolve(h.key).trim();
+    if (key) set(key, resolve(h.value || ''));
   }
 
   const auth = options.auth;
@@ -111,9 +144,21 @@ export function buildRequestHeaders(options: {
     } else if (auth.type === 'basic') {
       const user = resolve(auth.username || '');
       const pass = resolve(auth.password || '');
-      set('Authorization', `Basic ${btoa(`${user}:${pass}`)}`);
+      set('Authorization', `Basic ${base64Utf8(`${user}:${pass}`)}`);
     } else if (auth.type === 'apikey' && auth.key?.trim()) {
-      set(resolve(auth.key), resolve(auth.value || ''));
+      const key = resolve(auth.key).trim();
+      if (key) set(key, resolve(auth.value || ''));
+    } else if (auth.type === 'oauth2') {
+      // Um Authorization escrito à mão na request continua valendo; e um
+      // {{token}} que não resolveu não vai como "Bearer {{token}}".
+      const oauth = oauth2AccessToken(auth);
+      const token = oauth ? resolve(oauth.token).trim() : '';
+      const userAuthorization = options.userHeaders.some(
+        h => h.enabled !== false && resolve(h.key).trim().toLowerCase() === 'authorization'
+      );
+      if (oauth && token && !/\{\{[^}]+\}\}/.test(token) && !userAuthorization) {
+        set('Authorization', `${oauth.prefix} ${token}`);
+      }
     }
   }
 

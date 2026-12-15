@@ -43,7 +43,7 @@
       "produces": [
         "bearerToken"
       ],
-      "postResponseScript": "var jsonData = pm.response.json();\npm.environment.set(\"bearerToken\", jsonData.data.token);",
+      "postResponseScript": "// Resposta de erro (4xx/5xx) não traz \"data\": não grava nada (o motivo do passo fica sendo o status).\n(function () {\n  if (pm.response.code >= 400) { console.log(\"HTTP \" + pm.response.code + \": nada gravado.\"); return; }\n  var jsonData = pm.response.json();\n  pm.environment.set(\"bearerToken\", jsonData.data.token);\n})();",
       "status": "confirmado",
       "notes": "POST {{urlAuthorization}}/api/v1/token, header Ocp-Apim-Subscription-Key: {{apiKey}}, SEMPRE auth bearer {{tokenB2b}} (a origem tem um token literal: a receita troca). copyFrom pela id: na mesma pasta há Token v1 GET e DELETE com o mesmo nome. data.token confirmado no run de 13/11/2026."
     },
@@ -63,7 +63,7 @@
       "produces": [
         "currencyCode"
       ],
-      "postResponseScript": "var response = pm.response.json();\npm.environment.set(\"currencyCode\", response.data.sessionContext.pointOfSale.currencyCode);",
+      "postResponseScript": "// Resposta de erro (4xx/5xx) não traz \"data\": não grava nada (o motivo do passo fica sendo o status).\n(function () {\n  if (pm.response.code >= 400) { console.log(\"HTTP \" + pm.response.code + \": nada gravado.\"); return; }\n  var response = pm.response.json();\n  pm.environment.set(\"currencyCode\", response.data.sessionContext.pointOfSale.currencyCode);\n})();",
       "status": "confirmado",
       "notes": "copyFrom pela id (na pasta há Authenticate v1 DELETE). A origem tem logins comentados e {{username}}/{{password}} no body e \"{{ urlUser }}\" com espaços na URL: a receita usa o body com {{b2bUsername}}/{{b2bPassword}} e a URL limpa, como no Flow 01. Headers: os da origem (apiKey, Subscription-Email/Id, True-Client-IP). Grava só currencyCode (data.sessionContext.pointOfSale.currencyCode, visto no run de 13/11/2026); o 2FA não consome nada dela."
     },
@@ -96,7 +96,7 @@
         "fareKeyIda"
       ],
       "preRequestScript": "// Data de partida calculada na hora (nunca fixa). O DevFlow resolve os {{...}} do body\n// DEPOIS do pre-request, então {{flowDeparture}} já vale nesta mesma request.\nvar moment = require(\"moment\");\npm.environment.set(\"flowDeparture\", moment().add(90, \"days\").format(\"YYYY-MM-DD\"));\n// Começa vazio: sem voo nesta busca, o Order não usa o voo de outra execução.\npm.environment.set(\"journeyKeyIda\", \"\");\npm.environment.set(\"fareKeyIda\", \"\");",
-      "postResponseScript": "// 1º voo da ida com tarifa; usa a 1ª tarifa dele (regra do Flow 01).\n// Caminhos confirmados no run de 13/11/2026: data.airResult.offers[] → offersAvailableByMarket[] → value[] (voo: key, fares[].key).\nvar response = pm.response.json();\nvar offers = (response.data && response.data.airResult && response.data.airResult.offers) || [];\nvar markets = offers.length ? (offers[0].offersAvailableByMarket || []) : [];\nvar journey = null;\nfor (var m = 0; m < markets.length && !journey; m++) {\n  var values = markets[m].value || [];\n  for (var v = 0; v < values.length; v++) {\n    if (values[v].fares && values[v].fares.length) { journey = values[v]; break; }\n  }\n}\nif (journey) {\n  pm.environment.set(\"journeyKeyIda\", journey.key);\n  pm.environment.set(\"fareKeyIda\", journey.fares[0].key);\n} else {\n  console.log(\"Nenhum voo com tarifa nesta busca.\");\n}",
+      "postResponseScript": "// 1º voo da ida com tarifa; usa a 1ª tarifa dele (regra do Flow 01).\n// Caminhos confirmados no run de 13/11/2026: data.airResult.offers[] → offersAvailableByMarket[] → value[] (voo: key, fares[].key).\n// Resposta de erro (4xx/5xx) não traz \"data\": não grava nada (o motivo do passo fica sendo o status).\n(function () {\n  if (pm.response.code >= 400) { console.log(\"HTTP \" + pm.response.code + \": nada gravado.\"); return; }\n  var response = pm.response.json();\n  var offers = (response.data && response.data.airResult && response.data.airResult.offers) || [];\n  var markets = offers.length ? (offers[0].offersAvailableByMarket || []) : [];\n  var journey = null;\n  for (var m = 0; m < markets.length && !journey; m++) {\n    var values = markets[m].value || [];\n    for (var v = 0; v < values.length; v++) {\n      if (values[v].fares && values[v].fares.length) { journey = values[v]; break; }\n    }\n  }\n  if (journey) {\n    pm.environment.set(\"journeyKeyIda\", journey.key);\n    pm.environment.set(\"fareKeyIda\", journey.fares[0].key);\n  } else {\n    console.log(\"Nenhum voo com tarifa nesta busca.\");\n  }\n})();",
       "status": "confirmado",
       "notes": "Body da receita: rota e passageiros das respostas (<<route.origin>>, <<route.destination>>, <<pax.number>>) e partida {{flowDeparture}} (D+90, do pre-request) — o mesmo formato do body da origem, que tem SDU→REC e data fixa. Produz journeyKeyIda/fareKeyIda, os nomes que o body do Order (origem) usa. Caminhos do JSON vistos no run de 13/11/2026 do flow \"Flows - DevFlow AI / Reserva 24h - Hold - VCP-SDU - 1A\"."
     },
@@ -128,7 +128,7 @@
         "recordLocator"
       ],
       "preRequestScript": "// Zera o que este passo produz: se ele falhar, o seguinte não usa o valor de outra execução.\n[\"recordLocator\"].forEach(function (name) { pm.environment.set(name, \"\"); });",
-      "postResponseScript": "var response = pm.response.json();\npm.environment.set(\"recordLocator\", response.data.recordLocator);",
+      "postResponseScript": "// Resposta de erro (4xx/5xx) não traz \"data\": não grava nada (o motivo do passo fica sendo o status).\n(function () {\n  if (pm.response.code >= 400) { console.log(\"HTTP \" + pm.response.code + \": nada gravado.\"); return; }\n  var response = pm.response.json();\n  pm.environment.set(\"recordLocator\", response.data.recordLocator);\n})();",
       "status": "confirmado",
       "notes": "POST {{urlOrder}}/api/v1/checkout, body {\"notifyContacts\": \"Customer\"}; fica em Order / v1 (não há pasta Checkout). Fecha a order da SESSÃO (a do Order anterior): não lê {{recordLocator}}, só produz (data.recordLocator — script da origem e do Flow 01). Por isso o reset do recordLocator é aqui. \"Conforme a order\": hold → depois do Order v2; paga → depois do Payments v1."
     }

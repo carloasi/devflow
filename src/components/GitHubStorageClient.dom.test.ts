@@ -49,7 +49,7 @@ vi.mock('sonner', () => ({
 }));
 
 import { FakeGitHub } from '@/lib/sync/testing/fakeGitHub';
-import { clearRequestCache } from '@/lib/sync/githubStorage';
+import { clearRequestCache, noteRateLimit, resetRateLimitInfo } from '@/lib/sync/githubStorage';
 import GitHubSync from './GitHubStorageClient';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -103,6 +103,7 @@ beforeEach(() => {
   kv.set('gh_sync_config', { owner: 'o', repo: 'r', branch: 'main' });
   workspaces.list = [{ path: 'W' }];
   clearRequestCache();
+  resetRateLimitInfo();
   onRemoteWorkspaceDeleted.mockClear();
   gh = new FakeGitHub(() => 'main');
   http.fetch.mockReset();
@@ -166,3 +167,27 @@ describe('GitHub panel — folders only on GitHub', () => {
     expect(document.querySelector('button[aria-label=\'Delete "Old" from GitHub\']')).toBeNull();
   });
 });
+
+describe('GitHub panel — requests left', () => {
+  const seen = (remaining: number) =>
+    noteRateLimit({
+      headers: {
+        get: (n: string) =>
+          ({ 'X-RateLimit-Remaining': String(remaining), 'X-RateLimit-Limit': '5000', 'X-RateLimit-Reset': '1900000000' })[n] ?? null,
+      },
+    });
+
+  it('shows how many are left, and highlights when few remain', async () => {
+    await mount();
+    await act(async () => seen(4812));
+    const line = document.querySelector<HTMLElement>('[data-testid="rate-limit"]')!;
+    expect(line.textContent).toMatch(/4[.,]?812 of 5[.,]?000 GitHub requests left/);
+    expect(line.dataset.low).toBe('false');
+
+    await act(async () => seen(40));
+    const low = document.querySelector<HTMLElement>('[data-testid="rate-limit"]')!;
+    expect(low.dataset.low).toBe('true');
+    expect(low.textContent).toMatch(/may pause/);
+  });
+});
+

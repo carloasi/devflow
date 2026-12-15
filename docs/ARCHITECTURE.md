@@ -32,10 +32,18 @@ anything the browser cannot do is a Rust command instead.
 | Secure storage | `secure_storage.rs` | The GitHub token and the MCP token belong in the OS keyring, not in `localStorage`. |
 | MCP server | `mcp_server.rs` | A local HTTP listener that the Claude CLI connects to. |
 | Claude CLI bridge | `claude_cli.rs` | Spawns and talks to the `claude` binary, including an interactive terminal for login. |
-| Extensions | `extensions.rs` | Discovering, scaffolding and reading extension folders from disk. |
+| Extensions | `extensions.rs` | Discovering, scaffolding and reading extension folders from disk. Also serves the sandboxed frame they run in (`devflow-ext://`). |
 | Windows user photo | `user_photo.rs` | Reads the signed-in account picture for the avatar. |
 
 Everything else — tree, editors, diffing, themes, history — is TypeScript.
+
+### Content Security Policy
+
+`tauri.conf.json` sets a CSP, so the webview runs no inline script and no `eval` /
+`new Function`, and `fetch` reaches only the app itself. The one outside source is
+the pinned Monaco build on jsDelivr: changing the version in `monacoLoader.ts`
+means changing it in the CSP too. `tauri dev` does not apply the CSP — test changes
+that touch it in a real build.
 
 ## The request pipeline
 
@@ -88,28 +96,31 @@ Three stores, each chosen for a reason.
 
 | File | Contents |
 |---|---|
-| `settings.json` | Collections and environments, per workspace, plus app settings |
-| `workspaces.json` | The workspace list |
-| `open-tabs.json` | Open tabs and tab groups |
-| `tab-sessions.json` | Named tab sessions |
-| `active-environment.json` | The selected environment per workspace |
-| `runner-history.json` | The last Collection Runner run per collection |
-| `sync-base.json` | Per-node hashes of the last sync, for three-way merge |
+| `settings.devflow` | Collections and environments, per workspace, plus app settings |
+| `workspaces.devflow` | The workspace list |
+| `open-tabs.devflow` | Open tabs and tab groups |
+| `tab-sessions.devflow` | Named tab sessions |
+| `active-environment.devflow` | The selected environment per workspace |
+| `runner-history.devflow` | The last Collection Runner run per collection, and the run it was compared with (**Run again in…**) |
+| `sync-base.devflow` | Per-node hashes of the last sync, for three-way merge |
+| `local-history.devflow` | Last responses per request, previous values of variables, tab drafts, tree clipboard, Claude conversations (`secureLocal.ts`) |
 
-`runner-history.json` and `sync-base.json` have their own files rather than
-sharing `settings.json` because they are written on a different rhythm and can
+`runner-history.devflow` and `sync-base.devflow` have their own files rather than
+sharing `settings.devflow` because they are written on a different rhythm and can
 grow large.
+
+Every store file is encrypted (AES-256-GCM, key in Windows Credential Manager) by
+`src-tauri/src/storage_crypto.rs`. Add a new store file to its `STORES` list. Versions
+up to 1.5.4 used `.json` names; those are converted on the first start and the
+originals kept for 7 days in `backup-before-encryption`.
 
 ### localStorage
 
 A **~5 MiB quota shared by the whole origin**, so it holds only small, losable
-things: panel sizes, the selected theme, which tree nodes are expanded, tab
-drafts, the error log, and the last five responses per request.
-
-That last one used to be unbounded and filled the quota, which then made
-unrelated writes throw `QuotaExceededError`. It is now capped per entry and
-budgeted globally — see `src/lib/safeStorage.ts`. **Anything that must survive
-reliably belongs in a Tauri store file, not here.**
+things: panel sizes, the selected theme, which tree nodes are expanded
+and the error log. It is **not encrypted**: anything that can hold a token or
+password goes through `src/storage/secureLocal.ts` instead. **Anything that must
+survive reliably belongs in a Tauri store file, not here.**
 
 ### OS keyring
 

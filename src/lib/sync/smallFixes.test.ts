@@ -45,13 +45,13 @@ describe('rebase report', () => {
     expect(r.incoming + r.outgoing + r.fieldMerged).toBeLessThanOrEqual(2);
   });
 
-  it('moved to different folders on both sides: yours stays, and it is reported', () => {
+  it('moved to different folders on both sides: a conflict to decide, yours until then', () => {
     const synced = [folder('c', [folder('A', [req('x')]), folder('B', []), folder('C', [])])];
     const base = nodeHashes(synced);
     const local = [folder('c', [folder('A', []), folder('B', [req('x')]), folder('C', [])])];
     const remote = [folder('c', [folder('A', []), folder('B', []), folder('C', [req('x')])])];
     const r = rebaseCollections(local, remote, base, new Set(['c']));
-    expect(r.keptMineNames).toContain('x');
+    expect(r.conflicts).toEqual(['x']);
     const where = r.merged[0].item!.find(f => f.item?.some(i => i.id === 'x'))?.id;
     expect(where).toBe('B');
   });

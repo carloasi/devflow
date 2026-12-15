@@ -30,11 +30,14 @@ export interface McpSession {
   closedAt?: number;
   /** Encerrada pelo botão Disconnect do painel (não pelo cliente). */
   endedHere?: boolean;
+  /** A última chamada veio com o token anterior (aceito por 24 h depois de regenerar). */
+  usesOldToken?: boolean;
 }
 
 export interface McpRejection {
   at: number;
-  reason: 'missing' | 'wrong';
+  /** rotated = token regenerado há mais de 24 h (a sessão abriu antes). */
+  reason: 'missing' | 'wrong' | 'rotated' | 'revoked';
   userAgent?: string;
 }
 
@@ -49,6 +52,8 @@ export interface McpRequestMeta {
   sessionId?: string | null;
   userAgent?: string | null;
   clientTag?: string | null;
+  /** O Rust aceitou a chamada com o token anterior. */
+  oldToken?: boolean | null;
 }
 
 export type McpConnectionAction =
@@ -62,8 +67,10 @@ export type McpConnectionAction =
   | { type: 'toolStart'; key: string; callId: string; tool: string; at: number }
   | { type: 'toolEnd'; key: string; callId: string; ok: boolean; at: number }
   | { type: 'closed'; sessionId: string; at: number; endedHere?: boolean }
-  | { type: 'rejected'; reason: 'missing' | 'wrong'; userAgent?: string | null; at: number }
-  | { type: 'reset' };
+  | { type: 'rejected'; reason: 'missing' | 'wrong' | 'rotated' | 'revoked'; userAgent?: string | null; at: number }
+  | { type: 'reset' }
+  /** Sessões abertas a partir de `since` sem nenhuma chamada de ferramenta (o health check do `claude mcp list`). */
+  | { type: 'forgetIdleSince'; since: number };
 
 /** Sessão sem atividade há mais que isso some da lista. */
 const FORGET_IDLE_MS = 2 * 60 * 60 * 1000;
@@ -75,6 +82,7 @@ const MAX_REJECTIONS = 5;
 export const ACTIVE_WINDOW_MS = 5 * 60 * 1000;
 
 const KNOWN_CLIENTS: Array<[RegExp, string]> = [
+  [/azul[-_ ]?engai|engai/i, 'Azul EngAI'],
   [/claude[-_ ]?code|claude-cli/i, 'Claude Code'],
   [/codex/i, 'Codex'],
   [/cursor/i, 'Cursor'],
@@ -113,6 +121,10 @@ function identify(meta: McpRequestMeta, clientInfo?: { name?: unknown; version?:
   if (meta.clientTag === 'panel') {
     return { clientName: 'DevFlow panel', clientVersion: undefined as string | undefined };
   }
+  // O .mcp.json que o DevFlow grava pro Azul EngAI leva X-DevFlow-Client: azul-engai.
+  if (meta.clientTag === 'azul-engai') {
+    return { clientName: 'Azul EngAI', clientVersion: undefined as string | undefined };
+  }
   const infoName = typeof clientInfo?.name === 'string' ? clientInfo.name : undefined;
   const infoVersion = typeof clientInfo?.version === 'string' ? clientInfo.version : undefined;
   const ua = parseUserAgent(meta.userAgent);
@@ -142,6 +154,12 @@ export function mcpConnectionsReducer(state: McpConnections, action: McpConnecti
     case 'reset':
       return EMPTY_CONNECTIONS;
 
+    case 'forgetIdleSince':
+      return {
+        ...state,
+        sessions: state.sessions.filter(s => !(s.startedAt >= action.since && s.calls === 0 && s.running.length === 0)),
+      };
+
     case 'request': {
       const key = sessionKey(action.meta);
       const existing = state.sessions.find(s => s.key === key);
@@ -167,6 +185,7 @@ export function mcpConnectionsReducer(state: McpConnections, action: McpConnecti
           lastSeenAt: action.at,
           calls: isCall ? 1 : 0,
           running: [],
+          ...(action.meta.oldToken ? { usesOldToken: true } : {}),
         };
         return { ...state, sessions: prune([created, ...others], action.at) };
       }
@@ -176,6 +195,7 @@ export function mcpConnectionsReducer(state: McpConnections, action: McpConnecti
         ...(isInit && action.clientInfo ? identify(action.meta, action.clientInfo) : {}),
         lastSeenAt: action.at,
         calls: existing.calls + (isCall ? 1 : 0),
+        usesOldToken: action.meta.oldToken ? true : undefined,
         // Voltou a falar depois do DELETE: reabriu.
         closedAt: undefined,
         endedHere: undefined,

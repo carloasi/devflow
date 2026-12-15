@@ -3,7 +3,9 @@
 import React, { useEffect, useRef, useState, useMemo } from 'react';
 import { ChevronDown, Save, FolderOpen, Pencil, Trash2, Check, X, RefreshCw, Copy, Search, AlertTriangle, Pin, PinOff, Workflow, FilePlus, LogOut } from 'lucide-react';
 import { Tab } from '@/app/types/Tab';
+import type { CollectionItem } from '@/app/types/CollectionItem';
 import type { TabGroup } from '@/lib/tabGroups';
+import { clickLandsInside } from '@/lib/clickOutside';
 
 export interface TabSession {
   id: string;
@@ -35,6 +37,12 @@ export interface TabSession {
    * antes.
    */
   groups?: TabGroup[];
+  /**
+   * A request de que cada aba editada era cópia, por id (lib/openTabContent).
+   * Ao reabrir, é o que separa a edição da pessoa do que mudou na request
+   * depois. Ausente nas sessões antigas.
+   */
+  bases?: Record<string, CollectionItem>;
 }
 
 interface TabSessionSelectorProps {
@@ -120,14 +128,14 @@ export function TabSessionSelector({
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
-      if (!containerRef.current?.contains(e.target as Node)) {
-        setIsOpen(false);
-        setEditingId(null);
-        setConfirmDeleteId(null);
-        setConfirmNewSession(false);
-        setIsNamingSession(false);
-        setNewSessionName('');
-      }
+      const el = containerRef.current;
+      if (!el || el.contains(e.target as Node) || clickLandsInside(el, e)) return;
+      setIsOpen(false);
+      setEditingId(null);
+      setConfirmDeleteId(null);
+      setConfirmNewSession(false);
+      setIsNamingSession(false);
+      setNewSessionName('');
     };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
@@ -268,7 +276,7 @@ const filteredSessions = useMemo(() => {
 
       {/* Menu Dropdown */}
       {isOpen && (
-        <div className="absolute top-[calc(100%+4px)] left-0 z-50 w-72 rounded-lg bg-pm-surface border border-pm-border shadow-xl shadow-black/50 p-1.5 text-[12px] text-pm-text-secondary">
+        <div data-no-window-drag className="absolute top-[calc(100%+4px)] left-0 z-50 w-72 rounded-lg bg-pm-surface border border-pm-border shadow-xl shadow-black/50 p-1.5 text-[12px] text-pm-text-secondary">
 
           {/* Cabeçalho */}
           <div className="px-2 py-1 mb-1 border-b border-pm-border flex items-center justify-between">

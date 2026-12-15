@@ -6,7 +6,8 @@ import { createPortal } from 'react-dom';
 import { toast } from 'sonner';
 import type { OnMount } from '@monaco-editor/react';
 import type { editor as MonacoEditorNS } from 'monaco-editor';
-import { ClipboardPaste, Copy, Eye, EyeOff, Lock, ChevronDown, Plus } from 'lucide-react';
+import { ClipboardPaste, Copy, Eye, EyeOff, Lock, ChevronDown, Plus, AlignLeft } from 'lucide-react';
+import { RequestDocs } from './RequestDocs';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { HeadersManager } from './HeadersManager';
 import { getDefaultHeaderStates } from '@/lib/defaultHeaders';
@@ -15,13 +16,16 @@ import RequestBodyEditor from './RequestBodySelector';
 import { AuthorizationDetails } from '@/app/types/AuthorizationDetails';
 import { ParamsTab } from './Url-components/ParamsTab';
 import { UrlInputWithVariables } from './Url-components/UrlInputWithVariables';
-import { executeOAuth2Flow, isOAuth2Cancelled } from '@/lib/executeOAuth2Flow';
-import { invoke } from '@tauri-apps/api/core';
+import { isOAuth2Cancelled } from '@/lib/executeOAuth2Flow';
+import { isSupportedGrantType, readOAuth2Config, requestOAuth2AccessToken } from '@/lib/oauth2Token';
+import { applyEnvPatch } from '@/lib/envWrite';
 import { Tab, RequestSubTab } from '@/app/types/Tab';
 import { QueryParam } from '@/app/types/QueryParam';
 import { EnvironmentValue } from '@/app/types/Environment';
 import { useEnvironment } from '@/components/EnvironmentContext';
 import { isMacPlatform } from '@/lib/platform';
+import { resolveVariables } from '@/lib/resolveVariables';
+import { clearScriptReveal, useScriptReveal } from './scriptRevealStore';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -77,13 +81,15 @@ const CodeEditor = dynamic(
   }
 );
 
-const REQUEST_SUB_TABS = ['Params', 'Authorization', 'Headers', 'Body', 'Scripts'];
+const REQUEST_SUB_TABS = ['Docs', 'Params', 'Authorization', 'Headers', 'Body', 'Scripts'];
 const EXAMPLE_SUB_TABS = ['Params', 'Headers', 'Body'];
 
 interface RequestEditorProps {
   activeTab: Tab;
   requestBodyValue: string;
   updateActiveTab: (updates: Partial<Tab>) => void;
+  /** Ajuste automático que não é edição: não deixa a aba "não salva". */
+  syncActiveTab: (updates: Partial<Tab>) => void;
   setRequestBodyValue: (value: string) => void;
   updateRequestScript: (type: 'preRequest' | 'postResponse', value: string) => void;
   requestHeadersValue: QueryParam[];
@@ -93,12 +99,72 @@ interface RequestEditorProps {
   bodyType: "none" | "raw" | "graphql";
   setBodyType: (type: "none" | "raw" | "graphql") => void;
   auth: AuthorizationDetails;
-  setAuth: (auth: AuthorizationDetails) => void;
+  /** Com função, recebe a auth de AGORA da aba (o token OAuth chega minutos depois do clique). */
+  setAuth: (next: AuthorizationDetails | ((prev: AuthorizationDetails) => AuthorizationDetails)) => void;
   // Resultado do script desta fase no último send desta aba (ver
   // TabRequestState) — null quando ainda não rodou ou rodou sem erro. É o
   // que acende a bolinha vermelha de qual das duas falhou.
   preRequestScriptError?: ScriptFailure | null;
   postResponseScriptError?: ScriptFailure | null;
+  /** "Write with AI" da aba Docs: a pergunta e o plano B (painel do Claude). */
+  docsAiPrompt?: () => string;
+  onOpenAiPanel?: (prompt: string) => void;
+}
+
+// Realce de um instante na linha do pm.test aberta pela aba Tests.
+function ensureTestLineFlashStyle() {
+  if (typeof document === 'undefined' || document.getElementById('devflow-test-line-flash')) return;
+  const style = document.createElement('style');
+  style.id = 'devflow-test-line-flash';
+  style.textContent = '.devflow-test-line-flash { background: rgba(242, 107, 58, 0.22); transition: background 0.4s; }';
+  document.head.appendChild(style);
+}
+
+// Um campo do Basic Auth ou da API Key. O segredo fica mascarado, menos quando
+// é uma {{variável}} — aí o nome é o que se quer ver.
+function AuthField({ label, value, onChange, placeholder, secret = false }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  secret?: boolean;
+}) {
+  const [shown, setShown] = useState(false);
+  const maskable = secret && !value.trim().startsWith('{{');
+  return (
+    <div className="flex items-center gap-4">
+      <div className="w-28 shrink-0"><label className="text-[12px] text-pm-text-muted">{label}</label></div>
+      <div className="flex-1 min-h-[32px] border border-pm-border rounded bg-pm-surface px-2 py-1 flex items-center gap-2 focus-within:border-blue-500/50 transition-colors">
+        <div
+          className="flex-1 min-w-0"
+          style={maskable && !shown ? ({ WebkitTextSecurity: 'disc' } as React.CSSProperties) : undefined}
+        >
+          <UrlInputWithVariables placeholder={placeholder} value={value} onChange={onChange} />
+        </div>
+        {maskable && (
+          <button
+            type="button"
+            onClick={() => setShown((v) => !v)}
+            className="shrink-0 text-pm-text-muted hover:text-pm-text-secondary transition-colors cursor-pointer"
+            title={shown ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
+          >
+            {shown ? <EyeOff size={13} /> : <Eye size={13} />}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function withOAuth2Field(
+  fields: AuthorizationDetails['oauth2'],
+  key: string,
+  value: string
+): NonNullable<AuthorizationDetails['oauth2']> {
+  const current = fields ?? [];
+  return current.some(item => item.key === key)
+    ? current.map(item => (item.key === key ? { ...item, value } : item))
+    : [...current, { key, value, enabled: true }];
 }
 
 export function RequestEditor({
@@ -113,6 +179,9 @@ export function RequestEditor({
   auth,
   setAuth,
   updateActiveTab,
+  syncActiveTab,
+  docsAiPrompt,
+  onOpenAiPanel,
   preRequestScriptError = null,
   postResponseScriptError = null,
 }: RequestEditorProps) {
@@ -166,6 +235,45 @@ export function RequestEditor({
   // pm.environment.get(...).
   const scriptEditorRef = useRef<MonacoEditorNS.IStandaloneCodeEditor | null>(null);
   const [scriptSelectionHint, setScriptSelectionHint] = useState<{ x: number; y: number } | null>(null);
+
+  // ── Clique num resultado da aba Tests: abre o script na linha do pm.test
+  // (ver scriptRevealStore). Se o editor ainda não existe (a aba Scripts
+  // estava fechada, ou era o outro script), o pedido espera o onMount.
+  const scriptReveal = useScriptReveal();
+  const pendingRevealRef = useRef<{ line: number | null; nonce: number } | null>(null);
+  const applyScriptReveal = useCallback(() => {
+    const pending = pendingRevealRef.current;
+    const ed = scriptEditorRef.current;
+    if (!pending || !ed) return;
+    pendingRevealRef.current = null;
+    clearScriptReveal(pending.nonce);
+    requestAnimationFrame(() => {
+      const model = ed.getModel();
+      if (!model) return;
+      ed.layout();
+      if (pending.line !== null) {
+        const line = Math.min(Math.max(1, pending.line), model.getLineCount());
+        ed.revealLineInCenter(line);
+        ed.setSelection({ startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: model.getLineMaxColumn(line) });
+        ensureTestLineFlashStyle();
+        const ids = ed.deltaDecorations([], [
+          { range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 }, options: { isWholeLine: true, className: 'devflow-test-line-flash' } },
+        ]);
+        setTimeout(() => ed.deltaDecorations(ids, []), 1800);
+      }
+      ed.focus();
+    });
+  }, []);
+  useEffect(() => {
+    if (!scriptReveal || scriptReveal.tabId !== activeTab.id) return;
+    pendingRevealRef.current = { line: scriptReveal.line, nonce: scriptReveal.nonce };
+    const target = scriptReveal.phase === 'preRequest' ? 'pre-request' : 'post-response';
+    // Outro script na tela: troca — o editor remonta (key) e o onMount mostra.
+    if (activeScriptTab !== target) setActiveScriptTab(target);
+    else applyScriptReveal();
+    // Só a cada pedido novo.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scriptReveal?.nonce]);
 
   const scriptPositionToClientCoords = useCallback((pos: { lineNumber: number; column: number }) => {
     const ed = scriptEditorRef.current;
@@ -247,6 +355,14 @@ export function RequestEditor({
     return true;
   }, [activeEnv, updateEnvironment, recordPreviousVariableValue]);
 
+  // O comando do Monaco é registrado uma vez só, na montagem: sem a ref ele
+  // ficava com o environment daquele instante, e criar a variável regravava a
+  // lista inteira como era antes (um token renovado pelo Send voltava ao velho).
+  const createVariableRef = useRef(createVariableFromScriptSelection);
+  useEffect(() => {
+    createVariableRef.current = createVariableFromScriptSelection;
+  }, [createVariableFromScriptSelection]);
+
   const handleScriptEditorMount: OnMount = useCallback((editorInstance, monacoInstance) => {
     scriptEditorRef.current = editorInstance;
 
@@ -256,7 +372,7 @@ export function RequestEditor({
         // Sem seleção, mantém o IntelliSense padrão do Monaco (sobrescrito
         // por esse addCommand) — só intercepta de verdade quando há texto
         // selecionado.
-        if (!createVariableFromScriptSelection()) {
+        if (!createVariableRef.current()) {
           editorInstance.trigger('keyboard', 'editor.action.triggerSuggest', {});
         }
       }
@@ -281,7 +397,13 @@ export function RequestEditor({
 
     editorInstance.onDidChangeModelContent(() => setScriptSelectionHint(null));
     editorInstance.onDidScrollChange(() => setScriptSelectionHint(null));
-  }, [createVariableFromScriptSelection, scriptPositionToClientCoords]);
+    // Editor desmontado (trocou de sub-aba/script): a ref não pode apontar
+    // pra um editor morto — o próximo pedido de linha esperaria o novo.
+    editorInstance.onDidDispose(() => {
+      if (scriptEditorRef.current === editorInstance) scriptEditorRef.current = null;
+    });
+    applyScriptReveal();
+  }, [scriptPositionToClientCoords, applyScriptReveal]);
 
   // Insere/atualiza um header por chave (case-insensitive, igual header HTTP
   // de verdade) — se não existir ainda, cria habilitado; se existir, só
@@ -308,10 +430,27 @@ export function RequestEditor({
       return;
     }
 
+    // O Bearer escreve o próprio header na tabela. Ao sair dele o header sai
+    // junto: ficando lá, vencia o token do OAuth 2.0 (ou ia com a API key).
+    if (auth.type === 'bearer' && type !== 'bearer') {
+      setRequestHeadersValue((prev) => removeHeaderByKey(prev, 'Authorization'));
+    }
+
+    if (type === 'basic') {
+      setAuth({ ...auth, type, username: auth.username ?? '', password: auth.password ?? '' });
+    }
+
+    if (type === 'apikey') {
+      setAuth({ ...auth, type, key: auth.key ?? '', value: auth.value ?? '' });
+    }
+
     if (type === 'bearer') {
       const token = auth.token || '';
-      const value = token.trim() ? `Bearer ${token}` : '';
-      setRequestHeadersValue((prev) => upsertHeaderByKey(prev, 'Authorization', value));
+      setRequestHeadersValue((prev) =>
+        token.trim()
+          ? upsertHeaderByKey(prev, 'Authorization', `Bearer ${token}`)
+          : removeHeaderByKey(prev, 'Authorization')
+      );
       setAuth({
         ...auth,
         type: 'bearer',
@@ -339,10 +478,12 @@ export function RequestEditor({
     }
   };
 
+  // Mesma resolução do envio (lib/resolveVariables): antes uma passada só,
+  // e um authUrl = "{{baseAuth}}/authorize" com baseAuth = "{{host}}/x" saía
+  // com "{{host}}" literal.
   function replaceWithEnv(text: string, envMap: Record<string, string>): string {
-  if (!text) return '';
-  return text.replace(/\{\{(.*?)\}\}/g, (_, key) => envMap[key.trim()] ?? `{{${key.trim()}}}`);
-}
+    return resolveVariables(text, envMap);
+  }
 
   const handleTokenChange = (token: string) => {
     setRequestHeadersValue((prev) =>
@@ -357,27 +498,16 @@ export function RequestEditor({
   };
 
   const handleOAuth2Change = (key: string, value: string) => {
-    const currentOauth2 = auth.oauth2 || [];
-    const exists = currentOauth2.some(item => item.key === key);
-
-    let updatedOauth2;
-    if (exists) {
-      updatedOauth2 = currentOauth2.map(item => 
-        item.key === key ? { ...item, value } : item
-      );
-    } else {
-      updatedOauth2 = [...currentOauth2, { key, value, enabled: true }];
-    }
-
-    setAuth({
-      ...auth,
-      oauth2: updatedOauth2
-    });
+    setAuth({ ...auth, oauth2: withOAuth2Field(auth.oauth2, key, value) });
   };
 
   const getOAuth2Value = (key: string): string => {
     return auth.oauth2?.find(item => item.key === key)?.value || '';
   };
+
+  const savedGrantType = getOAuth2Value('grantType').trim();
+  const grantType = ['', 'authorization_code_with_pkce'].includes(savedGrantType) ? 'authorization_code' : savedGrantType;
+  const isClientCredentials = grantType === 'client_credentials';
 
   // Vem do ÚLTIMO send desta aba (TabRequestState em AppLayout), não de
   // Tab.scripts — aquele é o CONTEÚDO salvo do script, isto é o RESULTADO
@@ -409,20 +539,8 @@ export function RequestEditor({
 const handleGetNewAccessToken = async () => {
   const envMap: Record<string, string> = buildEnvMap(activeEnv?.values);
 
-  const authUrl = replaceWithEnv(getOAuth2Value('authUrl').trim(), envMap);
-  const accessTokenUrl = replaceWithEnv(getOAuth2Value('accessTokenUrl').trim(), envMap);
-  const clientId = replaceWithEnv(getOAuth2Value('clientId').trim(), envMap);
-  const clientSecret = replaceWithEnv(getOAuth2Value('clientSecret').trim(), envMap);
-  const callbackUrl = replaceWithEnv(getOAuth2Value('callbackUrl').trim(), envMap);
-  const scope = replaceWithEnv(getOAuth2Value('scope').trim(), envMap);
-
-  const missingFields = [
-    !authUrl && 'Auth URL',
-    !accessTokenUrl && 'Access Token URL',
-    !clientId && 'Client ID',
-    !clientSecret && 'Client Secret',
-    !callbackUrl && 'Callback URL',
-  ].filter(Boolean) as string[];
+  // A mesma leitura e o mesmo pedido do Runner e do MCP (lib/oauth2Token).
+  const { config, missing: missingFields } = readOAuth2Config(auth, text => replaceWithEnv(text, envMap));
 
   if (missingFields.length > 0) {
     toast.error('Missing required fields', {
@@ -430,15 +548,6 @@ const handleGetNewAccessToken = async () => {
     });
     return;
   }
-
-  const oauthConfig = {
-    authUrl,
-    accessTokenUrl,
-    clientId,
-    clientSecret,
-    callbackUrl,
-    scope,
-  };
 
     const loadingToastId = toast.loading('Requesting new token via OAuth 2.0...');
 
@@ -455,23 +564,9 @@ const handleGetNewAccessToken = async () => {
       prev.map(env => {
         if (env.id !== envId) return env;
 
-        const exists = env.values.some(v => v.key === variableName);
-        const updatedValues = exists
-          ? env.values.map(v =>
-              v.key === variableName ? { ...v, value, enabled: true } : v
-            )
-          : [
-              ...env.values,
-              {
-                id: crypto.randomUUID(),
-                key: variableName,
-                value,
-                enabled: true,
-                type: 'default' as const,
-              },
-            ];
-
-        return { ...env, values: updatedValues };
+        // Só a entrada ligada: a repetida desligada guarda o valor de outro
+        // ambiente (lib/envWrite).
+        return { ...env, values: applyEnvPatch(env.values, {}, { [variableName]: value }) };
       })
     );
 
@@ -485,21 +580,7 @@ const handleGetNewAccessToken = async () => {
   try {
     setIsFetchingToken(true);
 
-    const { code, codeVerifier, redirectUri } = await executeOAuth2Flow(oauthConfig, controller.signal);
-
-    const tokenData = await invoke<{
-      access_token?: string;
-      error?: string;
-      error_description?: string;
-    }>('exchange_code_for_token', {
-      accessTokenUrl: oauthConfig.accessTokenUrl,
-      clientId: oauthConfig.clientId,
-      clientSecret: oauthConfig.clientSecret,
-      code,
-      redirectUri,
-      codeVerifier,
-      scope: oauthConfig.scope,
-    });
+    const accessToken = await requestOAuth2AccessToken(config, controller.signal);
 
     toast.dismiss(loadingToastId);
 
@@ -508,33 +589,27 @@ const handleGetNewAccessToken = async () => {
     // esperar por isso.
     if (controller.signal.aborted) return;
 
-    if (tokenData.access_token) {
+    const currentAccessTokenField = getOAuth2Value('accessToken').trim();
+    const variableMatch = currentAccessTokenField.match(/^\{\{\s*([\w.-]+)\s*\}\}$/);
 
-      const currentAccessTokenField = getOAuth2Value('accessToken').trim();
-      const variableMatch = currentAccessTokenField.match(/^\{\{\s*([\w.-]+)\s*\}\}$/);
-
-       if (variableMatch) {
-        const variableName = variableMatch[1];
-        const saved = saveTokenToVariable(variableName, tokenData.access_token);
-
-      } else {
-        handleOAuth2Change('accessToken', tokenData.access_token);
-      }
-
-      try {
-        await navigator.clipboard.writeText(tokenData.access_token);
-        toast.success('Token copied to clipboard.');
-      } catch (clipErr) {
-        console.error("Não foi possível copiar para o clipboard:", clipErr);
-      }
+    if (variableMatch) {
+      saveTokenToVariable(variableMatch[1], accessToken);
     } else {
-      console.error("A Microsoft recusou a troca do código:", tokenData);
-      toast.error('Token validation error', {
-        description: tokenData.error_description || tokenData.error || 'The authorization was refused by the provider.'
-      });
+      // Sobre a auth de agora: com a do clique, o que foi editado durante o
+      // login voltava ao que era. Tipo trocado no meio: não mexe.
+      setAuth(prev =>
+        prev.type === 'oauth2' ? { ...prev, oauth2: withOAuth2Field(prev.oauth2, 'accessToken', accessToken) } : prev
+      );
     }
 
-  } catch (err: any) {
+    try {
+      await navigator.clipboard.writeText(accessToken);
+      toast.success('Token copied to clipboard.');
+    } catch (clipErr) {
+      console.error("Não foi possível copiar para o clipboard:", clipErr);
+    }
+
+  } catch (err) {
     toast.dismiss(loadingToastId);
 
     // Desistir não é falha: um toast vermelho aqui faria o usuário procurar um
@@ -546,7 +621,8 @@ const handleGetNewAccessToken = async () => {
 
     console.error("Erro no fluxo OAuth2:", err);
     toast.error('Error getting token', {
-      description: err.message || 'The OAuth 2.0 flow failed.'
+      // O Rust recusa com texto, não com Error: antes o motivo não aparecia.
+      description: (err instanceof Error ? err.message : String(err)) || 'The OAuth 2.0 flow failed.'
     });
   } finally {
     if (oauthAbortRef.current === controller) oauthAbortRef.current = null;
@@ -613,7 +689,8 @@ const handleGetNewAccessToken = async () => {
   const isExampleTab = activeTab.kind === 'example';
   const savedSubTab = activeTab.activeRequestTab || 'body';
   const visibleSubTab =
-    isExampleTab && (savedSubTab === 'authorization' || savedSubTab === 'scripts') ? 'body' : savedSubTab;
+    isExampleTab && (savedSubTab === 'authorization' || savedSubTab === 'scripts' || savedSubTab === 'docs') ? 'body' : savedSubTab;
+  const hasDocs = !!activeTab.description?.trim();
 
   return (
     <div className="h-full flex flex-col overflow-hidden text-pm-text">
@@ -633,7 +710,8 @@ const handleGetNewAccessToken = async () => {
                 (tab === 'Scripts' && hasScripts) ||
                 (tab === 'Body' && hasBody) || 
                 (tab === 'Params' && hasParamns) ||
-                (tab === 'Authorization' && hasAuth);
+                (tab === 'Authorization' && hasAuth) ||
+                (tab === 'Docs' && hasDocs);
 
               return (
                 <TabsTrigger
@@ -645,6 +723,7 @@ const handleGetNewAccessToken = async () => {
                     data-[state=active]:bg-pm-hover data-[state=active]:text-pm-text data-[state=active]:shadow-none flex items-center gap-1.5
                   "
                 >
+                  {tab === 'Docs' && <AlignLeft size={13} className="shrink-0" />}
                   {tab}
                   {(isActiveIndicator || (tab === 'Scripts' && hasScriptError)) && (
                     <span
@@ -664,14 +743,29 @@ const handleGetNewAccessToken = async () => {
         </div>
         <div className="flex-1 overflow-hidden">
 
+          <TabsContent value="docs" className="h-full m-0 p-0 outline-none">
+            <RequestDocs
+              // Uma por aba: edição aberta, rascunho da IA e o Ctrl+Z do editor
+              // não passam de uma request pra outra.
+              key={activeTab.id}
+              value={activeTab.description ?? ''}
+              unsaved={!!activeTab.isDirty}
+              onChange={description => updateActiveTab({ description })}
+              aiPrompt={docsAiPrompt}
+              onOpenAiPanel={onOpenAiPanel}
+            />
+          </TabsContent>
+
           <TabsContent value="params" className="h-full m-0 p-0 outline-none">
             <ParamsTab
+              tabId={activeTab.id}
               url={activeTab.urlInput}
               queryParams={activeTab.queryParams || []}
               pathParams={activeTab.params || []}
               onUrlChange={(url) => updateActiveTab({ urlInput: url })}
               onChangeQueryParams={(queryParams) => updateActiveTab({ queryParams })}
               onChangePathParams={(params) => updateActiveTab({ params })}
+              onSync={syncActiveTab}
             />
           </TabsContent>
 
@@ -691,6 +785,8 @@ const handleGetNewAccessToken = async () => {
                   >
                     <option value="none">No Auth</option>
                     <option value="bearer">Bearer Token</option>
+                    <option value="basic">Basic Auth</option>
+                    <option value="apikey">API Key</option>
                     <option value="oauth2">OAuth 2.0</option>
                   </select>
                 </div>
@@ -700,15 +796,6 @@ const handleGetNewAccessToken = async () => {
                     <p className="text-[11px] text-pm-text-muted linear-relaxed m-0">
                       The authorization data will be automatically generated when you send the request.
                     </p>
-                    <div>
-                      <label className="text-[11px] text-pm-text-muted block mb-1.5 font-medium">
-                        Add authorization data to
-                      </label>
-                      <select className="w-full h-8 bg-pm-hover border border-pm-border text-pm-text-secondary text-[12px] px-2 rounded cursor-pointer outline-none focus:border-pm-border">
-                        <option>Request Headers</option>
-                        <option>Request URL</option>
-                      </select>
-                    </div>
                   </>
                 )}
               </div>
@@ -769,6 +856,20 @@ const handleGetNewAccessToken = async () => {
                   </div>
                 )}
 
+                {auth.type === 'basic' && (
+                  <div className="flex flex-col gap-3 max-w-2xl animate-in fade-in duration-150">
+                    <AuthField key={`${activeTab.id}-username`} label="Username" placeholder="Username" value={auth.username ?? ''} onChange={(username) => setAuth({ ...auth, username })} />
+                    <AuthField key={`${activeTab.id}-password`} label="Password" placeholder="Password" secret value={auth.password ?? ''} onChange={(password) => setAuth({ ...auth, password })} />
+                  </div>
+                )}
+
+                {auth.type === 'apikey' && (
+                  <div className="flex flex-col gap-3 max-w-2xl animate-in fade-in duration-150">
+                    <AuthField key={`${activeTab.id}-key`} label="Header name" placeholder="X-API-Key" value={auth.key ?? ''} onChange={(key) => setAuth({ ...auth, key })} />
+                    <AuthField key={`${activeTab.id}-value`} label="Value" placeholder="Enter the API key" secret value={auth.value ?? ''} onChange={(value) => setAuth({ ...auth, value })} />
+                  </div>
+                )}
+
                 {auth.type === 'oauth2' && (
                   <div className="flex flex-col gap-6 max-w-2xl animate-in fade-in duration-150">
 
@@ -803,16 +904,8 @@ const handleGetNewAccessToken = async () => {
                     <div className="flex flex-col gap-3">
                       <h4 className="text-[11px] font-semibold text-blue-400 uppercase tracking-wider">Current Token</h4>
 
-                      <div className="flex items-center gap-4">
-                        <div className="w-28 shrink-0"><label className="text-[12px] text-pm-text-muted">Token</label></div>
-                        <select className="flex-1 h-8 bg-pm-hover border border-pm-border text-pm-text-secondary text-[12px] px-2 rounded outline-none">
-                          <option>Available Tokens</option>
-                        </select>
-                      </div>
-
-
                     <div className="flex items-center gap-4">
-                      <div className="w-28 shrink-0"></div>
+                      <div className="w-28 shrink-0"><label className="text-[12px] text-pm-text-muted">Token</label></div>
                       <button
                         type="button"
                         onClick={handleCopyAccessToken}
@@ -855,7 +948,7 @@ const handleGetNewAccessToken = async () => {
                       { label: 'Auth URL', key: 'authUrl', placeholder: 'https://example.com/oauth/authorize' },
                       { label: 'Access Token URL', key: 'accessTokenUrl', placeholder: 'https://example.com/oauth/token' },
                       { label: 'Scope', key: 'scope', placeholder: 'openid profile offline_access api://.../.default' }, 
-                    ].map((field) => (
+                    ].filter(field => !isClientCredentials || (field.key !== 'authUrl' && field.key !== 'callbackUrl')).map((field) => (
                       <div key={field.key} className="flex items-center gap-4">
                         <div className="w-28 shrink-0"><label className="text-[12px] text-pm-text-muted">{field.label}</label></div>
                         <div className="flex-1 min-h-[32px] border border-pm-border rounded bg-pm-surface px-2 py-1 flex items-center gap-2 focus-within:border-blue-500/50 transition-colors">
@@ -932,13 +1025,15 @@ const handleGetNewAccessToken = async () => {
                       <div className="w-28 shrink-0"><label className="text-[12px] text-pm-text-muted">Grant type</label></div>
                       <select
                         className="flex-1 h-8 bg-pm-hover border border-pm-border text-pm-text-secondary text-[12px] px-2 rounded outline-none"
-                        value={getOAuth2Value('grantType') || 'authorization_code'}
+                        value={grantType}
                         onChange={(e) => handleOAuth2Change('grantType', e.target.value)}
                       >
                         <option value="authorization_code">Authorization Code</option>
                         <option value="client_credentials">Client Credentials</option>
-                        <option value="implicit">Implicit</option>
-                        <option value="password">Password Credentials</option>
+                        {/* Veio de um import: aparece, mas o app não faz. */}
+                        {!isSupportedGrantType(grantType) && (
+                          <option value={grantType} disabled>{grantType} (not supported)</option>
+                        )}
                       </select>
                     </div>
                   </div>

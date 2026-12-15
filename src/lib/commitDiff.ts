@@ -8,6 +8,8 @@
 // request X", "trocou a URL", "mudou o valor de baseUrl"), não linhas de JSON.
 // ─────────────────────────────────────────────────────────────────────────
 
+import { docSummary } from '@/lib/docsPrompt';
+
 export type ChangeKind = 'added' | 'removed' | 'modified';
 
 // Uma linha de diff de texto (body, script) — mesmo formato do diff unificado.
@@ -169,6 +171,8 @@ interface NormalizedNode {
   request?: NormalizedRequest;
   example?: string;
   grpc?: NormalizedGrpc;
+  // Documentação (aba Docs) — de request e de pasta.
+  description: string;
 }
 
 // Request gRPC (CollectionItem.protocol === 'grpc').
@@ -261,6 +265,15 @@ function nodeType(node: any): NormalizedNode['type'] {
   return 'folder';
 }
 
+// A doc como texto: string no formato interno; no Postman pode vir {content}.
+function docText(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (value && typeof value === 'object' && typeof (value as { content?: unknown }).content === 'string') {
+    return ((value as { content: string }).content).trim();
+  }
+  return '';
+}
+
 function flattenCollection(roots: any[]): Map<string, NormalizedNode> {
   const out = new Map<string, NormalizedNode>();
 
@@ -273,7 +286,7 @@ function flattenCollection(roots: any[]): Map<string, NormalizedNode> {
       const id = str(node.id ?? node._postman_id ?? node.info?._postman_id ?? `${parentId ?? ''}/${name}#${index}`);
       const type = nodeType(node);
 
-      const normalized: NormalizedNode = { id, name, type, path, parentId, childIds: [] };
+      const normalized: NormalizedNode = { id, name, type, path, parentId, childIds: [], description: docText(node.description) };
       if (type === 'request' && node.protocol === 'grpc') normalized.grpc = normalizeGrpc(node.grpc);
       else if (type === 'request') normalized.request = normalizeRequest(node);
       if (type === 'example') {
@@ -400,6 +413,7 @@ export function diffCollection(beforeContent: unknown, afterContent: unknown): I
       } else if (a.request) {
         fields.push({ field: 'URL', after: a.request.url });
       }
+      if (a.description) fields.push({ field: 'Docs', after: docSummary(a.description) });
       changes.push({ kind: 'added', itemType: itemType(a), name: a.name, path: label(a), method: a.request?.method, fields });
       continue;
     }
@@ -407,6 +421,9 @@ export function diffCollection(beforeContent: unknown, afterContent: unknown): I
     const fields: FieldChange[] = [];
     if (a.name !== b.name) fields.push({ field: 'Name', before: b.name, after: a.name });
     if (a.parentId !== b.parentId) fields.push({ field: 'Moved', before: label(b) || '(root)', after: label(a) || '(root)' });
+    // Commit só de doc aparecia como "re-saved with no content changes".
+    const docs = textChange('Docs', b.description, a.description);
+    if (docs) fields.push(docs);
 
     if (a.request && b.request) fields.push(...requestFieldChanges(b.request, a.request));
     if (a.grpc && b.grpc) fields.push(...grpcFieldChanges(b.grpc, a.grpc));

@@ -47,6 +47,12 @@ export interface DiffNode {
   remote?: CollectionItem;
   /** Só em `modified`: quais campos do próprio nó diferem. */
   fields: FieldDiff[];
+  /**
+   * Conflito de um item que mudou de pasta, ou de algo dentro de uma pasta
+   * que mudou (o diff não os lista; ver applyRemoteMoves em lib/sync/rebase).
+   * Sempre pede decisão. O campo `folder` é o lugar do item em cada lado.
+   */
+  moved?: true;
 }
 
 // Campos que o push nunca grava: compará-los acusaria diferença em todo nó
@@ -101,6 +107,7 @@ export function fieldDiffs(local: CollectionItem, remote: CollectionItem): Field
   optional('pathParams', local.request?.urlexport?.variable, remote.request?.urlexport?.variable);
   optional('bodyType', local.request?.bodyType ?? 'raw', remote.request?.bodyType ?? 'raw');
   optional('disabledDefaultHeaders', local.request?.disabledDefaultHeaders, remote.request?.disabledDefaultHeaders);
+  optional('disabledQueryParams', local.request?.disabledQueryParams, remote.request?.disabledQueryParams);
   optional('protocol', local.protocol ?? 'http', remote.protocol ?? 'http');
   optional('grpc', local.grpc, remote.grpc);
   optional('variable', local.variable, remote.variable);
@@ -211,7 +218,9 @@ function collectIds(items: CollectionItem[] | undefined | null, out: Set<string>
 
 export function diffTrees(
   local: CollectionItem[] | undefined | null,
-  remote: CollectionItem[] | undefined | null
+  remote: CollectionItem[] | undefined | null,
+  // As árvores inteiras, quando `local` e `remote` são só um recorte delas.
+  whole: { local?: CollectionItem[] | null; remote?: CollectionItem[] | null } = { local, remote }
 ): DiffNode[] {
   const out: DiffNode[] = [];
   // Ids presentes na árvore INTEIRA de cada lado, não só na pasta comparada
@@ -221,8 +230,8 @@ export function diffTrees(
   // exatamente como apagar+criar de verdade, e aceitar a sugestão "segura"
   // (que não conta como conflito, já que o conteúdo em si não mudou)
   // desfazia a mudança de pasta sem aviso nenhum.
-  const localIds = collectIds(local);
-  const remoteIds = collectIds(remote);
+  const localIds = collectIds(whole.local);
+  const remoteIds = collectIds(whole.remote);
   walk(local ?? [], remote ?? [], [], null, localIds, remoteIds, out);
   return out;
 }

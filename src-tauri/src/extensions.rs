@@ -18,6 +18,29 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
+/// Moldura das extensões (devflow-ext://localhost/frame). A CSP da janela não roda
+/// script embutido, e um iframe com srcdoc a herdaria. Esta página tem a própria
+/// política: "sandbox" a deixa em origem opaca, sem acesso ao app, seja quem for que
+/// a abra. Ela só escreve o HTML que a janela do app manda (ver ExtensionSlot.tsx).
+const FRAME_HTML: &str = r#"<!doctype html><meta charset="utf-8"><script>
+addEventListener('message', function (event) {
+  if (event.source !== parent || !event.data || typeof event.data.devflowExtensionHtml !== 'string') return;
+  document.open();
+  document.write(event.data.devflowExtensionHtml);
+  document.close();
+});
+parent.postMessage('devflow-extension-ready', '*');
+</script>"#;
+
+pub fn frame_response() -> tauri::http::Response<Vec<u8>> {
+    tauri::http::Response::builder()
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Content-Security-Policy", "sandbox allow-scripts")
+        .header("Cache-Control", "no-store")
+        .body(FRAME_HTML.as_bytes().to_vec())
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ExtensionManifest {

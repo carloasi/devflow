@@ -28,13 +28,17 @@ import { isSessionToken, withoutSessionTokens } from '@/lib/jwt';
 //
 // As chaves na base (mesmo registro das collections, ver syncBase):
 //   env:<envId>         → o environment existia;
-//   env:<envId>:<key>   → hash de valor + descrição da variável.
+//   env:<envId>:<key>   → hash de valor + descrição da variável;
+//   env:<envId>::name   → hash do nome;
+//   env:<envId>::off:<key> → hash das entradas DESABILITADAS dessa key.
 // ─────────────────────────────────────────────────────────────────────────
 
 export const ENV_BASE_PREFIX = 'env:';
 
 const envKey = (envId: string) => `${ENV_BASE_PREFIX}${envId}`;
 const varKey = (envId: string, key: string) => `${ENV_BASE_PREFIX}${envId}:${key}`;
+const nameKey = (envId: string) => varKey(envId, ':name');
+const offKey = (envId: string, key: string) => varKey(envId, `:off:${key}`);
 
 /**
  * Prefixo das variáveis de UM environment na base, com o `:` final. Sem ele,
@@ -47,6 +51,18 @@ export const envVarsPrefix = (envId: string) => `${ENV_BASE_PREFIX}${envId}:`;
 function varHash(value: EnvironmentValue): string {
   return hashContent({ value: String(value.value ?? ''), description: value.description ?? '' });
 }
+
+/** As entradas desabilitadas (valores guardados), por key. */
+function disabledByKey(values: EnvironmentValue[] | undefined): Map<string, EnvironmentValue[]> {
+  const map = new Map<string, EnvironmentValue[]>();
+  for (const v of values ?? []) {
+    if (v.key && !v.enabled) map.set(v.key, [...(map.get(v.key) ?? []), v]);
+  }
+  return map;
+}
+
+const offHash = (values: EnvironmentValue[] | undefined) =>
+  values?.length ? hashContent(values.map(varHash)) : undefined;
 
 type EnvPair = { local?: Environment; remote?: Environment };
 
@@ -68,6 +84,8 @@ export function environmentHashes(environments: Environment[] | null | undefined
   for (const env of environments ?? []) {
     if (!env?.id) continue;
     out[envKey(env.id)] = '1';
+    out[nameKey(env.id)] = hashContent(env.name ?? '');
+    for (const [key, values] of disabledByKey(env.values)) out[offKey(env.id, key)] = offHash(values)!;
     for (const [key, value] of enabledByKey(env.values)) out[varKey(env.id, key)] = varHash(value);
   }
   return out;
@@ -193,7 +211,77 @@ function envAsText(env: Environment | undefined): string | undefined {
   return [...enabledByKey(env.values)].map(([key, v]) => `${key} = ${v.value ?? ''}`).join('\n');
 }
 
+/**
+ * O nome do environment e as variáveis desabilitadas, que o diff não compara:
+ * o que o colega renomeou, criou ou apagou ali nunca chegava, e o push
+ * seguinte (que leva o arquivo inteiro) desfazia no GitHub.
+ *
+ * Mesma regra das variáveis: mudou só lá, entra; mudou aqui, fica o seu.
+ * `merged` é `local` com as variáveis já decididas (pela mescla ou pela
+ * revisão, que também não mostra nada disto).
+ */
+export function withNamesAndDisabled(
+  merged: Environment[],
+  local: Environment[],
+  remote: Environment[],
+  base: NodeHashes | null,
+  came: (label: string, before: string | undefined, after: string | undefined) => void = () => undefined
+): Environment[] {
+  if (!base) return merged;
+  const mergedById = new Map(merged.map(env => [env.id, env]));
+  const changed = new Map<string, Environment>();
+
+  for (const pair of matchEnvironments(local, withoutSessionTokens(remote))) {
+    if (!pair.local || !pair.remote) continue;
+    const { local: mine, remote: theirs } = pair;
+    const current = mergedById.get(mine.id);
+    const baseId = baseIdOf(base, pair, mine.id);
+    if (!current || base[envKey(baseId)] === undefined) continue;
+    let next = current;
+
+    if (theirs.name && theirs.name !== mine.name && base[nameKey(baseId)] === hashContent(mine.name ?? '')) {
+      next = { ...next, name: theirs.name };
+      came(mine.name, mine.name, theirs.name);
+    }
+
+    const mineOff = disabledByKey(mine.values);
+    const theirsOff = disabledByKey(theirs.values);
+    const theirsOn = enabledByKey(theirs.values);
+    for (const key of new Set([...mineOff.keys(), ...theirsOff.keys()])) {
+      const here = offHash(mineOff.get(key));
+      if (here === offHash(theirsOff.get(key)) || here !== base[offKey(baseId, key)]) continue;
+      // Desligada lá e mudada aqui: ficou a sua, ligada — sem uma segunda
+      // entrada com a de lá.
+      if (enabledByKey(next.values).has(key) && !theirsOn.has(key)) continue;
+      const isOld = (v: EnvironmentValue) => v.key === key && !v.enabled;
+      const at = next.values.findIndex(isOld);
+      const values = next.values.filter(v => !isOld(v));
+      const incoming = (theirsOff.get(key) ?? []).map(v => ({ ...v, id: crypto.randomUUID() }));
+      values.splice(at < 0 ? values.length : at, 0, ...incoming);
+      next = { ...next, values };
+      came(`${mine.name} › ${key}`, mineOff.get(key)?.[0].value, theirsOff.get(key)?.[0].value);
+    }
+    if (next !== current) changed.set(mine.id, next);
+  }
+  return changed.size > 0 ? merged.map(env => changed.get(env.id) ?? env) : merged;
+}
+
 export function rebaseEnvironments(
+  local: Environment[] | null | undefined,
+  remote: Environment[] | null | undefined,
+  base: NodeHashes | null
+): EnvRebaseResult {
+  const result = mergeVariables(local, remote, base);
+  result.merged = withNamesAndDisabled(result.merged, local ?? [], remote ?? [], base, (label, before, after) => {
+    if (result.incomingNames.includes(label)) return;
+    result.incoming++;
+    result.incomingNames.push(label);
+    result.values[label] = { local: before, remote: after };
+  });
+  return result;
+}
+
+function mergeVariables(
   local: Environment[] | null | undefined,
   remote: Environment[] | null | undefined,
   base: NodeHashes | null

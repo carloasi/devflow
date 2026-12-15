@@ -56,11 +56,24 @@ function psSingleQuote(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
+/** A parte do método no cURL: o -d sozinho viraria POST, e -X HEAD espera um body. */
+export function curlMethodFlag(method: string, withBody: boolean): string | null {
+  const name = method.toUpperCase();
+  if (name === 'HEAD' && !withBody) return '--head';
+  return name !== 'GET' || withBody ? `--request ${name}` : null;
+}
+
+/** O texto do --header. Vazio termina em ";": com "Nome:" o curl tira o header em vez de mandá-lo vazio. */
+export function curlHeader(key: string, value: string): string {
+  return value.trim() ? `${key}: ${value}` : `${key};`;
+}
+
 function curlSnippet(req: SnippetRequest): string {
   const parts = [`curl --location ${shellSingleQuote(req.url)}`];
-  if (req.method.toUpperCase() !== 'GET') parts.push(`--request ${req.method.toUpperCase()}`);
+  const methodFlag = curlMethodFlag(req.method, hasBody(req));
+  if (methodFlag) parts.push(methodFlag);
   for (const [key, value] of Object.entries(req.headers)) {
-    parts.push(`--header ${shellSingleQuote(`${key}: ${value}`)}`);
+    parts.push(`--header ${shellSingleQuote(curlHeader(key, value))}`);
   }
   if (hasBody(req)) parts.push(`--data-raw ${shellSingleQuote(req.body!)}`);
   return parts.join(' \\\n  ');
@@ -131,16 +144,23 @@ function csharpSnippet(req: SnippetRequest): string {
   let contentType = 'application/json';
   for (const [key, value] of Object.entries(req.headers)) {
     if (key.toLowerCase() === 'content-type') {
-      contentType = value.split(';')[0].trim();
+      contentType = value.trim();
       continue;
     }
     lines.push(`request.Headers.Add(${quoted(key)}, ${quoted(value)});`);
   }
 
   if (hasBody(req)) {
+    // O 3º argumento do StringContent só aceita o tipo, sem parâmetros.
+    const mediaType = contentType.split(';')[0].trim();
     lines.push(
-      `request.Content = new StringContent(${quoted(req.body!)}, Encoding.UTF8, ${quoted(contentType)});`
+      `request.Content = new StringContent(${quoted(req.body!)}, Encoding.UTF8, ${quoted(mediaType)});`
     );
+    if (mediaType !== contentType) {
+      lines.push(
+        `request.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(${quoted(contentType)});`
+      );
+    }
   }
 
   lines.push('');
@@ -151,7 +171,9 @@ function csharpSnippet(req: SnippetRequest): string {
 
 function powershellSnippet(req: SnippetRequest): string {
   const lines: string[] = [];
-  const headerEntries = Object.entries(req.headers);
+  // Connection fica de fora: o PowerShell 5.1 recusa o comando inteiro com ele
+  // ("Keep-Alive e Close não podem ser definidos") e já mantém a conexão sozinho.
+  const headerEntries = Object.entries(req.headers).filter(([key]) => key.toLowerCase() !== 'connection');
 
   if (headerEntries.length > 0) {
     lines.push('$headers = @{');
@@ -171,7 +193,8 @@ function powershellSnippet(req: SnippetRequest): string {
     lines.push("$body = @'");
     lines.push(req.body!);
     lines.push("'@");
-    args.push('-Body $body');
+    // Em bytes: a string o PowerShell 5.1 manda em Latin-1, e "São" chegava quebrado.
+    args.push('-Body ([System.Text.Encoding]::UTF8.GetBytes($body))');
   }
 
   lines.push(`Invoke-RestMethod ${args.join(' ')}`);

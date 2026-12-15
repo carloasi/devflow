@@ -75,7 +75,12 @@ function toPostmanAuth(auth: RequestDetails['auth']) {
  */
 function toPostmanUrl(request: RequestDetails) {
   const raw = request.urlexport?.raw ?? request.url ?? ''
-  return buildPostmanUrl(raw, request.urlexport?.variable ?? [])
+  const url = buildPostmanUrl(raw, request.urlexport?.variable ?? [])
+  // Os desmarcados não estão no `raw`: entram só na lista, como no Postman.
+  for (const { key, value } of request.disabledQueryParams ?? []) {
+    url.query.push({ key, value, disabled: true })
+  }
+  return url
 }
 
 function toPostmanEvents(scripts: RequestDetails['scripts']) {
@@ -257,7 +262,12 @@ export function toPostmanCollection(root: CollectionItem) {
       ...withDescription(root),
       schema:      'https://schema.getpostman.com/json/collection/v2.1.0/collection.json',
     },
-    item: (root.item ?? []).filter(isExportable).map(toPostmanItem),
+    // Exportar uma request avulsa: o arquivo leva ELA (com seus examples).
+    // Antes ia `root.item` — os examples dela, cada um virando uma request
+    // solta —, e a request em si ficava de fora.
+    item: root.type === 'folder'
+      ? (root.item ?? []).filter(isExportable).map(toPostmanItem)
+      : [root].filter(isExportable).map(toPostmanItem),
   }
 }
 

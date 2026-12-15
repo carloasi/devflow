@@ -1,5 +1,9 @@
 import { CollectionItem } from '@/app/types/CollectionItem'
 import { sanitizeJsonBodyForSend } from '@/lib/sanitizeJsonBody'
+import { curlHeader, curlMethodFlag } from '@/lib/codeSnippets'
+import { replacePathParams } from '@/lib/pathParams'
+import { buildGrpcurlCommand } from '@/components/Grpc/grpcurl'
+import { emptyGrpcRequest } from '@/app/types/Grpc'
 import { getItemUrl } from './tree.utils'
 
 // "Copy URL" / "Copy as cURL" direto da árvore, a partir da request SALVA
@@ -23,13 +27,19 @@ function replaceEnv(text: string, env: Record<string, string>): string {
   return result
 }
 
+/** A URL da request, ou o endereço do servidor quando ela é gRPC. */
 export function buildItemUrl(item: CollectionItem, env: Record<string, string>): string {
+  if (item.protocol === 'grpc') return replaceEnv(item.grpc?.target ?? '', env).trim()
   const pathVars = item.request?.urlexport?.variable ?? []
-  const withPath = getItemUrl(item).replace(/\/:([a-zA-Z0-9_]+)/g, (match, name: string) => {
-    const found = pathVars.find((v) => v.key === name && v.enabled !== false)
-    return found && found.value ? `/${found.value}` : match
-  })
+  const withPath = replacePathParams(getItemUrl(item), (name) =>
+    pathVars.find((v) => v.key === name && v.enabled !== false)?.value || undefined
+  )
   return replaceEnv(withPath, env)
+}
+
+/** "Copy as grpcurl": o cURL não fala gRPC (saía `curl ''`). */
+export function buildItemGrpcurl(item: CollectionItem, env: Record<string, string>): string {
+  return buildGrpcurlCommand({ ...emptyGrpcRequest(), ...item.grpc }, text => replaceEnv(text, env))
 }
 
 const shellQuote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`
@@ -39,11 +49,15 @@ export function buildItemCurl(item: CollectionItem, env: Record<string, string>)
   const method = item.method || 'GET'
   const parts = [`curl --location ${shellQuote(buildItemUrl(item, env))}`]
 
-  if (method !== 'GET') parts.push(`--request ${method}`)
+  const bodyType = req?.bodyType ?? (req?.body ? 'raw' : 'none')
+  const withBody = bodyType !== 'none' && !!req?.body?.trim()
+  const methodFlag = curlMethodFlag(method, withBody)
+  if (methodFlag) parts.push(methodFlag)
 
   for (const h of req?.headers ?? []) {
-    if (h.enabled === false || !h.key?.trim()) continue
-    parts.push(`--header ${shellQuote(`${h.key}: ${replaceEnv(h.value ?? '', env)}`)}`)
+    const key = replaceEnv(h.key ?? '', env).trim()
+    if (h.enabled === false || !key) continue
+    parts.push(`--header ${shellQuote(curlHeader(key, replaceEnv(h.value ?? '', env)))}`)
   }
 
   const auth = req?.auth
@@ -52,12 +66,11 @@ export function buildItemCurl(item: CollectionItem, env: Record<string, string>)
   } else if (auth?.type === 'basic' && (auth.username || auth.password)) {
     parts.push(`--user ${shellQuote(`${replaceEnv(auth.username ?? '', env)}:${replaceEnv(auth.password ?? '', env)}`)}`)
   } else if (auth?.type === 'apikey' && auth.key?.trim()) {
-    parts.push(`--header ${shellQuote(`${auth.key}: ${replaceEnv(auth.value ?? '', env)}`)}`)
+    parts.push(`--header ${shellQuote(curlHeader(auth.key, replaceEnv(auth.value ?? '', env)))}`)
   }
 
-  const bodyType = req?.bodyType ?? (req?.body ? 'raw' : 'none')
-  if (bodyType !== 'none' && req?.body?.trim()) {
-    parts.push(`--data-raw ${shellQuote(sanitizeJsonBodyForSend(replaceEnv(req.body, env)))}`)
+  if (withBody) {
+    parts.push(`--data-raw ${shellQuote(sanitizeJsonBodyForSend(replaceEnv(req!.body!, env)))}`)
   }
 
   return parts.join(' \\\n  ')

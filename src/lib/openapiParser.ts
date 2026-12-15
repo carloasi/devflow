@@ -231,6 +231,8 @@ function buildRequest(
 
   const tag = Array.isArray(operation.tags) && typeof operation.tags[0] === 'string' ? operation.tags[0] : 'default';
 
+  const description = operationDocs(doc, version, routePath, method, operation, params);
+
   return {
     tag,
     item: {
@@ -238,6 +240,7 @@ function buildRequest(
       name,
       type: 'request',
       method: method.toUpperCase() as CollectionItem['method'],
+      ...(description ? { description } : {}),
       request: {
         url,
         urlexport: { raw: url, host: [], path: [], variable: pathVars.map(v => ({ ...v, enabled: true })) },
@@ -249,6 +252,80 @@ function buildRequest(
       },
     } as unknown as CollectionItem,
   };
+}
+
+// ── Documentação (aba Docs) ──────────────────────────────────────────────
+// O Swagger já é a documentação da API: descrição da operação, parâmetros,
+// corpo e respostas viram o Markdown da aba Docs de cada request.
+
+const cell = (value: unknown) =>
+  (typeof value === 'string' ? value : value === undefined || value === null ? '' : String(value))
+    .replace(/\r?\n+/g, ' ')
+    .replace(/\|/g, '\\|')
+    .trim();
+
+function operationDocs(
+  doc: Record<string, unknown>,
+  version: 2 | 3,
+  routePath: string,
+  method: string,
+  operation: Record<string, unknown>,
+  params: Record<string, unknown>[]
+): string {
+  const parts: string[] = [];
+  const summary = typeof operation.summary === 'string' ? operation.summary.trim() : '';
+  const description = typeof operation.description === 'string' ? operation.description.trim() : '';
+  if (operation.deprecated === true) parts.push('> **Deprecated** — this operation is marked as deprecated in the API spec.');
+  if (description) parts.push(description);
+  else if (summary) parts.push(summary);
+  parts.push(`\`${method.toUpperCase()} ${routePath}\``);
+
+  const listed = params.filter(p => typeof p.name === 'string' && p.in !== 'body');
+  if (listed.length) {
+    parts.push(
+      [
+        '## Parameters',
+        '| Name | In | Required | Description |',
+        '| --- | --- | --- | --- |',
+        ...listed.map(p => `| \`${cell(p.name)}\` | ${cell(p.in)} | ${p.required === true ? 'yes' : 'no'} | ${cell(p.description)} |`),
+      ].join('\n')
+    );
+  }
+
+  const bodyDescription =
+    version === 3
+      ? (() => {
+          const rb = resolveRef(doc, operation.requestBody, new Set());
+          if (!isRecord(rb)) return null;
+          const types = isRecord(rb.content) ? Object.keys(rb.content) : [];
+          return { text: typeof rb.description === 'string' ? rb.description.trim() : '', types, required: rb.required === true };
+        })()
+      : (() => {
+          const bp = params.find(p => p.in === 'body');
+          return bp ? { text: typeof bp.description === 'string' ? bp.description.trim() : '', types: ['application/json'], required: bp.required === true } : null;
+        })();
+  if (bodyDescription) {
+    const line = [bodyDescription.required ? 'Required.' : 'Optional.', bodyDescription.types.length ? `Content type: ${bodyDescription.types.map(t => `\`${t}\``).join(', ')}.` : '']
+      .filter(Boolean)
+      .join(' ');
+    parts.push(['## Request body', bodyDescription.text, line].filter(Boolean).join('\n\n'));
+  }
+
+  const responses = isRecord(operation.responses) ? operation.responses : null;
+  if (responses && Object.keys(responses).length) {
+    parts.push(
+      [
+        '## Responses',
+        '| Status | Description |',
+        '| --- | --- |',
+        ...Object.entries(responses).map(([status, raw]) => {
+          const r = resolveRef(doc, raw, new Set());
+          return `| ${cell(status)} | ${cell(isRecord(r) ? r.description : '')} |`;
+        }),
+      ].join('\n')
+    );
+  }
+  return parts.join('\n\n');
 }
 
 export function parseOpenApi(doc: unknown, fallbackName = 'OpenAPI'): OpenApiImportResult {
@@ -266,6 +343,20 @@ export function parseOpenApi(doc: unknown, fallbackName = 'OpenAPI'): OpenApiImp
 
   const info = isRecord(doc.info) ? doc.info : {};
   const title = typeof info.title === 'string' && info.title.trim() ? info.title.trim() : fallbackName;
+
+  // A doc de cada tag (vira a doc da pasta) e a da API (a da collection).
+  const tagDescriptions = new Map<string, string>();
+  for (const t of Array.isArray(doc.tags) ? doc.tags : []) {
+    if (isRecord(t) && typeof t.name === 'string' && typeof t.description === 'string' && t.description.trim()) {
+      tagDescriptions.set(t.name, t.description.trim());
+    }
+  }
+  const apiDoc = [
+    typeof info.description === 'string' ? info.description.trim() : '',
+    typeof info.version === 'string' && info.version.trim() ? `API version: \`${info.version.trim()}\`` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   // Agrupa por tag, que é como a própria especificação organiza operações —
   // e vira pasta na árvore. Sem tag, cai em "default".
@@ -297,14 +388,21 @@ export function parseOpenApi(doc: unknown, fallbackName = 'OpenAPI'): OpenApiImp
       ? [...byTag.values()][0]
       : [...byTag.entries()]
           .sort(([a], [b]) => a.localeCompare(b))
-          .map(([tag, items]) => ({ id: uid(), name: tag, type: 'folder', item: items } as CollectionItem));
+          .map(([tag, items]) => {
+            const tagDoc = tagDescriptions.get(tag);
+            return { id: uid(), name: tag, type: 'folder', ...(tagDoc ? { description: tagDoc } : {}), item: items } as CollectionItem;
+          });
+
+  // Uma tag só não vira pasta: a doc dela vai junto com a da API.
+  const onlyTagDoc = byTag.size === 1 ? tagDescriptions.get([...byTag.keys()][0]) : undefined;
+  const collectionDoc = [apiDoc, onlyTagDoc].filter(Boolean).join('\n\n');
 
   const base = baseUrlOf(doc, version);
   const variables = base ? [{ key: 'baseUrl', value: base }] : [];
   if (!base) warnings.push('O documento não declara servidor — as URLs ficaram relativas.');
 
   return {
-    collection: { id: uid(), name: title, type: 'folder', item: children },
+    collection: { id: uid(), name: title, type: 'folder', ...(collectionDoc ? { description: collectionDoc } : {}), item: children },
     variables,
     warnings,
   };

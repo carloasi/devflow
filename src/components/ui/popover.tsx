@@ -4,6 +4,7 @@ import * as React from "react"
 import { Popover as PopoverPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
+import { clickLandsInside } from "@/lib/clickOutside"
 
 function Popover({
   ...props
@@ -21,14 +22,39 @@ function PopoverContent({
   className,
   align = "center",
   sideOffset = 4,
+  onPointerDownOutside,
+  onInteractOutside,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
+  const contentRef = React.useRef<HTMLDivElement>(null)
+  // Mesma ideia do DropdownMenuContent (ver dropdown-menu.tsx): um popover
+  // que tenha conteúdo com overflow-y-auto pode "fechar sozinho" quando a
+  // pessoa clica na barra de rolagem nativa do WebView2 no Windows — o
+  // clique chega com o alvo fora do popover. Só ignora quando o clique caiu
+  // dentro do próprio retângulo; um clique fora de verdade continua fechando.
+  const ignoreIfOwnScrollbar = (
+    event: Parameters<NonNullable<typeof onPointerDownOutside | typeof onInteractOutside>>[0]
+  ) => {
+    if (event.defaultPrevented) return
+    const original = event.detail.originalEvent
+    if (!("clientX" in original) || !("clientY" in original)) return
+    if (clickLandsInside(contentRef.current, original)) event.preventDefault()
+  }
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
+        ref={contentRef}
         data-slot="popover-content"
         align={align}
         sideOffset={sideOffset}
+        onPointerDownOutside={(event) => {
+          onPointerDownOutside?.(event)
+          ignoreIfOwnScrollbar(event)
+        }}
+        onInteractOutside={(event) => {
+          onInteractOutside?.(event)
+          ignoreIfOwnScrollbar(event)
+        }}
         className={cn(
           // Sem ring-foreground/10 — mesmo ajuste dos outros overlays
           // flutuantes (ver dropdown-menu.tsx/dialog.tsx).

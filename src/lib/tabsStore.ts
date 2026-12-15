@@ -1,10 +1,11 @@
 import { LazyStore } from '@tauri-apps/plugin-store';
 import { Tab } from '@/app/types/Tab';
+import { closeSavedStreams } from './grpcStream';
 import type { TabGroup } from '@/lib/tabGroups';
 
 // Arquivo próprio em app_data_dir — sobrevive à limpeza de localStorage/cache do webview.
 // autoSave com debounce de 300ms evita gravar em disco a cada tecla digitada.
-const store = new LazyStore('open-tabs.json', { autoSave: 300 });
+const store = new LazyStore('open-tabs.devflow', { autoSave: 300 });
 
 const TABS_KEY_PREFIX = 'tabs';
 const ACTIVE_TAB_KEY_PREFIX = 'activeTabId';
@@ -81,7 +82,7 @@ function migrateTabHeaders(tabs: Tab[]): Tab[] {
 export async function loadTabs(workspace: string): Promise<Tab[]> {
   await migrateLegacyIfNeeded();
   const tabs = (await store.get<Tab[]>(workspaceKey(TABS_KEY_PREFIX, workspace))) ?? [];
-  return migrateTabHeaders(tabs);
+  return closeSavedStreams(migrateTabHeaders(tabs));
 }
 
 export async function saveTabs(workspace: string, tabs: Tab[]): Promise<void> {
@@ -113,7 +114,7 @@ export async function saveActiveTabId(workspace: string, id: string | null): Pro
 
 // // Arquivo próprio em app_data_dir — sobrevive à limpeza de localStorage/cache do webview.
 // // autoSave com debounce de 300ms evita gravar em disco a cada tecla digitada.
-// const store = new LazyStore('open-tabs.json', { autoSave: 300 });
+// const store = new LazyStore('open-tabs.devflow', { autoSave: 300 });
 
 // const TABS_KEY = 'tabs';
 // const ACTIVE_TAB_KEY = 'activeTabId';

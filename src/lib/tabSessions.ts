@@ -19,7 +19,7 @@ import type { Tab } from '@/app/types/Tab';
 // ─────────────────────────────────────────────────────────────────────────
 
 /** Campos que pertencem à execução, não ao conjunto de trabalho. */
-const RUNTIME_FIELDS = ['response', 'responseTime', 'testResults'] as const;
+const RUNTIME_FIELDS = ['response', 'responseTime', 'testResults', 'grpcResult', 'grpcStream'] as const;
 
 export function stripTabForSession(tab: Tab): Tab {
   const next = { ...tab } as Tab & Record<string, unknown>;

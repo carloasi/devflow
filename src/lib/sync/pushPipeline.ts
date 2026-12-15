@@ -4,7 +4,7 @@ import { withoutSessionTokens } from '@/lib/jwt';
 import { adoptedRemoteBase, nodeHashes, type NodeHashes } from '@/lib/syncBase';
 import { adoptedRemoteEnvBase, ENV_BASE_PREFIX, environmentHashes, envVarsPrefix, rebaseEnvironments, type EnvRebaseResult } from './envMerge';
 import { rebaseCollections, type RebaseResult } from './rebase';
-import { isInSubtree, withSubtreeFrom } from './subtreePush';
+import { isInSubtree, linkedRoots, movedAcrossCollections, withSubtreeFrom } from './subtreePush';
 
 // ─────────────────────────────────────────────────────────────────────────
 // O push, num fluxo só — a parte que DECIDE, sem rede.
@@ -90,6 +90,9 @@ export type PreparedPush =
       report: PushReport;
     };
 
+const crossedMessage = (name: string) =>
+  `"${name}" was moved to another collection, so both have to go together. Push the whole workspace — nothing was sent.`;
+
 const EMPTY_REPORT: PushReport = { incoming: 0, keptMine: [], rebase: null, envResult: null };
 
 function replaceRoot(tree: CollectionItem[], root: CollectionItem): CollectionItem[] {
@@ -146,6 +149,8 @@ export function preparePush(input: PreparePushInput): PreparedPush {
     }
     const localRoot = findById(local.collections, scope.rootId);
     if (!localRoot) return { status: 'nothing', message: 'This collection no longer exists here — nothing was sent.' };
+    const crossed = movedAcrossCollections(local.collections, remote.collections, scope.kind === 'item' ? scope.itemId : scope.rootId);
+    if (crossed) return { status: 'nothing', message: crossedMessage(crossed) };
     const remoteRoot = findById(remote.collections, scope.rootId);
     const sent = scope.kind === 'item' && remoteRoot ? withSubtreeFrom(remoteRoot, localRoot, scope.itemId) : localRoot;
     if (!sent) return { status: 'nothing', message: 'This item no longer exists here — nothing was sent.' };
@@ -192,7 +197,13 @@ export function preparePush(input: PreparePushInput): PreparedPush {
     };
   }
 
-  // Collection ou item: só a collection do alcance muda aqui.
+  // Movido AQUI pra outra collection (o que o colega moveu já está na mescla).
+  const crossed = movedAcrossCollections(mergedTree, remote.collections, scope.kind === 'item' ? scope.itemId : scope.rootId);
+  if (crossed) return { status: 'nothing', message: crossedMessage(crossed) };
+
+  // Collection ou item: só a collection do alcance muda aqui — e as ligadas
+  // a ela por algo que o colega moveu de uma pra outra (senão o item ficaria
+  // aqui nas duas).
   const localRoot = findById(local.collections, scope.rootId);
   const mergedRoot = findById(mergedTree, scope.rootId);
   const remoteRoot = findById(remote.collections, scope.rootId);
@@ -205,12 +216,19 @@ export function preparePush(input: PreparePushInput): PreparedPush {
   }
 
   const rootChanged = collectionsChanged && JSON.stringify(mergedRoot) !== JSON.stringify(localRoot);
+  const linked = linkedRoots(local.collections, mergedTree, scope.rootId);
+  const inLinked = (c: CollectionItem) => linked.has(c.id);
+  const mergedLinked = mergedTree.filter(inLinked);
+  const nextLocal = mergedLinked.reduce(
+    replaceRoot,
+    local.collections.filter(c => !inLinked(c) || mergedLinked.some(m => m.id === c.id))
+  );
   const sent =
     scope.kind === 'item' && remoteRoot ? withSubtreeFrom(remoteRoot, mergedRoot, scope.itemId) ?? mergedRoot : mergedRoot;
   return {
     status: 'ready',
-    localNext: { collections: rootChanged ? replaceRoot(local.collections, mergedRoot) : null, environments: null },
-    baseAdopt: rootChanged ? adoptedRemoteBase([mergedRoot], remoteRoot ? [remoteRoot] : [], base) : NO_BASE,
+    localNext: { collections: rootChanged ? nextLocal : null, environments: null },
+    baseAdopt: rootChanged ? adoptedRemoteBase(mergedLinked, remote.collections.filter(inLinked), base) : NO_BASE,
     send: { collections: [sent], environments: [] },
     report,
   };

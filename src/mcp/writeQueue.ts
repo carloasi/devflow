@@ -22,7 +22,10 @@ export const TREE_WRITE_TOOLS = new Set([
   'create_flow_from_recipe',
   'set_request_script',
   'update_request',
+  'update_requests',
+  'duplicate_folder',
   'rename_item',
+  'set_folder_docs',
   'move_item',
   'delete_item',
 ]);
@@ -48,7 +51,11 @@ export function createWriteQueue(readTree: () => unknown, options: { timeoutMs?:
     const task = chain.then(async () => {
       const before = readTree();
       const result = await write();
-      const changedNothing = (result as { ok?: unknown } | null)?.ok === false;
+      // `unchanged: true`: a ferramenta não mexeu na árvore (renomear com o
+      // mesmo nome, a mesma doc). Antes esperava o tempo máximo (0,8 s) por uma
+      // mudança que não vinha — e segurava as escritas seguintes na fila.
+      const outcome = result as { ok?: unknown; unchanged?: unknown } | null;
+      const changedNothing = outcome?.ok === false || outcome?.unchanged === true;
       if (!changedNothing) await waitForChange(readTree, before, timeoutMs, pollMs);
       return result;
     });

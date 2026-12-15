@@ -11,10 +11,21 @@ import { stripComments } from 'jsonc-parser';
 //
 // stripComments (jsonc-parser) é string-aware — não mexe em "//" que
 // apareça DENTRO de um valor de string (ex: "http://exemplo.com"), só
-// remove comentário de verdade. A troca de vírgula sobrando é um regex
-// simples porque nesse ponto o texto já não tem mais comentários no meio.
+// remove comentário de verdade. A vírgula sobrando sai por um regex que
+// primeiro consome os textos entre aspas: sem isso, um valor "[a,b,]" ia pro
+// servidor como "[a,b]", sem nenhum aviso.
+//
+// SÓ quando o body é JSON (tirados os comentários, começa com "{" ou "["):
+// antes a limpeza valia pra qualquer body, e o "//" de uma URL fora de aspas
+// virava comentário — um XML com <url>http://x</url> saía "<url>http:", um
+// form "redirect=http://x" saía "redirect=http:". XML, form e texto passam
+// intactos.
+const STRING_OR_TRAILING_COMMA = /"(?:\\.|[^"\\\r\n])*"|,(\s*[}\]])/g;
+
 export function sanitizeJsonBodyForSend(rawBody: string): string {
   if (!rawBody) return rawBody;
   const withoutComments = stripComments(rawBody);
-  return withoutComments.replace(/,(\s*[}\]])/g, '$1');
+  const start = withoutComments.trimStart()[0];
+  if (start !== '{' && start !== '[') return rawBody;
+  return withoutComments.replace(STRING_OR_TRAILING_COMMA, (match, tail?: string) => tail ?? match);
 }

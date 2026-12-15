@@ -154,3 +154,36 @@ describe('base recorded before pathParams existed — first sync after the updat
     expect(r.kind).not.toBe('conflict');
   });
 });
+
+// Parâmetros de query desmarcados (não estão na URL).
+describe('disabled query params', () => {
+  const off = (key: string, opts: Parameters<typeof req>[1] = {}): CollectionItem => {
+    const item = req('a', opts);
+    return { ...item, request: { ...item.request!, disabledQueryParams: [{ key, value: '1' }] } };
+  };
+  const grpcReq = () => req('g', { extra: grpc('{}') });
+
+  it('show up in the review, and absent or empty is not a difference', () => {
+    expect(fieldDiffs(off('x'), req('a')).map(d => d.field)).toEqual(['disabledQueryParams']);
+    const empty = req('a');
+    empty.request!.disabledQueryParams = [];
+    expect(fieldDiffs(empty, req('a'))).toEqual([]);
+  });
+
+  it('yours goes up, theirs comes in', () => {
+    const up = rebaseCollections(col([off('x'), grpcReq()]), synced(), base, new Set(['c']));
+    expect(up.conflicts).toEqual([]);
+    expect(up.merged[0].item![0].request!.disabledQueryParams).toEqual([{ key: 'x', value: '1' }]);
+    const down = rebaseCollections(synced(), col([off('y'), grpcReq()]), base, new Set());
+    expect(down.conflicts).toEqual([]);
+    expect(down.merged[0].item![0].request!.disabledQueryParams).toEqual([{ key: 'y', value: '1' }]);
+  });
+
+  it('Auto merge takes theirs together with your body', () => {
+    const local = req('a', { body: 'mine' });
+    const remote = off('y');
+    const node = { id: 'a', change: 'modified', local, remote, fields: fieldDiffs(local, remote) } as unknown as DiffNode;
+    const r = resolveNode(node, { base, conflicts: new Set(['a']) } as never);
+    expect(r.kind).not.toBe('conflict');
+  });
+});

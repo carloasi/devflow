@@ -12,6 +12,7 @@ import {
   WorkspaceInfo,
 } from '@/storage/workspaceStore';
 import { loadGithubConfig, listGithubDirectory, workspaceRemotePath } from '@/lib/githubDirectory';
+import { clickLandsInside } from '@/lib/clickOutside';
 
 const WorkspaceIcon = () => (
   <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" style={{ opacity: 0.85 }}>
@@ -182,9 +183,9 @@ export default function WorkspaceSelector({
       if (e.key === 'Escape' && menuOpen) setMenuOpen(false);
     };
     const handleClickOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
+      const el = menuRef.current;
+      if (!el || el.contains(e.target as Node) || clickLandsInside(el, e)) return;
+      setMenuOpen(false);
     };
     if (menuOpen) {
       // Workspaces podem ter sido criados fora deste componente (ex: Pull de
@@ -385,7 +386,7 @@ export default function WorkspaceSelector({
           </button>
 
           {menuOpen && (
-            <div className="absolute top-[calc(100%+6px)] left-0 w-[320px] bg-pm-surface border border-pm-border rounded-lg shadow-2xl z-[10000] flex flex-col overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150">
+            <div data-no-window-drag className="absolute top-[calc(100%+6px)] left-0 w-[320px] bg-pm-surface border border-pm-border rounded-lg shadow-2xl z-[10000] flex flex-col overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150">
               <div className="p-2 border-b border-pm-border">
                 <div className="relative flex items-center">
                   <span className="absolute left-2 flex text-pm-text-muted pointer-events-none">

@@ -47,6 +47,7 @@ export function ModalCard({
 
   return (
     <div
+      data-blocking-overlay
       className={cn(
         "relative bg-pm-surface border border-pm-border rounded-lg shadow-2xl overflow-hidden font-sans",
         className

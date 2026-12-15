@@ -298,6 +298,24 @@ globalThis.pm = {
 
 globalThis.pm.expect = function(value) { return __makeAssertion(value, false); };
 
+// pm.execution (Postman): pular esta request (no Pre-request) ou escolher a
+// próxima do Runner. No HTML exportado do flow não há Runner por trás: aí
+// as chamadas não fazem nada.
+globalThis.pm.execution = {
+    skipRequest() {
+        if (typeof __exec_control === "function") __exec_control("skip", "");
+    },
+    setNextRequest(name) {
+        if (typeof __exec_control !== "function") return;
+        if (name === null || name === undefined) __exec_control("stop", "");
+        else __exec_control("next", String(name));
+    },
+};
+
+// Apelido: muito script (e o validate_flow) usa pm.setNextRequest — sem ele, o
+// script quebrava com "not a function" no meio do run.
+globalThis.pm.setNextRequest = function(name) { globalThis.pm.execution.setNextRequest(name); };
+
 globalThis.pm.test = function(name, fn) {
     try {
         fn();
@@ -346,4 +364,6 @@ globalThis.postman = {
     setGlobalVariable(key, value) { __env_set(String(key), String(value)); },
     getGlobalVariable(key) { return __env_get(String(key)); },
     clearGlobalVariable(key) { __env_unset(String(key)); },
+    // API antiga do Postman — mesmo efeito do pm.execution.setNextRequest.
+    setNextRequest(name) { globalThis.pm.execution.setNextRequest(name); },
 };

@@ -131,6 +131,22 @@ interface PmApi {
   test(name: string, fn: () => void): void;
   /** Cria uma assertion fluente estilo chai pro valor informado. */
   expect(value: any): PmAssertion;
+  /** Controle do Collection Runner (e do run_collection do MCP). */
+  execution: PmExecution;
+  /** @deprecated Prefira \`pm.execution.setNextRequest(name)\` (mesmo efeito). */
+  setNextRequest(name: string | null): void;
+}
+
+interface PmExecution {
+  /** No Pre-request: não envia esta request (o que o script gravou vale pros passos seguintes). */
+  skipRequest(): void;
+  /**
+   * Escolhe o próximo passo do run pelo nome EXATO (ex.: "03 - Poll"), pra frente
+   * ou pra trás — polling, desvio. null encerra a iteração (os passos de limpeza
+   * marcados "Always run" rodam). Vale no Pre-request e no Post-response (o do
+   * Post-response manda). Mais de 200 saltos numa iteração param o run.
+   */
+  setNextRequest(name: string | null): void;
 }
 
 /** API principal dos scripts (Pre-request e Post-response). */
@@ -158,7 +174,17 @@ declare const postman: {
   setGlobalVariable(key: string, value: any): void;
   getGlobalVariable(key: string): string | undefined;
   clearGlobalVariable(key: string): void;
+  /** @deprecated Prefira \`pm.execution.setNextRequest(name)\` (mesmo efeito). */
+  setNextRequest(name: string | null): void;
 };
+
+// console.log / info / warn / error: saem no Console do app (e no
+// get_console_logs do MCP). (Não declarado aqui: o editor já conhece o console.)
+
+// FIM: isto é TUDO o que existe nos scripts do DevFlow. O que não está aqui
+// (pm.sendRequest, pm.info, pm.iterationData, pm.cookies, setTimeout, fetch,
+// CryptoJS, outros require) NÃO existe — não procure de novo: reescreva o
+// script com o que está acima, ou diga ao usuário o que falta.
 
 /** Biblioteca moment.js, disponível globalmente (e via require('moment')). */
 declare const moment: any;

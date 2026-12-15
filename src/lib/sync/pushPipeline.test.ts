@@ -206,3 +206,29 @@ describe('preparePush — after the workspace was deleted from GitHub', () => {
   });
 });
 
+describe('preparePush — item movido de uma collection pra outra', () => {
+  // x saiu de c2 e foi pra c1.
+  const moved = [col('c1', [req('a', 'a0'), req('b', 'b0'), req('x', 'x0')]), col('c2', [])];
+  const cols = (collections: CollectionItem[]) => ({ collections, environments: syncedEnvs });
+
+  it.each([
+    { kind: 'collection', rootId: 'c1' },
+    { kind: 'collection', rootId: 'c2' },
+    { kind: 'item', rootId: 'c1', itemId: 'x' },
+  ] as const)('movido aqui: enviar só um lado é recusado ($kind $rootId)', scope => {
+    for (const mode of ['normal', 'force'] as const) {
+      expect(preparePush(input({ scope, mode, local: cols(moved) })).status).toBe('nothing');
+    }
+  });
+
+  it('movido aqui: enviar um item que não tem a ver continua valendo', () => {
+    expect(preparePush(input({ scope: { kind: 'item', rootId: 'c1', itemId: 'a' }, local: cols(moved) })).status).toBe('ready');
+  });
+
+  it('movido pelo colega: as duas collections mudam aqui, sem repetir o item', () => {
+    const p = preparePush(input({ scope: { kind: 'collection', rootId: 'c1' }, remote: cols(moved) }));
+    expect(p.status).toBe('ready');
+    if (p.status !== 'ready') return;
+    expect(p.localNext.collections!.map(c => c.item!.map(i => i.id))).toEqual([['a', 'b', 'x'], []]);
+  });
+});

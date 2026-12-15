@@ -34,3 +34,20 @@ describe('resolveTokenSteps', () => {
     await expect(resolveTokenSteps([token('broken'), call], {})).rejects.toThrow(/broken.*Sign-in/);
   });
 });
+
+describe('resolveTokenSteps: cancelamento do cliente', () => {
+  it('passa o sinal ao login e, cancelado, para sem seguir nem devolver token', async () => {
+    const { runCollectionRequest } = await import('@/components/CollectionRunner/runCollectionRequest');
+    vi.mocked(runCollectionRequest).mockClear();
+    const controller = new AbortController();
+    vi.mocked(runCollectionRequest).mockImplementationOnce(async (_item: any, env: any, options?: any) => {
+      // O login recebeu o sinal (antes: não recebia — a janela esperava o limite de tempo).
+      expect(options?.signal).toBe(controller.signal);
+      controller.abort();
+      return { status: 'error', errorMessage: 'aborted', envAfter: env } as any;
+    });
+    await expect(resolveTokenSteps([token('tok'), token('tok2'), call], {}, { signal: controller.signal })).rejects.toThrow(/Cancelled by the client/);
+    // O segundo passo de token não chega a rodar.
+    expect(vi.mocked(runCollectionRequest)).toHaveBeenCalledTimes(1);
+  });
+});

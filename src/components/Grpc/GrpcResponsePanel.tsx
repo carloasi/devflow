@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import dynamic from 'next/dynamic';
 import type { Monaco } from '@monaco-editor/react';
+import '@/lib/monacoLoader';
 import { toast } from 'sonner';
 import { Copy, Rows2, Columns2, Radio, ArrowUp, ArrowDown } from 'lucide-react';
 import { GrpcCallResult, GrpcStreamState } from '@/app/types/Grpc';

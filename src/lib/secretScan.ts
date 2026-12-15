@@ -63,6 +63,22 @@ export interface SecretFinding {
   expiredDaysAgo?: number;
   /** Nome de variável sugerido, derivado do campo. */
   suggestedVariable: string;
+  /**
+   * O valor mora na CÓPIA da request guardada num example salvo
+   * (`requestId` é o do example), não na request em si. Só aparece quando a
+   * request já não tem o mesmo valor — ver scanTree.
+   */
+  inExampleRequest?: true;
+}
+
+/**
+ * Identidade estável de um achado: request + onde o valor mora. Várias
+ * requests têm o mesmo nome ("01 - Token v1"), então o nome não serve —
+ * e o índice na lista muda quando um achado some depois de corrigido.
+ */
+export function findingKey(f: Pick<SecretFinding, 'requestId' | 'location'>): string {
+  const where = f.location.type === 'auth' ? f.location.field : f.location.key;
+  return `${f.requestId}::${f.location.type}::${where}`;
 }
 
 export function isVarReference(value: string): boolean {
@@ -257,26 +273,46 @@ function scanExampleHeaders(item: CollectionItem, path: string[]): SecretFinding
   return out;
 }
 
+/**
+ * A cópia da request dentro de um example (vai pro export como
+ * `originalRequest`). Normalmente repete o que a request de origem tem —
+ * listar os dois dobraria a lista sem acrescentar um lugar pra corrigir.
+ * Mas corrigir a request NÃO mexe nas cópias: o token antigo continuava no
+ * example, a lista zerava e o arquivo saía com ele. Por isso o achado da
+ * cópia entra só quando a request de origem não tem mais o mesmo valor.
+ *
+ * "Tem o mesmo valor" = a request está ELA MESMA na lista por ele. Comparar
+ * só o campo não basta: trocar a auth da request de Bearer para No Auth deixa
+ * o token velho guardado em `auth.token` (fora do export, fora da lista), e a
+ * cópia no example era calada por bater com esse resto — e saía no arquivo.
+ */
+function scanExampleRequest(item: CollectionItem, parent: CollectionItem | null, path: string[]): SecretFinding[] {
+  const coveredByParent = new Set(
+    parent ? scanRequest(parent, []).map(f => `${findingKey({ ...f, requestId: '' })}=${readAt(parent, f.location)}`) : []
+  );
+  return scanRequest(item, path)
+    .filter(f => !coveredByParent.has(`${findingKey({ ...f, requestId: '' })}=${readAt(item, f.location)}`))
+    .map(f => ({ ...f, inExampleRequest: true as const }));
+}
+
 export function scanTree(roots: CollectionItem[] | undefined | null): SecretFinding[] {
   const out: SecretFinding[] = [];
 
-  const walk = (items: CollectionItem[], path: string[]) => {
+  const walk = (items: CollectionItem[], path: string[], parent: CollectionItem | null) => {
     for (const item of items) {
       const here = [...path, item.name];
       if (item.type === 'example') {
-        // O `request` dentro de um example é cópia do que já foi apontado na
-        // request de origem — listar os dois dobraria a lista sem
-        // acrescentar um lugar pra corrigir. Os headers da RESPOSTA salva
-        // são outra coisa (ver scanExampleHeaders).
+        out.push(...scanExampleRequest(item, parent, here));
+        // Os headers da RESPOSTA salva são outra coisa (ver scanExampleHeaders).
         out.push(...scanExampleHeaders(item, here));
       } else {
         out.push(...scanRequest(item, here));
       }
-      if (item.item?.length) walk(item.item, here);
+      if (item.item?.length) walk(item.item, here, item.type === 'request' ? item : null);
     }
   };
 
-  walk(roots ?? [], []);
+  walk(roots ?? [], [], null);
   return out;
 }
 
@@ -311,6 +347,28 @@ export interface AppliedSecrets {
   roots: CollectionItem[];
   /** Variáveis a criar no environment, na ordem em que foram extraídas. */
   variables: { key: string; value: string }[];
+  /** Nome que cada extração usou de fato (pode ter ganhado sufixo). */
+  assigned: { finding: SecretFinding; variable: string }[];
+}
+
+/**
+ * Nome livre para a variável: o sugerido, se ninguém usa; o mesmo, se quem
+ * usa tem o MESMO valor (reaproveita); senão `token2`, `token3`...
+ *
+ * Sem isto a request virava `{{token}}` apontando para o valor de OUTRA
+ * credencial já guardada com esse nome (o environment não sobrescreve
+ * variável existente), e o valor original, já apagado da request, sumia.
+ */
+function pickVariableName(base: string, value: string, taken: Map<string, string>): { name: string; isNew: boolean } {
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? base : `${base}${n}`;
+    const current = taken.get(name);
+    if (current === undefined) {
+      taken.set(name, value);
+      return { name, isNew: true };
+    }
+    if (current === value) return { name, isNew: false };
+  }
 }
 
 function readAt(item: CollectionItem, location: SecretFinding['location']): string {
@@ -376,7 +434,9 @@ function writeAt(
 
 export function applySecretActions(
   roots: CollectionItem[],
-  decisions: { finding: SecretFinding; action: SecretAction }[]
+  decisions: { finding: SecretFinding; action: SecretAction }[],
+  /** Variáveis que já existem no environment de destino (nome → valor). */
+  existing: { key: string; value: string }[] = []
 ): AppliedSecrets {
   // Agrupa por request: uma request pode ter vários achados, e aplicar um de
   // cada vez sobre a árvore inteira reescreveria o nó N vezes.
@@ -388,27 +448,51 @@ export function applySecretActions(
   }
 
   const variables: { key: string; value: string }[] = [];
+  const assigned: AppliedSecrets['assigned'] = [];
+  const taken = new Map(existing.map(v => [v.key, v.value] as const));
 
-  const walk = (items: CollectionItem[]): CollectionItem[] =>
+  // O que mudou numa request e precisa ir também para as CÓPIAS dela nos
+  // examples salvos (vão pro export como `originalRequest`). Sem isto,
+  // extrair o token da request deixava o mesmo token nos examples — e a
+  // varredura, que só cala a cópia quando ela bate com a request, passava a
+  // listá-los um a um.
+  type Copy = { location: SecretFinding['location']; from: string; to: string };
+
+  const walk = (items: CollectionItem[], inherited: Copy[]): CollectionItem[] =>
     items.map(item => {
       const decisionsHere = byRequest.get(item.id);
       let next = item;
 
-      for (const { finding, action } of decisionsHere ?? []) {
-        if (action.type === 'extract') {
-          const value = readAt(next, finding.location);
-          // Campo já esvaziado por outra decisão, ou valor sumiu: não cria
-          // variável vazia nem reescreve por cima.
-          if (!value || isVarReference(value)) continue;
-          variables.push({ key: action.variable, value });
-          next = writeAt(next, finding.location, `{{${action.variable}}}`);
-        } else {
-          next = writeAt(next, finding.location, '');
+      if (item.type === 'example') {
+        for (const c of inherited) {
+          if (readAt(next, c.location) === c.from) next = writeAt(next, c.location, c.to);
         }
       }
 
-      return next.item?.length ? { ...next, item: walk(next.item) } : next;
+      const copies: Copy[] = [];
+      for (const { finding, action } of decisionsHere ?? []) {
+        const value = readAt(next, finding.location);
+        if (action.type === 'extract') {
+          // Campo já esvaziado por outra decisão, ou valor sumiu: não cria
+          // variável vazia nem reescreve por cima.
+          if (!value || isVarReference(value)) continue;
+          const { name, isNew } = pickVariableName(action.variable, value, taken);
+          if (isNew) variables.push({ key: name, value });
+          assigned.push({ finding, variable: name });
+          next = writeAt(next, finding.location, `{{${name}}}`);
+          copies.push({ location: finding.location, from: value, to: `{{${name}}}` });
+        } else {
+          next = writeAt(next, finding.location, '');
+          if (value) copies.push({ location: finding.location, from: value, to: '' });
+        }
+      }
+
+      // Header da resposta salva não tem cópia em lugar nenhum.
+      const toChildren = item.type === 'request'
+        ? copies.filter(c => c.location.type !== 'exampleHeader')
+        : [];
+      return next.item?.length ? { ...next, item: walk(next.item, toChildren) } : next;
     });
 
-  return { roots: walk(roots), variables };
+  return { roots: walk(roots, []), variables, assigned };
 }

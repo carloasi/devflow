@@ -53,6 +53,7 @@ import {
   preparedEditStamp,
 } from '@/lib/sync/preparedMergeEdits'
 import { REST, restOf } from '@/lib/sync/fieldMerge'
+import { hasOrderConflict, orderDecision } from '@/lib/sync/rebase'
 import { sameContent } from '@/lib/canonicalCompare'
 import { useSyncDiffStrings, type SyncDiffStrings } from '@/lib/i18n/syncDiffStrings'
 import { SYNC_BUSY_MESSAGE, syncLockHolder } from '@/lib/sync/syncLock'
@@ -792,13 +793,20 @@ export function SyncDiffDialog({
   const isPush = mode === 'push'
   const t = useSyncDiffStrings()
   const locale = useLanguage()
+  // Os dois reordenaram a mesma pasta: a ordem não está no hash do item, e
+  // sem isto passava por "só o GitHub mudou" (ou "só você").
+  const orderConflicts = useMemo(
+    () => new Set(nodes.filter(n => hasOrderConflict(n, base)).map(n => n.id)),
+    [nodes, base]
+  )
   const conflicts = useMemo(
     () => {
       const out = conflictingIds(nodes, pendingCollectionIds, base)
+      for (const id of orderConflicts) out.add(id)
       for (const id of extraConflictIds ?? []) out.add(id)
       return out
     },
-    [nodes, pendingCollectionIds, base, extraConflictIds]
+    [nodes, pendingCollectionIds, base, extraConflictIds, orderConflicts]
   )
   // Quem mexeu em cada item — "novo no GitHub" e "apagado aqui" aparecem
   // iguais num diff de duas vias, e pedem decisões opostas.
@@ -818,8 +826,6 @@ export function SyncDiffDialog({
   const startFilter = (): DiffFilter => ({ ...NO_FILTER, conflictsOnly: initialConflictsOnly })
   const [filter, setFilter] = useState<DiffFilter>(startFilter)
 
-  // Diff novo (ou aberto por outro motivo): seleção e filtro recomeçam.
-  const openKey = `${diffKey}#${initialConflictsOnly}`
   // Resultado do último Auto merge (null = não rodou neste diff).
   const [auto, setAuto] = useState<AutoMergeState | null>(null)
   const [autoBanner, setAutoBanner] = useState(false)
@@ -829,7 +835,9 @@ export function SyncDiffDialog({
   const [autoExtras, setAutoExtras] = useState<OverrideMap>({})
   // Do "Merge" à mão: campos juntados dos dois lados e os que não deu pra
   // juntar (destacados no detalhe). Some quando o item volta a Mine/GitHub.
-  const [mergeMarks, setMergeMarks] = useState<Record<string, { combined: string[]; conflicts: string[] }>>({})
+  // `open`: desses, os sem editor de três painéis (URL, headers…) que ainda
+  // esperam a pessoa escolher um lado ou editar — o Apply espera também.
+  const [mergeMarks, setMergeMarks] = useState<Record<string, { combined: string[]; conflicts: string[]; open: string[] }>>({})
   // Editor de três painéis: as caixinhas marcadas em cada campo (chave
   // `nodeId|campo`) e quantos conflitos ficaram sem decisão. Sem entrada
   // aqui, as marcas são deduzidas do texto (inferPicks).
@@ -837,9 +845,27 @@ export function SyncDiffDialog({
   // Campos cujo resultado foi editado à mão (as caixinhas deixam de valer).
   const [manualFields, setManualFields] = useState<Set<string>>(new Set())
 
-  const [appliedKey, setAppliedKey] = useState(openKey)
-  if (appliedKey !== openKey) {
-    setAppliedKey(openKey)
+  // Texto das caixas de resultado, por nó e campo. Guardado como TEXTO, não
+  // como valor: enquanto o JSON está pela metade ele não converte, e perder o
+  // que foi digitado a cada tecla inválida tornaria a edição inviável.
+  const [drafts, setDrafts] = useState<Record<string, Record<string, string>>>({})
+  // Itens com "Merge" esperando a versão da última sincronização. Editar um
+  // campo ou escolher um lado nesse meio-tempo cancela o preenchimento —
+  // vale o que a pessoa fez.
+  const pendingMerges = useRef(new Set<string>())
+  // Conflitos em que a pessoa escolheu um lado (inclusive Minha, que já é
+  // como o item começa). Sem todos decididos, o Apply não sai.
+  const [decided, setDecided] = useState<ReadonlySet<string>>(new Set())
+  const markDecided = (nodeIds: string[]) => setDecided(prev => new Set([...prev, ...nodeIds]))
+
+  // Cada abertura (ou comparação nova) recomeça do zero. Pelos próprios nós,
+  // e não só pelos ids: depois de cancelar, os mesmos itens podem voltar com
+  // outro conteúdo do GitHub, e a decisão antiga não vale pra ele.
+  const [shown, setShown] = useState({ open, nodes, initialConflictsOnly })
+  if (shown.open !== open || shown.nodes !== nodes || shown.initialConflictsOnly !== initialConflictsOnly) {
+    setShown({ open, nodes, initialConflictsOnly })
+    setDrafts({})
+    setDecided(new Set())
     setSelected(defaultSelection(nodes, conflicts))
     setFilter(startFilter())
     setAuto(null)
@@ -868,6 +894,8 @@ export function SyncDiffDialog({
   // feitas sobre as MESMAS versões do campo (as daqui e do GitHub): se uma
   // mudou desde a prévia, a edição já não vale. Saem do store só ao aplicar.
   useEffect(() => {
+    // Um Merge da abertura anterior, ainda carregando, não entra nesta.
+    pendingMerges.current.clear()
     if (!open) return
     const byId = new Map(nodes.map(n => [n.id, n]))
     const prepared = preparedEditsFor(workspace, (id, fieldName) => {
@@ -899,18 +927,9 @@ export function SyncDiffDialog({
       return next
     })
     setFocusedId(ids[0])
-    // Uma vez por abertura (openKey muda a cada comparação nova).
+    // Uma vez por abertura — quando o estado recomeça, acima.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, openKey])
-
-  // Texto das caixas de resultado, por nó e campo. Guardado como TEXTO, não
-  // como valor: enquanto o JSON está pela metade ele não converte, e perder o
-  // que foi digitado a cada tecla inválida tornaria a edição inviável.
-  const [drafts, setDrafts] = useState<Record<string, Record<string, string>>>({})
-  // Itens com "Merge" esperando a versão da última sincronização. Editar um
-  // campo ou escolher um lado nesse meio-tempo cancela o preenchimento —
-  // vale o que a pessoa fez.
-  const pendingMerges = useRef(new Set<string>())
+  }, [open, nodes, initialConflictsOnly])
 
   /** Esquece as marcas do editor de três painéis — elas voltam a ser deduzidas do texto. */
   const dropFieldMarks = (keyMatches: (key: string) => boolean) => {
@@ -964,6 +983,14 @@ export function SyncDiffDialog({
   /** `false` = não deu pra editar (item em Mine sem poder virar Merge). */
   const editField = (node: DiffNode, field: string, text: string | undefined): boolean => {
     if (choiceOf(node.id) !== 'mine' || drafts[node.id]) {
+      markDecided([node.id])
+      const marks = mergeMarks[node.id]
+      if (marks?.open.includes(field)) {
+        // "Usar GitHub" é escolha também: fica como texto, senão o item
+        // sairia do Merge com os outros campos ainda por decidir.
+        text ??= formatFieldValue(field, node.fields.find(f => f.field === field)?.remote)
+        setMergeMarks(prev => ({ ...prev, [node.id]: { ...marks, open: marks.open.filter(f => f !== field) } }))
+      }
       setDraft(node.id, field, text)
       return true
     }
@@ -1031,6 +1058,7 @@ export function SyncDiffDialog({
   }
   const choose = (nodeIds: string[], side: 'mine' | 'github') => {
     clearDrafts(nodeIds)
+    markDecided(nodeIds)
     setSelected(prev => {
       const next = new Set(prev)
       for (const id of nodeIds) {
@@ -1097,7 +1125,8 @@ export function SyncDiffDialog({
     if (Object.keys(picksNow).length) setFieldPicks(prev => ({ ...prev, ...picksNow }))
     setDrafts(prev => (prev[node.id] ? prev : { ...prev, [node.id]: fields }))
     if (Object.keys(extras).length) setAutoExtras(prev => ({ ...prev, [node.id]: extras }))
-    setMergeMarks(prev => ({ ...prev, [node.id]: { combined: prefill.combined, conflicts: prefill.conflicts } }))
+    const open = prefill.conflicts.filter(field => isEditableField(field) && !picksNow[markKey(node.id, field)])
+    setMergeMarks(prev => ({ ...prev, [node.id]: { combined: prefill.combined, conflicts: prefill.conflicts, open } }))
   }
 
   // Quem mexeu no GitHub, e quando — pela collection raiz do item focado
@@ -1202,7 +1231,9 @@ export function SyncDiffDialog({
       const [nodeId, field] = key.split('|')
       const draft = drafts[nodeId]?.[field]
       return choiceOf(nodeId) === 'merged' && draft !== undefined ? acc + conflictMarkerCount(draft) : acc
-    }, 0)
+    }, 0) +
+    // Campos sem o editor (URL, headers…) ainda sem escolha no Merge.
+    Object.entries(mergeMarks).reduce((acc, [id, marks]) => (choiceOf(id) === 'merged' ? acc + marks.open.length : acc), 0)
   const focused = nodes.find(n => n.id === focusedId) ?? null
 
   // Trechos do editor de três painéis, por campo de texto do item aberto.
@@ -1265,8 +1296,18 @@ export function SyncDiffDialog({
   // "Conflitos" = o que pede decisão: fora o que é só seu (origem "here"),
   // que já fica em Minha e segue no push sem perguntar nada.
   const decisionIds = useMemo(
-    () => new Set([...conflicts].filter(id => statuses.get(id)?.origin !== 'here')),
-    [conflicts, statuses]
+    () => {
+      const byId = new Map(nodes.map(n => [n.id, n]))
+      return new Set([...conflicts].filter(id => {
+        if (orderConflicts.has(id)) return true
+        const node = byId.get(id)
+        // Pasta que só VOCÊ reordenou: a base diz isso, o hash do item não.
+        if (node?.fields.length && node.fields.every(f => f.field === 'order') &&
+          orderDecision(base, id, node.local?.item, node.remote?.item) === 'local') return false
+        return statuses.get(id)?.origin !== 'here'
+      }))
+    },
+    [conflicts, statuses, orderConflicts, nodes, base]
   )
   // Depois do Auto merge, "Conflitos" passa a ser só o que ele não resolveu.
   const pendingDecisionIds = useMemo(() => {
@@ -1276,6 +1317,30 @@ export function SyncDiffDialog({
       return !resolution || resolution.kind === 'conflict'
     }))
   }, [auto, decisionIds])
+  // Conflitos que ninguém decidiu: o Apply espera por eles. Antes saíam com
+  // a versão daqui (o começo de todo conflito) só de clicar em enviar.
+  // Fora: restaurar um commit (não há conflito com ele), variáveis (fica a
+  // sua, ver envMerge) e, sem base, o que só existe aqui (é novo, só segue).
+  const undecided = new Set(
+    restoreCommit
+      ? []
+      : nodes
+          .filter(n => decisionIds.has(n.id) && n.kind !== 'variable' && (base || n.change !== 'removed'))
+          .map(n => n.id)
+          .filter(id => {
+            if (decided.has(id) || choiceOf(id) === 'merged') return false
+            const resolution = auto?.resolutions.get(id)
+            return resolution?.kind !== choiceOf(id)
+          })
+  )
+  /** A escolha como a tela a mostra: sem decisão, nenhum lado aceso. */
+  const shownChoice = (nodeId: string): Choice => (undecided.has(nodeId) ? 'mixed' : choiceOf(nodeId))
+  const goToUndecided = () => {
+    const [first] = undecided
+    if (!first) return
+    setFilter({ ...NO_FILTER, conflictsOnly: [...undecided].every(id => pendingDecisionIds.has(id)) })
+    setFocusedId(first)
+  }
   const filtering = isFiltering(filter)
   const visible = useMemo(() => applyFilter(nodes, pendingDecisionIds, filter), [nodes, pendingDecisionIds, filter])
   const hidden = nodes.length - visible.length
@@ -1287,6 +1352,7 @@ export function SyncDiffDialog({
   const initialSelection = useMemo(() => defaultSelection(nodes, conflicts), [nodes, conflicts])
   const dirty =
     Object.keys(drafts).length > 0 ||
+    decided.size > 0 ||
     auto !== null ||
     selected.size !== initialSelection.size ||
     [...selected].some(id => !initialSelection.has(id))
@@ -1520,7 +1586,13 @@ export function SyncDiffDialog({
                 // Limpa os merges do que está na lista, como "Tudo GitHub" e
                 // "Tudo meu": senão o item voltava a Minha com o texto do
                 // Merge guardado e invisível, pronto pra voltar num clique.
-                onClick={() => { clearDrafts(visible.map(n => n.id)); setSelected(prev => selectWithin(prev, visible, 'safe', conflicts)) }}
+                // Conflito não tem lado seguro: volta a pedir decisão.
+                onClick={() => {
+                  const ids = new Set(visible.map(n => n.id))
+                  clearDrafts([...ids])
+                  setDecided(prev => new Set([...prev].filter(id => !ids.has(id))))
+                  setSelected(prev => selectWithin(prev, visible, 'safe', conflicts))
+                }}
                 disabled={risk.safe === 0}
                 title={t.safeDefaultsTitle}
                 className="rounded px-2 py-1 text-[10.5px] text-pm-text-secondary hover:bg-pm-hover hover:text-pm-text transition-colors cursor-pointer border-none bg-transparent disabled:opacity-40 disabled:cursor-not-allowed"
@@ -1528,14 +1600,14 @@ export function SyncDiffDialog({
                 {t.safeDefaults}
               </button>
               <button
-                onClick={() => { clearDrafts(visible.map(n => n.id)); setSelected(prev => selectWithin(prev, visible, 'all')) }}
+                onClick={() => choose(visible.map(n => n.id), 'github')}
                 title={t.allGithubTitle}
                 className="rounded px-2 py-1 text-[10.5px] text-pm-text-secondary hover:bg-pm-hover hover:text-pm-text transition-colors cursor-pointer border-none bg-transparent"
               >
                 {t.allGithub}
               </button>
               <button
-                onClick={() => { clearDrafts(visible.map(n => n.id)); setSelected(prev => selectWithin(prev, visible, 'none')) }}
+                onClick={() => choose(visible.map(n => n.id), 'mine')}
                 title={t.allMineTitle}
                 className="rounded px-2 py-1 text-[10.5px] text-pm-text-secondary hover:bg-pm-hover hover:text-pm-text transition-colors cursor-pointer border-none bg-transparent"
               >
@@ -1672,7 +1744,9 @@ export function SyncDiffDialog({
                       {/* A collection inteira de uma vez. Misturado = nenhum
                           dos dois acende; clicar põe tudo daquele lado. */}
                       <ChoiceToggle
-                        choice={state === 'all' ? 'github' : state === 'none' ? 'mine' : 'mixed'}
+                        choice={
+                          state === 'partial' || rootNodes.some(n => undecided.has(n.id)) ? 'mixed' : state === 'all' ? 'github' : 'mine'
+                        }
                         onMine={() => choose(nodesOfRoot(visible, rootId).map(n => n.id), 'mine')}
                         onGitHub={() => choose(nodesOfRoot(visible, rootId).map(n => n.id), 'github')}
                       />
@@ -1744,7 +1818,7 @@ export function SyncDiffDialog({
                                   />
                                 )}
                                 <ChoiceToggle
-                                  choice={choiceOf(node.id)}
+                                  choice={shownChoice(node.id)}
                                   onMine={() => choose([node.id], 'mine')}
                                   onGitHub={() => choose([node.id], 'github')}
                                   onMerge={canMerge(node) ? () => startMerge(node) : undefined}
@@ -1863,7 +1937,7 @@ export function SyncDiffDialog({
                     </div>
                     <ChoiceToggle
                       size="md"
-                      choice={choiceOf(focused.id)}
+                      choice={shownChoice(focused.id)}
                       onMine={() => choose([focused.id], 'mine')}
                       onGitHub={() => choose([focused.id], 'github')}
                       onMerge={canMerge(focused) ? () => startMerge(focused) : undefined}
@@ -1890,7 +1964,7 @@ export function SyncDiffDialog({
                         <span>
                           {detail}{' '}
                           <span className="opacity-80">
-                            {{ mine: t.nowMine, github: t.nowGithub, merged: t.nowMerged, mixed: t.nowMine }[choiceOf(focused.id)]}
+                            {{ mine: t.nowMine, github: t.nowGithub, merged: t.nowMerged, mixed: t.nowUndecided }[shownChoice(focused.id)]}
                           </span>
                         </span>
                       </div>
@@ -1978,6 +2052,18 @@ export function SyncDiffDialog({
               {unresolvedCount > 0 && (
                 <span className="text-amber-400"> · {t.mvResolveFirst(unresolvedCount)}</span>
               )}
+              {undecided.size > 0 && (
+                <>
+                  {' · '}
+                  <button
+                    onClick={goToUndecided}
+                    title={t.decideFirstTitle}
+                    className="font-semibold text-amber-400 underline underline-offset-2 hover:text-amber-300 cursor-pointer"
+                  >
+                    {t.decideFirst(undecided.size)}
+                  </button>
+                </>
+              )}
             </span>
           )}
           <div className="flex items-center gap-2">
@@ -2016,12 +2102,14 @@ export function SyncDiffDialog({
                     })
                 )
               }}
-              disabled={errorCount > 0 || unresolvedCount > 0}
+              disabled={errorCount > 0 || unresolvedCount > 0 || undecided.size > 0}
               title={
                 errorCount > 0
                   ? t.fixJsonFirst(errorCount)
                   : unresolvedCount > 0
                   ? t.mvResolveFirst(unresolvedCount)
+                  : undecided.size > 0
+                  ? t.decideFirst(undecided.size)
                   : isPush
                   ? summary.selected === 0
                     ? t.pushMineTitle

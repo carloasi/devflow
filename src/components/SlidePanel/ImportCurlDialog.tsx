@@ -95,6 +95,10 @@ export function ImportCurlDialog({ open, onClose, onImport }: ImportCurlDialogPr
 
         {error && <p className="text-[12px] text-red-400">{error}</p>}
 
+        {preview?.warnings.map(warning => (
+          <p key={warning} className="text-[12px] text-amber-500">{warning}</p>
+        ))}
+
         {preview && (
           <div className="rounded-md border border-pm-border bg-pm-hover p-3 text-[12px]">
             <div className="mb-2 flex items-center gap-2">

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import type { Environment } from '@/app/types/Environment';
-import { discardEnvironmentChange, discardLocalChange, itemText, namePathIn } from './discardChange';
+import { discardEnvironmentChange, discardEverything, discardLocalChange, itemText, namePathIn } from './discardChange';
 import { buildSyncOverview, withContentPreviews } from './syncOverview';
 import { rebaseCollections } from './rebase';
 import { nodeHashes } from '@/lib/syncBase';
@@ -16,6 +16,31 @@ const req = (id: string, url = '/x', body = ''): CollectionItem => ({
 const folder = (id: string, items: CollectionItem[]): CollectionItem => ({ id, name: id, type: 'folder', item: items });
 const ids = (tree: CollectionItem[]): string[] =>
   tree.flatMap(i => [i.id, ...(i.item ? ids(i.item) : [])]);
+
+describe('discardEverything', () => {
+  it('fica igual ao GitHub, e continua o que é só desta máquina', () => {
+    const value = (key: string, v: string) => ({ key, value: v, type: 'default', enabled: true });
+    const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJh';
+    const remote = {
+      collections: [folder('A', [req('a1'), req('apagada')]), folder('B', [req('b1')])],
+      environments: [{ id: 'e', name: 'Dev', values: [value('url', 'github'), value('token', '')] }],
+    };
+    const next = discardEverything(
+      {
+        collections: [folder('B', [{ ...req('b1', '/minha'), starred: true }]), folder('Nova', [req('n')]), folder('A', [req('a1'), req('criada')])],
+        environments: [
+          { id: 'meu', name: 'Meu', values: [] },
+          { id: 'e', name: 'Dev', color: 3, isDirty: true, values: [value('url', 'minha'), value('token', jwt), value('nova', '1')] },
+        ],
+      },
+      remote
+    );
+    expect(next.collections).toEqual([folder('B', [{ ...req('b1'), starred: true }]), remote.collections[0]]);
+    expect(next.environments).toEqual([
+      { id: 'e', name: 'Dev', color: 3, isDirty: false, values: [value('url', 'github'), value('token', jwt)] },
+    ]);
+  });
+});
 
 describe('discardLocalChange', () => {
   const remote = [folder('Settings', [folder('FiltersIp', [req('ListFilters')]), req('Other', '/other')])];

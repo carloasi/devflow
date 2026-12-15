@@ -5,9 +5,10 @@ import { storeGet, storeSet } from '@/lib/tauriStore';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { toast } from 'sonner';
 import type { OnMount, Monaco } from '@monaco-editor/react';
+import '@/lib/monacoLoader';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import dynamic from 'next/dynamic';
-import {  Globe,  X,  ChevronDown,  ChevronUp,  Download,  Send,  Plus,  Copy,  Check, AlertTriangle, Folder, CheckCircle2, XCircle, Settings, Rows2, Columns2, PanelLeft, Save, Code2, MoreHorizontal, Trash2, Clock, Database, ExternalLink, Info, Terminal, Search, History, ChevronsDownUp, ChevronsUpDown, FilePlus2, Pin, PinOff, Sparkles, CopyCheck,} from 'lucide-react';
+import {  Globe,  X,  ChevronDown,  ChevronUp,  Download,  Send,  Plus,  Copy,  Check, AlertTriangle, Folder, CheckCircle2, XCircle, Settings, Rows2, Columns2, PanelLeft, Save, Code2, MoreHorizontal, Trash2, Clock, Database, ExternalLink, Info, Terminal, ListChecks, Search, History, ChevronsDownUp, ChevronsUpDown, FilePlus2, Pin, PinOff, Sparkles, CopyCheck,} from 'lucide-react';
 import { getCurrentWindow, currentMonitor } from '@tauri-apps/api/window';
 import {
   DropdownMenu,
@@ -28,11 +29,19 @@ import { useAppZoom } from '@/lib/useAppZoom';
 import type { SnippetRequest } from '@/lib/codeSnippets';
 import { ZoomControl } from '@/components/ZoomControl';
 import { useMcpServer } from '@/mcp/useMcpServer';
+import type { McpCallEntry } from '@/mcp/mcpCallLog';
+import { buildDocsPrompt } from '@/lib/docsPrompt';
+import { getLanguage } from '@/lib/i18n/language';
 import { McpStatusIndicator } from './McpStatusIndicator';
+import { TabMergeNotice } from './TabMergeNotice';
+import { TestFailureDiff } from './TestFailureDiff';
+import { requestScriptReveal } from './scriptRevealStore';
+import { findTestInScripts } from '@/lib/testLocation';
 import { McpContext } from '@/mcp/mcpTools';
-import { moveItem as moveTreeItem } from '@/mcp/treeEdit';
+import { moveItem as moveTreeItem, replaceNodeFields } from '@/mcp/treeEdit';
+import { rememberMergeBase, tabsAfterScriptWrite } from '@/lib/mcpMergeBase';
 import { isSessionToken, withoutSessionTokens } from '@/lib/jwt';
-import { expectedBehaviorTests, withExpectedBehavior } from '@/lib/exampleExpectations';
+import { errorCodesOf, expectedBehaviorTests, expectedResponseTests, replaceExpectedBehavior, withExpectedBehavior, withExpectedResponse } from '@/lib/exampleExpectations';
 import { useClaudeChat } from '@/claude/useClaudeChat';
 import { ClaudeChatPanel } from '@/claude/ClaudeChatPanel';
 import { useExtensionHost } from '@/extensions/useExtensionHost';
@@ -44,55 +53,41 @@ import { Tab } from '@/app/types/Tab';
 import { sanitizeJsonBodyForSend } from '@/lib/sanitizeJsonBody';
 import { buildRequestHeaders, requestHasBody } from '@/lib/defaultHeaders';
 import { resolveAfterPreRequest } from '@/lib/preRequestResolution';
-import { ExampleResponseEditor, STATUS_TEXT } from './ExampleResponseEditor';
+import { resolveVariables } from '@/lib/resolveVariables';
+import { buildGraphQLRequestBody } from '@/lib/graphqlBody';
+import { ExampleResponseEditor } from './ExampleResponseEditor';
+import { statusText } from '@/lib/httpStatus';
+import { responseFile } from '@/lib/responseFile';
 import { normalizeExampleLanguage } from '@/lib/exampleLanguage';
 import { prettyBodyPreservingTemplates } from './CollectionRunner/payloadOverride';
 import { listen } from '@tauri-apps/api/event';
 import { GrpcRequestPanel } from './Grpc/GrpcRequestPanel';
 import { GrpcResponsePanel } from './Grpc/GrpcResponsePanel';
-import { GrpcCallResult, GrpcMethodKind, GrpcStreamEvent, GrpcStreamState, emptyGrpcRequest } from '@/app/types/Grpc';
+import { GrpcCallResult, GrpcMethodKind, GrpcRequestData, GrpcStreamEvent, GrpcStreamState, emptyGrpcRequest } from '@/app/types/Grpc';
 import { TestResult } from '@/app/types/TestResult';
 
-// Campos "editáveis" de uma request que participam do undo/redo (Ctrl+Z).
-// Deliberadamente excluímos response/testResults/isDirty/activeRequestTab —
-// undo deve mexer só no conteúdo da request, não em navegação/resultados.
-type TabSnapshot = Pick<Tab,
-  'name' | 'method' | 'urlInput' | 'requestBodyValue' | 'bodyType' |
-  'requestHeadersValue' | 'auth' | 'queryParams' | 'params' | 'scripts' | 'disabledDefaultHeaders' |
-  'exampleDraft' | 'grpc'
->;
-
-// 'requestBodyValue' e 'scripts' ficam de FORA: os dois só são editados
-// dentro do Monaco, que já tem seu próprio undo/redo nativo (ver o motivo
-// completo em getHistoryKeys/tabHistoryKeys.ts — a mesma dupla fica fora de
-// lá também, e por aquele lado é o que faz essas chaves nem chegarem a
-// empurrar um passo de histórico).
-const SNAPSHOT_KEYS: (keyof TabSnapshot)[] = [
-  'name', 'method', 'urlInput', 'bodyType',
-  'requestHeadersValue', 'auth', 'queryParams', 'params', 'disabledDefaultHeaders',
-  'exampleDraft', 'grpc',
-];
-
-function extractSnapshot(tab: Tab): TabSnapshot {
-  const snap = {} as TabSnapshot;
-  for (const key of SNAPSHOT_KEYS) {
-    (snap as any)[key] = (tab as any)[key];
-  }
-  // Clona para não guardar referência que pode ser mutada depois.
-  return JSON.parse(JSON.stringify(snap));
-}
 import { CollectionRunnerPanel } from '@/components/CollectionRunner/CollectionRunnerPanel';
 import { LoadTestPanel } from '@/components/LoadTest/LoadTestPanel';
 import { CollectionItem, ExampleData } from '@/app/types/CollectionItem';
 import { CurlModal } from './SlidePanel/CurlModal';
-import { buildFinalUrl } from '@/components/helper/buildFinalUrl';
+import { buildRequestUrl, disabledParamsToSave, mergeParamsFromUrl, savedQueryParams } from '@/components/helper/buildFinalUrl';
+import { formattedJsonBody, responseText } from '@/lib/responseText';
+import { diagnoseError, validateResolvedUrl } from '@/lib/resolvedUrl';
+import { closeSavedStreams } from '@/lib/grpcStream';
+import { HIDDEN_VALUE, isSecretVariable } from '@/mcp/redactSecrets';
+
+// O valor que um script apagou, no aviso do console: o get_console_logs do
+// MCP entrega o console ao agente, e um token apagado já não está no
+// environment pra ser reconhecido como segredo lá — mascara aqui.
+const lostValueText = (key: string, previous: string) => (isSecretVariable(key, previous) ? HIDDEN_VALUE : previous);
 import { QueryParam } from '@/app/types/QueryParam';
 import { UrlInputWithVariables } from '@/components/Url-components/UrlInputWithVariables';
 import { TabBar } from './TabBar';
 import { MethodDropdown } from './Url-components/MethodDropdown';
 import { TitleBar } from './TitleBar';
-import GitHubSync, { GitHubSyncHandle, type ReviewScope } from './GitHubStorageClient';
+import GitHubSync, { GitHubSyncHandle, type ReviewScope, type FetchedVersions } from './GitHubStorageClient';
 import { ImportResult, usePostmanImport } from './usePostmanImport';
+import { workspaceRemotePath } from '@/lib/githubDirectory';
 import { ParsedCurlRequest } from '@/lib/curlParser';
 import { ImportCurlDialog } from './SlidePanel/ImportCurlDialog';
 import { RequestErrorScreen } from './RequestErrorScreen';
@@ -102,12 +97,17 @@ import { SettingsModal } from './Settings/SettingsModal';
 import { loadCurrentSessionId, loadTabSessions, saveCurrentSessionId, saveTabSessions } from '@/lib/tabSessionsStore';
 import { loadTabs, saveTabs, loadTabGroups, saveTabGroups, loadActiveTabId, saveActiveTabId } from '@/lib/tabsStore';
 import { getTabDraft, removeTabDraft, removeTabDrafts } from '@/storage/tabDraftsStore';
+import { openSecureLocal } from '@/storage/secureLocal';
 import { EditableTitle } from './EditableTitle.';
 import EnvironmentSelector from './EnvironmentSelector';
 import { loadActiveEnvironmentId, saveActiveEnvironmentId } from '@/lib/activeEnvironmentStore';
 import { buildEnvMap } from '@/lib/envMap';
+import { urlToCopy, COPY_URL_TITLE } from '@/lib/copyUrl';
+import { curlToTabFields, isBlankRequestTab } from '@/lib/curlToTab';
 import { parseScriptError } from '@/lib/scriptError';
-import { getHistoryKeys } from '@/lib/tabHistoryKeys';
+import { changesBody, getHistoryKeys, isContentUpdate, renameInHistory } from '@/lib/tabHistoryKeys';
+import { extractSnapshot, forgetHistory, stepHistory, type TabSnapshot } from '@/lib/tabUndo';
+import { isRequestShortcut, undoShortcut } from '@/lib/requestShortcuts';
 import { GitHubConflictError } from './GitHubStorageClient';
 import { changedFieldLabels, describeChanges } from '@/lib/unsavedChanges';
 import { stripTabsForSession, sameSessionTabs } from '@/lib/tabSessions';
@@ -137,13 +137,15 @@ import type { ChangeDetail, RebaseResult } from '@/lib/sync/rebase';
 import type { EnvRebaseResult } from '@/lib/sync/envMerge';
 import type { FileShas } from '@/lib/remoteVersions';
 import { pruneEmptyGroups, type TabGroup } from '@/lib/tabGroups';
+import { canPlaceInFolder, cycleTabId, expandGroupOfTab, neighborAfterClose, placedRequestId, splitCloseAfterSave, splitNeverSaved, tabAfterPlacing } from '@/lib/tabClose';
 import { applySelectedChanges } from '@/lib/applyDiff';
 import { diffEnvironments, applyEnvironmentChanges } from '@/lib/environmentDiff';
 import { nodeHashes, recordSyncBase, loadSyncBase, clearSyncBase, reviewedBase, matchesSyncBase, adoptedRemoteBase, pendingChanges as pendingChangesSince, type NodeHashes } from '@/lib/syncBase';
 import type { PendingDetail } from '@/components/collection-tree/CollectionTree';
-import { applyRemoteMoves, rebaseCollections } from '@/lib/sync/rebase';
+import { applyReview, movedConflicts, rebaseCollections } from '@/lib/sync/rebase';
 import { buildRemoteChangePreview, commitChangeItems, detailItems } from '@/lib/sync/remoteChangeAlert';
 import { reloadedTab, tabsAfterSync } from '@/lib/sync/openTabsRefresh';
+import { editedSince, sessionBases, sessionTabsOnTree } from '@/lib/openTabContent';
 import { mergeTabSave } from '@/lib/sync/tabSaveMerge';
 import { acquireSyncLock, acquireSyncLockQueued, holdsSyncLock, releaseSyncLock, SYNC_BUSY_MESSAGE, syncLockHolder, syncWaitMessage } from '@/lib/sync/syncLock';
 
@@ -171,13 +173,13 @@ import { sameContent } from '@/lib/canonicalCompare';
 import { exampleNameFor } from '@/lib/exampleName';
 import { withLocalOnlyValues } from '@/lib/sync/pulledEnvironments';
 import { buildSyncOverview, namePathTo, withContentPreviews, type SyncOverview } from '@/lib/sync/syncOverview';
-import { discardEnvironmentChange, discardLocalChange } from '@/lib/sync/discardChange';
+import { discardEnvironmentChange, discardEverything, discardLocalChange } from '@/lib/sync/discardChange';
 import { GitHubRateLimitError } from '@/lib/sync/githubStorage';
 import { envPendingAfterDiscard, pendingAfterDiscard, pendingIdsToKeepLocal, pushVoidsUndo, remoteRenameFailure, undoDecision } from '@/lib/sync/workspaceSyncState';
 import { asCancelled, SyncCancelledError, isSyncCancelRequested, requestSyncCancel, resetSyncCancel, SYNC_CANCELLED_MESSAGE, throwIfSyncCancelled, captureSyncStatus, withoutActions, markResumeAfterReview, openSyncCenter, reportSyncStatus, setKnownConflicts, setSyncCenterBusy, takeResumeAfterReview, type SyncAction, type SyncActionResult, type SyncActionScope, type SyncCenterTab } from '@/lib/sync/syncCenterStore';
 import { SyncCenter } from '@/components/SyncCenter/SyncCenter';
-import { isInSubtree, withSubtreeFrom } from '@/lib/sync/subtreePush';
-import { adoptedRemoteEnvBase, ENV_BASE_PREFIX, environmentHashes, envVarsPrefix, rebaseEnvironments, remoteEnvIdAdoption } from '@/lib/sync/envMerge';
+import { isInSubtree, movedAcrossCollections, withSubtreeFrom } from '@/lib/sync/subtreePush';
+import { adoptedRemoteEnvBase, ENV_BASE_PREFIX, environmentHashes, envVarsPrefix, rebaseEnvironments, remoteEnvIdAdoption, withNamesAndDisabled } from '@/lib/sync/envMerge';
 
 // Grava na base o que o merge automático do push acabou de trazer pra cá
 // (ver adoptedRemoteBase / adoptedRemoteEnvBase).
@@ -187,7 +189,7 @@ async function recordAdoptedBase(workspace: string, adopted: { hashes: NodeHashe
 }
 import type { OverrideMap } from '@/lib/diffFields';
 import { SyncDiffDialog } from '@/components/SyncDiff/SyncDiffDialog';
-import { pushResponseHistory, getResponseHistory, toApiResponse, enforceHistoryBudget, ResponseHistoryEntry } from '@/storage/responseHistoryStore';
+import { pushResponseHistory, getResponseHistory, loadResponseHistory, historyEntryUpdates, isOmittedBody, ResponseHistoryEntry } from '@/storage/responseHistoryStore';
 import {
   createWorkspace as createWorkspaceStore,
   deleteWorkspace as deleteWorkspaceStore,
@@ -197,6 +199,7 @@ import {
   WorkspaceInfo,
 } from '@/storage/workspaceStore';
 import WorkspaceSelector from './WorkspaceSelector';
+import { McpApprovalDialog } from './McpApprovalDialog';
 import { DevFlowFullScreenLoader, DevFlowLoader, DevFlowSpinner } from '@/components/helper/DevFlowLoader';
 import { Environment } from '@/app/types/Environment';
 
@@ -241,7 +244,7 @@ type ConsoleLogLevel = 'log' | 'info' | 'warn' | 'error';
 // 'script'   = exceção ou erro de pre-request/post-response script
 // 'system'   = validação local (URL inválida, JSON de variáveis do GraphQL
 //              inválido, etc) — não chegou a bater no servidor nem rodar script
-type ConsoleLogSource = 'response' | 'script' | 'system';
+type ConsoleLogSource = 'response' | 'script' | 'system' | 'mcp';
 
 interface ConsoleLogEntry {
   id: string;
@@ -271,23 +274,6 @@ function firstLine(text: string): string {
 const COLLECTIONS_STORAGE_KEY = 'postman_clone_collections';
 
 
-const CONTENT_TYPE_MAP = [
-  { match: 'application/json',             ext: 'json', label: 'JSON',  binary: false },
-  { match: 'text/html',                    ext: 'html', label: 'HTML',  binary: false },
-  { match: 'text/xml',                     ext: 'xml',  label: 'XML',   binary: false },
-  { match: 'application/xml',              ext: 'xml',  label: 'XML',   binary: false },
-  { match: 'text/csv',                     ext: 'csv',  label: 'CSV',   binary: false },
-  { match: 'text/plain',                   ext: 'txt',  label: 'Text',  binary: false },
-  { match: 'application/zip',              ext: 'zip',  label: 'ZIP',   binary: true  },
-  { match: 'application/x-zip',            ext: 'zip',  label: 'ZIP',   binary: true  },
-  { match: 'application/x-zip-compressed', ext: 'zip',  label: 'ZIP',   binary: true  },
-  { match: 'application/octet-stream',     ext: 'zip',  label: 'ZIP',   binary: true  },
-  { match: 'application/pdf',              ext: 'pdf',  label: 'PDF',   binary: true  },
-  { match: 'image/png',                    ext: 'png',  label: 'PNG',   binary: true  },
-  { match: 'image/jpeg',                   ext: 'jpg',  label: 'JPEG',  binary: true  },
-] as const;
-
-
 async function getSslVerification(): Promise<boolean> {
   return await invoke('get_ssl_verification');
 }
@@ -296,158 +282,14 @@ async function setSslVerification(value: boolean): Promise<void> {
   await invoke('set_ssl_verification', { value });
 }
 
+// Uma regra só pro Send e o Runner (lib/resolveVariables): várias passadas
+// (variável dentro de variável) e as dinâmicas {{$guid}}, {{$timestamp}}…
 function replaceWithEnv(text: string, env: Record<string, string>): string {
-  if (!text) return '';
-
-  // Várias passadas — cobre variável cujo valor referencia OUTRA variável
-  // (ex: {{baseUrl}} = "{{protocol}}://api.exemplo.com"), senão a segunda
-  // camada ficava sem traduzir e vazava um "{{protocol}}" literal pra URL
-  // final. Limite de passadas evita loop infinito em referência circular
-  // (ex: varA = "{{varB}}" e varB = "{{varA}}").
-  let result = text;
-  const MAX_PASSES = 10;
-
-  for (let i = 0; i < MAX_PASSES; i++) {
-    let changed = false;
-
-    result = result.replace(/\{\{(.*?)\}\}/g, (match, key) => {
-      const trimmedKey = key.trim();
-      if (!(trimmedKey in env)) return match;
-      changed = true;
-      return env[trimmedKey];
-    });
-
-    if (!changed) break;
-  }
-
-  return result;
+  return resolveVariables(text, env);
 }
 
-function replaceUrlParams(url: string, params: QueryParam[]): string {
-  if (!url) return '';
-  return url.replace(/:([a-zA-Z0-9_]+)/g, (match, name) => {
-    const found = params.find(p => p.key === name);
-    return found ? found.value : match;
-  });
-}
-
-// decodeURIComponent lança URIError em "% malformado" — mesmo fallback usado
-// em ParamsTab.tsx.
-function safeDecodeURIComponentPL(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
-// Extrai a query string da URL pro array `queryParams` — mesma lógica do
-// sync "URL -> QUERY PARAMS" do ParamsTab.tsx, mas usada aqui pra manter
-// `queryParams` sempre em dia com a barra de URL principal, que fica
-// montada o tempo todo (diferente do ParamsTab, que só existe enquanto a
-// aba Params está selecionada). Sem isso, editar a URL com outra sub-aba
-// aberta (Headers, Body...) deixava `queryParams` desatualizado, e como
-// buildFinalUrl usa esse array como fonte de verdade pra montar a URL
-// final, a query string inteira sumia ao copiar/enviar/gerar cURL.
-function parseQueryParamsFromUrl(url: string): QueryParam[] {
-  const queryString = url.split('?')[1];
-  if (!queryString) return [];
-
-  return queryString
-    .split('&')
-    .filter(Boolean)
-    .map((item) => {
-      const [rawKey = '', rawValue = ''] = item.split('=');
-      return {
-        id: crypto.randomUUID(),
-        key: safeDecodeURIComponentPL(rawKey),
-        value: safeDecodeURIComponentPL(rawValue),
-        enabled: true,
-      };
-    });
-}
-
-// Se `queryParams` estiver vazio mas a URL já tiver query string, o array
-// provavelmente está desatualizado (ex: aba salva/importada antes de existir
-// o sync automático da URL principal — ver parseQueryParamsFromUrl acima),
-// e não vazio de propósito. Usada nos pontos que só LEEM o estado pra montar
-// a URL final (enviar, copiar, gerar cURL) — nunca em updateQueryParams,
-// que reflete uma edição de verdade do usuário na aba Params (aí o array
-// tem que mandar, mesmo que fique menor).
-function getEffectiveQueryParams(urlInput: string, queryParams: QueryParam[]): QueryParam[] {
-  if (queryParams.length > 0) return queryParams;
-  return parseQueryParamsFromUrl(urlInput || '');
-}
-
-// O RequestBodySelector guarda o body de uma aba GraphQL como um único JSON
-// serializado ({ query, variables }), com `variables` em formato de STRING
-// bruta (pra preservar o que o usuário digitou). Aqui a gente extrai essas
-// duas partes de volta a partir desse texto interno.
-function extractGraphQLParts(raw: string): { query: string; variables: string } {
-  if (!raw || !raw.trim()) return { query: '', variables: '{}' };
-  try {
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.query === 'string') {
-      const variables =
-        typeof parsed.variables === 'string'
-          ? parsed.variables
-          : parsed.variables !== undefined
-          ? JSON.stringify(parsed.variables)
-          : '{}';
-      return { query: parsed.query, variables };
-    }
-  } catch {
-    // não era JSON - cai no fallback abaixo
-  }
-  return { query: raw, variables: '{}' };
-}
-
-// Monta o payload real que vai na rede: resolve variáveis de ambiente na query
-// e nas variables, parseia as variables pra um objeto JSON de verdade (o
-// protocolo GraphQL-over-HTTP exige `variables` como objeto, não string) e
-// serializa tudo em `{ query, variables }`. Lança erro se o JSON de variables
-// for inválido, pra quem chama decidir como avisar o usuário.
-function buildGraphQLRequestBody(raw: string, envMap: Record<string, string>): string {
-  const { query, variables } = extractGraphQLParts(raw);
-  const resolvedQuery = replaceWithEnv(query, envMap);
-  const resolvedVariablesRaw = replaceWithEnv(variables, envMap).trim();
-
-  let variablesObj: unknown = {};
-  if (resolvedVariablesRaw) {
-    try {
-      variablesObj = JSON.parse(sanitizeJsonBodyForSend(resolvedVariablesRaw));
-    } catch {
-      throw new Error('GraphQL Variables contains invalid JSON.');
-    }
-  }
-
-  return JSON.stringify({ query: resolvedQuery, variables: variablesObj });
-}
-
-function getFilenameFromUrl(url: string): string {
-  try {
-    const segments = new URL(url).pathname.split('/').filter(Boolean);
-    return (segments.at(-1) || 'response').replace(/\.[^.]+$/, '');
-  } catch { return 'response'; }
-}
-
-function detectContentType(headers: Record<string, string> = {}) {
-  const ct = (headers['content-type'] || headers['Content-Type'] || '')
-    .toLowerCase().split(';')[0].trim();
-  return (
-    CONTENT_TYPE_MAP.find(({ match }) => ct === match) ??
-    CONTENT_TYPE_MAP.find(({ match }) => ct.includes(match))
-  );
-}
-
-function getStatusText(code: number): string {
-  const map: Record<number, string> = {
-    200: 'OK', 201: 'Created', 204: 'No Content',
-    400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden',
-    404: 'Not Found', 500: 'Internal Server Error',
-  };
-  return map[code] || 'Unknown';
-}
+// Body GraphQL (formato do editor → o que vai na rede): ver lib/graphqlBody,
+// compartilhado com o Collection Runner.
 
 function formatDuration(ms: number): string {
   if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
@@ -468,6 +310,13 @@ function getResponseSize(response: ApiResponse): number {
   if (body == null) return 0;
   const text = typeof body === 'string' ? body : JSON.stringify(body);
   return new TextEncoder().encode(text).length;
+}
+
+/** Linguagem do editor para o body da resposta: HTML, XML e texto não são JSON. */
+function responseLanguage(headers: Record<string, unknown> | undefined, text: string): string {
+  const list = Object.entries(headers ?? {}).map(([key, value]) => ({ key, value: String(value) }));
+  const language = normalizeExampleLanguage(undefined, list, text);
+  return language === 'text' ? 'plaintext' : language;
 }
 
 function applyTabUpdatesToItem(item: CollectionItem, updates: Partial<Tab>): CollectionItem {
@@ -503,6 +352,11 @@ function applyTabUpdatesToItem(item: CollectionItem, updates: Partial<Tab>): Col
   if (updates.requestBodyValue !== undefined) {
     nextRequest.body = updates.requestBodyValue;
   }
+  if (updates.queryParams !== undefined) {
+    const disabled = disabledParamsToSave(updates.queryParams);
+    if (disabled) nextRequest.disabledQueryParams = disabled;
+    else delete nextRequest.disabledQueryParams;
+  }
   if (updates.disabledDefaultHeaders !== undefined) {
     nextRequest.disabledDefaultHeaders = updates.disabledDefaultHeaders;
   }
@@ -535,7 +389,7 @@ function applyTabUpdatesToItem(item: CollectionItem, updates: Partial<Tab>): Col
     ? updates.exampleDraft
     : item.example;
 
-  return {
+  const next: CollectionItem = {
     ...item,
     ...(updates.name !== undefined ? { name: updates.name } : {}),
     ...(updates.method !== undefined
@@ -545,6 +399,13 @@ function applyTabUpdatesToItem(item: CollectionItem, updates: Partial<Tab>): Col
     ...grpcFields,
     ...(item.type === 'example' ? { example: nextExample } : {}),
   };
+  // Docs (aba Docs): vazio tira a chave, em vez de gravar "" no item — assim
+  // o export e o sync não ganham um description vazio em toda request.
+  if (updates.description !== undefined && item.type !== 'example') {
+    if (updates.description.trim()) next.description = updates.description;
+    else delete next.description;
+  }
+  return next;
 }
 
 function updateItemInTree(list: CollectionItem[], tabId: string, updates: Partial<Tab>): CollectionItem[] {
@@ -553,6 +414,28 @@ function updateItemInTree(list: CollectionItem[], tabId: string, updates: Partia
     if (item.item) return { ...item, item: updateItemInTree(item.item, tabId, updates) };
     return item;
   });
+}
+
+/**
+ * A árvore com a aba gravada. `base`: a request de que a aba é cópia, se ela
+ * mudou por baixo da edição (sync, agente); aí junta os dois lados, e `merged`
+ * é o resultado. Os dois mexeram no mesmo campo: não grava.
+ */
+function saveTabOnto(
+  tree: CollectionItem[],
+  tab: Tab,
+  base: CollectionItem | undefined
+): { ok: true; tree: CollectionItem[]; merged?: CollectionItem } | { ok: false; conflicts: string[] } {
+  const theirs = base ? findNodeById(tree, tab.id) : null;
+  if (!base || !theirs) return { ok: true, tree: updateItemInTree(tree, tab.id, tab) };
+  const merge = mergeTabSave({
+    base,
+    mineBase: applyTabUpdatesToItem(base, buildTabFromItem(base)),
+    mine: applyTabUpdatesToItem(base, tab),
+    theirs,
+  });
+  if (!merge.ok) return merge;
+  return { ok: true, tree: replaceItemInTree(tree, tab.id, merge.item), merged: merge.item };
 }
 
 /** A collection sem o nó `id` (o "Receber só este" de um item apagado no GitHub). */
@@ -585,12 +468,16 @@ function createRequestItemFromTab(tab: Tab): CollectionItem {
   return applyTabUpdatesToItem(skeleton, {
     urlInput: tab.urlInput,
     params: tab.params,
+    queryParams: tab.queryParams,
     requestHeadersValue: tab.requestHeadersValue,
     disabledDefaultHeaders: tab.disabledDefaultHeaders,
     requestBodyValue: tab.requestBodyValue,
     bodyType: tab.bodyType,
     auth: tab.auth,
     scripts: tab.scripts,
+    // A doc da aba Docs: sem ela, "Convert to Flow" e salvar uma aba de Try
+    // criavam a request sem a documentação escrita na aba.
+    description: tab.description ?? '',
     ...(tab.protocol === 'grpc' ? { protocol: 'grpc' as const, grpc: tab.grpc } : {}),
   });
 }
@@ -621,44 +508,31 @@ function placeTryTabsAsRequests(
 }
 
 async function saveResponseToFile(response: ApiResponse, urlInput: string) {
-  const disposition = response.headers?.['content-disposition'] || response.headers?.['Content-Disposition'] || '';
-  const filenameMatch = disposition.match(/filename[^;=\n]*=(['"]?)([^\n"';]+)\1/);
-  const dispositionFilename = filenameMatch?.[2]?.trim();
-  const dispositionExt = dispositionFilename?.split('.').pop()?.toLowerCase();
-  const detected  = detectContentType(response.headers);
-  const isZipByName = dispositionExt === 'zip';
-  const isBinary  = isZipByName || (detected !== undefined ? detected.binary : (response.isBinary ?? false));
-  const ext       = dispositionExt ?? detected?.ext ?? (isBinary ? 'zip' : 'txt');
-  const label     = detected?.label ?? 'File';
+  // Binário ou texto é como o envio leu a resposta: o body está em base64 ou não.
+  const { name, ext, label } = responseFile(response.headers, urlInput, response.isBinary);
 
   const { save }                     = await import('@tauri-apps/plugin-dialog');
   const { writeFile, writeTextFile } = await import('@tauri-apps/plugin-fs');
 
-  const defaultName = dispositionFilename ?? `${getFilenameFromUrl(urlInput)}.${ext}`;
   const filePath = await save({
     title: 'Save response',
-    defaultPath: defaultName,
+    defaultPath: name,
     filters: [{ name: label, extensions: [ext] }, { name: 'All files', extensions: ['*'] }],
   });
 
   if (!filePath) return;
 
-  if (isBinary) {
-    const rawBody = response.parsedBody;
-    let bytes: Uint8Array;
-    if (typeof rawBody === 'string') {
-      const binStr = atob(rawBody);
-      bytes = new Uint8Array(binStr.length);
-      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-    } else if (Array.isArray(rawBody)) {
-      bytes = new Uint8Array(rawBody);
-    } else { return; }
+  if (response.isBinary) {
+    const bytes = Uint8Array.from(atob(String(response.parsedBody ?? '')), c => c.charCodeAt(0));
     await writeFile(filePath, bytes);
   } else {
-    const body    = response.parsedBody;
-    const content = body == null ? '' : typeof body === 'string' ? body : JSON.stringify(body, null, 2);
-    await writeTextFile(filePath, content);
+    await writeTextFile(filePath, responseText(response));
   }
+}
+
+function reportSaveError(e: unknown) {
+  console.error('Could not save the response:', e);
+  toast.error('Could not save the response', { description: e instanceof Error ? e.message : String(e) });
 }
 
 interface ImportToastProps {
@@ -869,7 +743,7 @@ function buildTabFromItem(item: CollectionItem): Tab {
     method:              item.method || 'GET',
     urlInput:            item.request?.urlexport?.raw || '',
     params:              normalizedPathParams,
-    queryParams:         [],
+    queryParams:         savedQueryParams(item.request?.urlexport?.raw || '', item.request?.disabledQueryParams),
     requestHeadersValue: normalizedHdr,
     disabledDefaultHeaders: item.request?.disabledDefaultHeaders ?? [],
     requestBodyValue:    item.request?.body || '',
@@ -883,6 +757,7 @@ function buildTabFromItem(item: CollectionItem): Tab {
       type: normalizeAuthType(item.request?.auth?.type),
     } as AuthorizationDetails,
     scripts:      item.request?.scripts || { preRequest: '', postResponse: '' },
+    description:  item.description ?? '',
     response:     null,
     responseTime: 0,
     kind:         isExample ? 'example' : 'request',
@@ -926,9 +801,9 @@ function exampleFromResponse(response: ApiResponse, previewLanguage?: string): E
       ? ''
       : typeof parsedBody === 'string'
         ? parsedBody
-        : JSON.stringify(parsedBody, null, 2);
+        : formattedJsonBody(response) ?? JSON.stringify(parsedBody, null, 2);
   return {
-    status: STATUS_TEXT[response.status] ?? getStatusText(response.status),
+    status: statusText(response.status),
     code: response.status,
     headers: Object.entries(response.headers ?? {}).map(([key, value]) => ({ key, value: String(value), enabled: true })),
     body,
@@ -1127,7 +1002,9 @@ export default function AppLayout() {
   // Envio de item que a revisão dispara no próximo tick (ver handleApplyDiff).
   const deferredPushRef = useRef<Promise<void> | null>(null);
   // O GitHub que a Central leu por último (ver handleSyncDiscard).
-  const lastSyncPeekRef = useRef<{ workspace: string; remoteTree: CollectionItem[]; remoteEnvs: Environment[] } | null>(null);
+  const lastSyncPeekRef = useRef<{
+    workspace: string; remoteTree: CollectionItem[]; remoteEnvs: Environment[]; remoteMarkers: Marker[] | null;
+  } & FetchedVersions | null>(null);
   // Conflito ao enviar um workspace que pode não ser o selecionado agora (menu
   // de workspaces) — guarda o NOME pra saber qual reenviar depois da mescla.
   // (o quarto tipo de reviewPush, acima).
@@ -1136,6 +1013,12 @@ export default function AppLayout() {
     (workspace: string | null) =>
       setReviewPush(prev => (workspace ? { kind: 'workspace', workspace } : prev?.kind === 'workspace' ? null : prev)),
     []
+  );
+  // As pendências do workspace REVISADO, que pode não ser o aberto: sem base,
+  // é por elas que a revisão sabe que o item pode ter mudança sua.
+  const reviewPendingIds = useMemo(
+    () => (pushWorkspaceAfterDiff ? new Set(readPendingPush(pushWorkspaceAfterDiff).collections) : pendingCollectionIds),
+    [pushWorkspaceAfterDiff, pendingCollectionIds]
   );
   // Base local do merge quando o conflito é de OUTRO workspace: `collections`
   // é sempre o workspace SELECIONADO, que pode não ter nada a ver com o que
@@ -1340,25 +1223,26 @@ export default function AppLayout() {
   // o próprio Monaco (foldAll/unfoldAll) via responseEditorInstanceRef.
   const [isResponseBodyCollapsed, setIsResponseBodyCollapsed] = useState(false);
 
-  // Histórico local das últimas 5 respostas desta request (localStorage,
+  // Histórico local das últimas 5 respostas desta request (arquivo cifrado,
   // ver src/storage/responseHistoryStore.ts) — recarrega quando troca de
   // aba ou quando o combobox é aberto.
   const [responseHistory, setResponseHistory] = useState<ResponseHistoryEntry[]>([]);
   useEffect(() => {
-    setResponseHistory(activeTabId ? getResponseHistory(activeTabId) : []);
+    const show = () => setResponseHistory(activeTabId ? getResponseHistory(activeTabId) : []);
+    show();
+    // Na partida o arquivo ainda está abrindo: mostra quando chegar.
+    let alive = true;
+    void loadResponseHistory().then(() => { if (alive) show(); });
+    return () => { alive = false; };
   }, [activeTabId]);
   const refreshResponseHistory = useCallback(() => {
     if (activeTabId) setResponseHistory(getResponseHistory(activeTabId));
   }, [activeTabId]);
-  const handleCopyUrl = useCallback(async () => {
+  const handleCopyUrl = useCallback(async (raw = false) => {
     if (!activeTab?.urlInput) return;
-    // Copia a URL já resolvida — mesma lógica usada pra montar a URL final
-    // do request de verdade (buildSnippetRequest usa o mesmo combo) — em vez de
-    // colar {{placeholders}} sem sentido fora do app.
-    const envMap = buildEnvMap(activeEnv?.values);
-    const effectiveQueryParams = getEffectiveQueryParams(activeTab.urlInput || '', activeTab.queryParams || []);
-    const resolvedUrl = buildFinalUrl(activeTab.urlInput || '', activeTab.params || [], effectiveQueryParams);
-    const finalUrl = replaceWithEnv(replaceUrlParams(resolvedUrl, activeTab.params || []), envMap);
+    // Clique: a URL resolvida, como o Send manda. Shift+clique: o texto da
+    // barra, com as {{variáveis}} (sem levar o valor de um token junto).
+    const finalUrl = urlToCopy(activeTab, activeEnv?.values, raw);
     try {
       await navigator.clipboard.writeText(finalUrl);
       setCopiedUrl(true);
@@ -1366,7 +1250,7 @@ export default function AppLayout() {
     } catch (err) {
       console.error('Failed to copy URL:', err);
     }
-  }, [activeTab?.urlInput, activeTab?.params, activeTab?.queryParams, activeEnv]);
+  }, [activeTab, activeEnv]);
   //const [requestError, setRequestError] = useState<string | null>(null);
   //const [aiDebugResult, setAiDebugResult] = useState<string | null>(null);
   //const [isDebugging, setIsDebugging] = useState(false);
@@ -1380,6 +1264,9 @@ export default function AppLayout() {
   // pasta" — a próxima pasta clicada na árvore vira o destino onde criamos
   // a nova pasta com os requests desse grupo (ver handlePickFlowFolder).
   const [flowPickerSession, setFlowPickerSession] = useState<TabSession | null>(null);
+  // Aba do "+" esperando a pasta onde ser salva: enquanto não-null, a
+  // sidebar fica no mesmo modo de escolher pasta (ver handlePickSaveFolder).
+  const [savePickerTabId, setSavePickerTabId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Seção a abrir quando o Settings é aberto por um atalho (ex. o MCP da barra).
   const [settingsSection, setSettingsSection] = useState<'mcp' | undefined>(undefined);
@@ -1414,7 +1301,11 @@ export default function AppLayout() {
         for (const id of pendingCollectionIds) {
           const detail = pendingChangesSince(base, roots.find(c => c.id === id));
           if (!detail) continue;
-          next.set(id, { count: detail.changed.length + detail.deleted, changed: new Set(detail.changed) });
+          next.set(id, {
+            count: detail.changed.length + detail.deleted,
+            changed: new Set(detail.changed),
+            created: new Set(detail.created),
+          });
         }
         setPendingDetails(next);
       });
@@ -1429,7 +1320,7 @@ export default function AppLayout() {
   // chegou (lib/sync/tabSaveMerge) em vez de gravar por cima.
   const syncedUnderTabRef = useRef(new Map<string, CollectionItem>());
   // O Save "mesmo assim" do aviso de conflito chama o saveTabsList de agora.
-  const saveTabsListRef = useRef<((tabs: Tab[]) => Promise<void>) | null>(null);
+  const saveTabsListRef = useRef<((tabs: Tab[]) => Promise<unknown>) | null>(null);
   // "Receber só este" da Central (handleReceiveItem, declarado mais abaixo).
   const receiveItemRef = useRef<((itemId: string, label: string) => Promise<void>) | null>(null);
   // O push, num fluxo só (runPush, declarado mais abaixo).
@@ -1629,6 +1520,8 @@ useEffect(() => {
         loadCurrentSessionId(),
         loadWorkspaceLocalData(initialWorkspace),
         loadWorkspaceMarkers(initialWorkspace),
+        // Rascunhos e clipboard da árvore: as telas os leem na hora.
+        openSecureLocal(),
       ]);
 
       if (cancelled) return;
@@ -1638,7 +1531,9 @@ useEffect(() => {
       setTabs(loadedTabs);
       setActiveTabId(loadedActiveId);
       setTabSessions(loadedSessions);
-      setCurrentSessionId(loadedSessionId);
+      // De outro workspace (gravada antes de a troca sair da sessão): não é a atual.
+      const loadedSession = loadedSessions.find(s => s.id === loadedSessionId);
+      setCurrentSessionId(loadedSession?.workspace && loadedSession.workspace !== initialWorkspace ? null : loadedSessionId);
       setCollections(backfillExampleRequests(localData.collections));
       setEnvironments(localData.environments);
       setMarkers(loadedMarkers as Marker[]);
@@ -1671,12 +1566,8 @@ useEffect(() => {
   // de resposta destacada a meio caminho, nenhum run em andamento.
   useEffect(() => {
     const swept = sweepDeadKeys();
-    const dropped = enforceHistoryBudget();
-    if (swept.removed || dropped) {
-      console.log(
-        `Storage cleanup: ${swept.removed} dead key(s), ${Math.round(swept.freedBytes / 1024)} KB freed; ` +
-          `${dropped} request histor${dropped === 1 ? "y" : "ies"} evicted`
-      );
+    if (swept.removed) {
+      console.log(`Storage cleanup: ${swept.removed} dead key(s), ${Math.round(swept.freedBytes / 1024)} KB freed`);
     }
   }, []);
 
@@ -1786,6 +1677,7 @@ const handleWorkspaceChange = useCallback(async (newWorkspace: string) => {
     selectedWorkspaceRef.current = newWorkspace;
     setSelectedWorkspace(newWorkspace);
     await persistSelectedWorkspace(newWorkspace);
+    setCurrentSessionId(null);
     setTabs(workspaceTabs);
     setActiveTabId(workspaceActiveId);
   } finally {
@@ -1821,6 +1713,9 @@ const handleSelectWorkspace = useCallback(async (path: string) => {
     setSelectedWorkspace(path);
     await persistSelectedWorkspace(path);
 
+    // A sessão aberta é do outro workspace: com ela ainda como a atual, o
+    // "Update" gravava nela as abas deste.
+    setCurrentSessionId(null);
     setTabs(workspaceTabs);
     setActiveTabId(workspaceActiveId);
     // Carregar os dados do workspace não é uma edição do usuário — sem isso
@@ -1946,6 +1841,7 @@ const handleCreateWorkspace = useCallback(async (workspace: WorkspaceInfo) => {
     setSelectedWorkspace(workspace.path);
     await persistSelectedWorkspace(workspace.path);
 
+    setCurrentSessionId(null);
     setTabs([]);
     setActiveTabId(null);
     // Mesmo motivo do handleSelectWorkspace: workspace novo nasce vazio,
@@ -2119,6 +2015,7 @@ const handleUpdateCurrentSession = useCallback(() => {
       ? {
           ...s,
           tabs: stripTabsForSession(tabs),
+          bases: sessionBases(tabs, syncedUnderTabRef.current, collectionsRef.current),
           activeTabId,
           groups: liveTabGroups,
           savedAt: Date.now(),
@@ -2126,7 +2023,9 @@ const handleUpdateCurrentSession = useCallback(() => {
         }
       : s
   ));
-}, [currentSessionId, tabs, activeTabId]);
+// Os grupos e o workspace entram nas deps: sem eles, renomear ou recolher um
+// grupo (muda só os grupos) e clicar "Update" gravava os grupos de antes.
+}, [currentSessionId, tabs, activeTabId, liveTabGroups, selectedWorkspace]);
 
 const handleLoadSession = useCallback((sessionId: string) => {
   const target = tabSessions.find(s => s.id === sessionId);
@@ -2139,7 +2038,12 @@ const handleLoadSession = useCallback((sessionId: string) => {
   // pedir. Persistir mudanças num grupo é sempre uma ação explícita (botão
   // "Update", que já existe pra isso e mostra o indicador de "não salvo") —
   // trocar de grupo só deve carregar o alvo, nunca gravar por cima da origem.
-  setTabs(target.tabs);
+  // As abas guardadas são de quando a sessão foi salva: as sem edição mostram a
+  // request de agora. Abrir a cópia velha fazia o Save gravá-la por cima.
+  const restored = sessionTabsOnTree(target.tabs, target.bases, collectionsRef.current, applyTabUpdatesToItem, buildTabFromItem);
+  for (const t of restored.tabs) syncedUnderTabRef.current.delete(t.id);
+  for (const [id, base] of restored.bases) syncedUnderTabRef.current.set(id, base);
+  setTabs(closeSavedStreams(restored.tabs));
   setActiveTabId(target.activeTabId);
   // Os grupos voltam junto. Sem isto, restaurar uma sessão de doze abas
   // devolvia as doze soltas — a organização montada à mão sumia. Sessão
@@ -2161,32 +2065,6 @@ const handleLeaveSession = useCallback(() => {
   setCurrentSessionId(null);
 }, []);
 
-// Grava a árvore com os segredos tirados e cria as variáveis extraídas no
-// environment ativo.
-//
-// Só local, como todo save: o push continua sendo ação explícita. Tirar uma
-// credencial da request não deve disparar um commit por conta própria.
-const handleApplySecrets = useCallback(async (
-  roots: CollectionItem[],
-  variables: { key: string; value: string }[]
-) => {
-  setCollections(roots);
-  await saveWorkspaceCollections(selectedWorkspaceRef.current, roots);
-
-  if (variables.length === 0) return;
-
-  setEnvironments(prev => prev.map(env => {
-    if (env.id !== selectedEnvId) return env;
-    const existing = new Set(env.values.map(v => v.key));
-    // Variável de mesmo nome já existente não é sobrescrita: o valor que
-    // está lá pode ser o certo, e trocá-lo em silêncio quebraria quem o usa.
-    const novas = variables
-      .filter(v => !existing.has(v.key))
-      .map(v => ({ id: crypto.randomUUID(), key: v.key, value: v.value, enabled: true, type: 'default' }));
-    return novas.length ? { ...env, values: [...env.values, ...novas], isDirty: true } : env;
-  }));
-}, [selectedEnvId, setEnvironments]);
-
 const handleDeleteSession = useCallback((sessionId: string) => {
   setTabSessions(prev => prev.filter(s => s.id !== sessionId));
   setCurrentSessionId(prev => (prev === sessionId ? null : prev));
@@ -2204,6 +2082,7 @@ const handleConvertSessionToFlow = useCallback((session: TabSession) => {
     toast.error('This group has no tabs to convert.');
     return;
   }
+  setSavePickerTabId(null);
   setFlowPickerSession(session);
 }, []);
 
@@ -2219,6 +2098,7 @@ const handleAddAllTabsToFlow = useCallback(() => {
     toast.error('There are no open tabs to add.');
     return;
   }
+  setSavePickerTabId(null);
   setFlowPickerSession({
     id: crypto.randomUUID(),
     name: 'Open Tabs',
@@ -2247,6 +2127,34 @@ const handlePickFlowFolder = useCallback((folderId: string) => {
   toast.success(`Flow "${session.name}" created with ${session.tabs.length} request${session.tabs.length === 1 ? '' : 's'}.`);
 }, [flowPickerSession]);
 
+// Aba do "+" ou órfã (request apagada): passo 2 do Save, a pasta clicada no
+// modo de escolher pasta. A aba passa a ser a request criada, e os próximos
+// Ctrl+S salvam nela pelo caminho normal.
+const handlePickSaveFolder = useCallback(async (folderId: string) => {
+  const tabId = savePickerTabId;
+  setSavePickerTabId(null);
+  const tab = tabId ? tabsRef.current.find(t => t.id === tabId) : undefined;
+  if (!tab) return;
+  const folder = findNodeById(collectionsRef.current, folderId);
+  if (!folder) return;
+  const created = createRequestItemFromTab(tab);
+  const item: CollectionItem = { ...created, id: placedRequestId(tab, created.id) };
+  const next = addNode(collectionsRef.current, folderId, item);
+  setCollections(next);
+  await saveWorkspaceCollections(selectedWorkspaceRef.current, next);
+  setTabs(prev => prev.map(t => (t.id === tab.id ? { ...tabAfterPlacing(t, item), isDirty: editedSince(tab, t) } : t)));
+  setActiveTabId(prev => (prev === tab.id ? item.id : prev));
+  removeTabDrafts([tab.id]);
+  toast.success(`Saved "${item.name}" in "${folder.name}"`);
+}, [savePickerTabId]);
+
+// Fechar a aba (ou trocar de workspace) com a escolha aberta encerra o modo.
+const savePickerTab = savePickerTabId ? tabs.find(t => t.id === savePickerTabId) : undefined;
+
+const handleCancelSavePicker = useCallback(() => {
+  setSavePickerTabId(null);
+}, []);
+
   useEffect(() => {
     const handler = (e: MouseEvent) => {
       if (!sendDropdownRef.current?.contains(e.target as Node)) {
@@ -2256,44 +2164,6 @@ const handlePickFlowFolder = useCallback((folderId: string) => {
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, []);
-
-  function validateResolvedUrl(rawUrl: string, resolvedUrl: string): string | null {
-  // variável não resolvida
-  const unresolved = resolvedUrl.match(/\{\{([^}]+)\}\}/g);
-  if (unresolved) {
-    return `Invalid URI "${resolvedUrl}"`;
-  }
-
-  if (!resolvedUrl.trim()) {
-    return `Invalid URI "${resolvedUrl}"`;
-  }
-
-  try {
-    const u = new URL(resolvedUrl);
-    // host tipo "api" sem ponto e não localhost → variável de base URL quebrada
-    if (!u.hostname.includes('.') && u.hostname !== 'localhost') {
-      return `Invalid URI "${resolvedUrl}"`;
-    }
-  } catch {
-    return `Invalid URI "${resolvedUrl}"`;
-  }
-
-  return null;
-  }
-
-  function diagnoseError(rawUrl: string, errorMsg: string, envMap: Record<string, string>): string {
-  const varMatch = rawUrl.match(/\{\{(.*?)\}\}/);
-  if (varMatch) {
-    const varName = varMatch[1].trim();
-    if (!(varName in envMap) || !envMap[varName]?.trim()) {
-      return `Variable "{{${varName}}}" doesn't exist or is empty in the active environment. Check that you selected the right environment and that the variable is filled in.`;
-    }
-  }
-  if (errorMsg.includes('Invalid URI')) {
-    return 'The final URL ended up incomplete or malformed — likely a variable wasn\'t resolved correctly before sending.';
-  }
-  return 'Could not identify the exact cause. Check the URL, the active environment, and your network connectivity.';
-  }
 
 const handleCancelRequest = useCallback(() => {
   if (!activeTabId) return;
@@ -2315,38 +2185,13 @@ const handleDebugWithAI = useCallback(() => {
 }, [activeTab, activeEnv, requestError, patchTabRequestState]);
 
   function handleImportCurl(parsed: ParsedCurlRequest) {
-    const requestHeadersValue: QueryParam[] = parsed.headers
-      .filter(h => h.key.trim())
-      .map(h => ({ id: crypto.randomUUID(), key: h.key, value: h.value, enabled: h.enabled }));
-
-    // auth: mapeia bearer/basic pro teu AuthorizationDetails
-    let auth: AuthorizationDetails = { type: 'none' };
-    if (parsed.auth?.type === 'bearer') {
-      auth = { type: 'bearer', token: parsed.auth.token ?? '' };
-    } else if (parsed.auth?.type === 'basic') {
-      auth = {
-        type: 'basic',
-        username: parsed.auth.username ?? '',
-        password: parsed.auth.password ?? '',
-      } as AuthorizationDetails;
-    }
-
     const newTab: Tab = {
       id: crypto.randomUUID(),
-      name: `${parsed.method} ${parsed.baseUrl}`.slice(0, 60) || 'Imported cURL',
-      method: parsed.method as Tab['method'],
-      urlInput: parsed.baseUrl,
-      params: [],
-      queryParams: parsed.queryParams.map(qp => ({
-        id: crypto.randomUUID(),
-        key: qp.key,
-        value: qp.value,
-        enabled: qp.enabled,
-      })),
-      requestHeadersValue,
-      requestBodyValue: parsed.body ?? '',
-      bodyType: parsed.body ? 'raw' : 'none',
-      auth,
+      ...curlToTabFields(parsed),
+      // Ainda sem pasta, como a aba do "+": o Save pergunta onde, e fechar
+      // avisa antes.
+      isNew: true,
+      isDirty: true,
       scripts: { preRequest: '', postResponse: '' },
       response: null,
       responseTime: 0,
@@ -2357,7 +2202,7 @@ const handleDebugWithAI = useCallback(() => {
     setImportOpen(false);
   }
 
-const pushTabHistory = useCallback((tabId: string, updateKeys: string[]) => {
+const pushTabHistory = useCallback((tabId: string, updateKeys: string[], withBody = false) => {
   const prevTab = tabsRef.current.find(t => t.id === tabId);
   if (!prevTab) return;
 
@@ -2373,19 +2218,71 @@ const pushTabHistory = useCallback((tabId: string, updateKeys: string[]) => {
   }
 
   const stack = undoStackRef.current.get(tabId) ?? [];
-  stack.push(extractSnapshot(prevTab));
+  stack.push(extractSnapshot(prevTab, withBody));
   undoStackRef.current.set(tabId, stack);
   redoStackRef.current.delete(tabId);
   lastHistoryPushRef.current.set(tabId, { key: changeKey, time: now });
 }, []);
 
+// Abas recarregadas por fora (sync, Save mesclado, agente): ver forgetHistory.
+const forgetTabHistory = useCallback((tabIds: Iterable<string>) => {
+  forgetHistory([undoStackRef.current, redoStackRef.current, lastHistoryPushRef.current], tabIds);
+}, []);
+
+// A árvore mudou por fora das abas (segredos tirados, "Save to all"): a aba sem
+// edição passa a mostrar a request nova; com edição, o Save junta as duas
+// (mergeTabSave). Sem isto o Save seguinte da aba desfazia a mudança.
+const refreshOpenTabs = useCallback((before: CollectionItem[], after: CollectionItem[], exceptId?: string) => {
+  const others = tabsRef.current.filter(t => t.id !== exceptId);
+  const { reloaded, dirty } = tabsAfterSync(others, before, after, buildTabFromItem);
+  for (const tab of dirty) rememberMergeBase(syncedUnderTabRef.current, tabsRef.current, tab.id, before);
+  if (reloaded.length === 0) return;
+  const ids = new Set(reloaded.map(t => t.id));
+  for (const id of ids) syncedUnderTabRef.current.delete(id);
+  forgetTabHistory(ids);
+  setTabs(prev =>
+    prev.map(t => {
+      const item = !t.isDirty && ids.has(t.id) ? findNodeById(after, t.id) : null;
+      return item ? reloadedTab(t, item, buildTabFromItem) : t;
+    })
+  );
+}, [forgetTabHistory]);
+
+// Grava a árvore com os segredos tirados e cria as variáveis extraídas no
+// environment ativo.
+//
+// Só local, como todo save: o push continua sendo ação explícita. Tirar uma
+// credencial da request não deve disparar um commit por conta própria.
+const handleApplySecrets = useCallback(async (
+  roots: CollectionItem[],
+  variables: { key: string; value: string }[]
+) => {
+  const before = collectionsRef.current;
+  setCollections(roots);
+  // A aba aberta ainda tem o segredo: o próximo Save o gravaria de volta.
+  refreshOpenTabs(before, roots);
+  await saveWorkspaceCollections(selectedWorkspaceRef.current, roots);
+
+  if (variables.length === 0) return;
+
+  setEnvironments(prev => prev.map(env => {
+    if (env.id !== selectedEnvId) return env;
+    const existing = new Set(env.values.map(v => v.key));
+    // Variável de mesmo nome já existente não é sobrescrita: o valor que
+    // está lá pode ser o certo, e trocá-lo em silêncio quebraria quem o usa.
+    const novas = variables
+      .filter(v => !existing.has(v.key))
+      .map(v => ({ id: crypto.randomUUID(), key: v.key, value: v.value, enabled: true, type: 'default' }));
+    return novas.length ? { ...env, values: [...env.values, ...novas], isDirty: true } : env;
+  }));
+}, [selectedEnvId, setEnvironments, refreshOpenTabs]);
+
 const updateTabById = useCallback((tabId: string, updates: Partial<Tab>) => {
-  const silentKeys = new Set(['response', 'responseTime', 'testResults', 'grpcResult', 'grpcStream']);
-  const isContentChange = Object.keys(updates).some(k => !silentKeys.has(k));
+  const isContentChange = isContentUpdate(updates);
 
   const historyKeys = getHistoryKeys(updates);
   if (historyKeys.length > 0) {
-    pushTabHistory(tabId, historyKeys);
+    pushTabHistory(tabId, historyKeys, changesBody(updates));
   }
 
   setTabs(prev => prev.map(tab =>
@@ -2404,16 +2301,11 @@ const applyTabSnapshot = useCallback((tabId: string, snapshot: TabSnapshot) => {
 const handleUndo = useCallback(() => {
   const tabId = activeTabIdRef.current;
   if (!tabId) return;
-  const stack = undoStackRef.current.get(tabId);
-  if (!stack || stack.length === 0) return;
-
   const currentTab = tabsRef.current.find(t => t.id === tabId);
   if (!currentTab) return;
 
-  const previous = stack.pop()!;
-  const redoStack = redoStackRef.current.get(tabId) ?? [];
-  redoStack.push(extractSnapshot(currentTab));
-  redoStackRef.current.set(tabId, redoStack);
+  const previous = stepHistory(undoStackRef.current, redoStackRef.current, currentTab);
+  if (!previous) return;
   lastHistoryPushRef.current.delete(tabId);
 
   applyTabSnapshot(tabId, previous);
@@ -2422,16 +2314,11 @@ const handleUndo = useCallback(() => {
 const handleRedo = useCallback(() => {
   const tabId = activeTabIdRef.current;
   if (!tabId) return;
-  const stack = redoStackRef.current.get(tabId);
-  if (!stack || stack.length === 0) return;
-
   const currentTab = tabsRef.current.find(t => t.id === tabId);
   if (!currentTab) return;
 
-  const next = stack.pop()!;
-  const undoStack = undoStackRef.current.get(tabId) ?? [];
-  undoStack.push(extractSnapshot(currentTab));
-  undoStackRef.current.set(tabId, undoStack);
+  const next = stepHistory(redoStackRef.current, undoStackRef.current, currentTab);
+  if (!next) return;
   lastHistoryPushRef.current.delete(tabId);
 
   applyTabSnapshot(tabId, next);
@@ -2453,21 +2340,20 @@ const pruneTabHistory = useCallback((keepIds: Set<string>) => {
 // Ctrl+Z / Cmd+Z (undo) e Ctrl+Shift+Z / Cmd+Shift+Z / Ctrl+Y (redo), igual ao Postman.
 // Dentro do Monaco (editor de body/scripts) deixamos o undo nativo do próprio
 // editor agir — ele já tem histórico próprio e interceptar aqui quebraria isso.
+// Campo fora da request (busca da árvore, Runner, Settings) também fica com o
+// undo dele.
 useEffect(() => {
   const handleKeyDown = (e: KeyboardEvent) => {
-    const isUndoCombo = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z';
-    if (!isUndoCombo) return;
+    const action = undoShortcut(e);
+    if (!action) return;
 
     const target = e.target as HTMLElement | null;
-    if (target?.closest('.monaco-editor')) return;
+    if (target?.closest?.('.monaco-editor, [data-native-undo]')) return;
+    if (!isRequestShortcut(e)) return;
 
-    if (e.shiftKey) {
-      e.preventDefault();
-      handleRedo();
-    } else {
-      e.preventDefault();
-      handleUndo();
-    }
+    e.preventDefault();
+    if (action === 'redo') handleRedo();
+    else handleUndo();
   };
 
   window.addEventListener('keydown', handleKeyDown);
@@ -2478,6 +2364,12 @@ const updateActiveTab = useCallback((updates: Partial<Tab>) => {
   if (!activeTabId) return;
   updateTabById(activeTabId, updates);
 }, [activeTabId, updateTabById]);
+
+// O que a tela ajusta sozinha na aba (as tabelas de Params com a URL): sem
+// marcar como não salva nem criar passo de undo.
+const syncActiveTab = useCallback((updates: Partial<Tab>) => {
+  setTabs(prev => prev.map(t => (t.id === activeTabId ? { ...t, ...updates } : t)));
+}, [activeTabId]);
 
 // Os botões do aviso da aba de Try chamam funções declaradas mais abaixo
 // (saveTryTabAsRequest, handleUpdateExampleFromResponse).
@@ -2492,7 +2384,11 @@ const saveTabsList = useCallback(async (
   tabsToSave: Tab[],
   options: { tryTabs?: 'ask' | 'saveAsRequest' } = {}
 ) => {
-  if (tabsToSave.length === 0) return;
+  if (tabsToSave.length === 0) return new Set<string>();
+
+  // Abas que NÃO foram gravadas (órfã, conflito, Try sem lugar). Quem fecha
+  // abas depois do save precisa disto: fechar uma delas apagava a edição.
+  const unsaved = new Set<string>();
 
   // Aba de Try não é "órfã": ela nunca foi gravada na árvore. Antes caía no
   // aviso de aba de outro workspace ("switch to the workspace they belong
@@ -2528,7 +2424,33 @@ const saveTabsList = useCallback(async (
           ? { cancel: { label: 'Update example', onClick: () => updateExampleFromResponseRef.current?.() } }
           : {}),
       });
+      for (const t of tryTabs) unsaved.add(t.id);
       tabsToSave = tabsToSave.filter(t => !tryTabs.includes(t));
+    }
+  }
+
+  // Aba do "+" ainda sem pasta. Caía no aviso de órfã ("no longer exist in
+  // this workspace"), que é falso, e não havia como salvá-la. Salvar é
+  // escolher a pasta: com uma, a sidebar entra no modo de escolher pasta;
+  // com várias (fechar tudo), cada uma é salva da própria aba.
+  const neverSavedSplit = splitNeverSaved(tabsToSave, tree);
+  if (neverSavedSplit.neverSaved.length > 0) {
+    const fresh = neverSavedSplit.neverSaved;
+    for (const t of fresh) unsaved.add(t.id);
+    tabsToSave = neverSavedSplit.rest;
+    if (fresh.length === 1) {
+      setFlowPickerSession(null);
+      setSavePickerTabId(fresh[0].id);
+      setActiveTabId(fresh[0].id);
+      toast.info(`Choose a folder for "${fresh[0].name}"`, {
+        description: 'Click a folder in the sidebar to save the request there.',
+        duration: 8000,
+      });
+    } else {
+      toast.info(`${fresh.length} new tabs aren't in a collection yet`, {
+        description: 'They stay open. Press Save in each one to choose its folder.',
+        duration: 8000,
+      });
     }
   }
   if (tabsToSave.length === 0) {
@@ -2536,7 +2458,7 @@ const saveTabsList = useCallback(async (
       setCollections(tree);
       await saveWorkspaceCollections(selectedWorkspaceRef.current, tree);
     }
-    return;
+    return unsaved;
   }
 
   // Uma aba cujo id não está na árvore deste workspace não tem onde ser
@@ -2549,21 +2471,31 @@ const saveTabsList = useCallback(async (
   // request que está aberta.
   const { missing } = partitionExisting(tree, tabsToSave.map(t => t.id));
   const orphanIds = new Set(missing);
+  for (const id of orphanIds) unsaved.add(id);
   const savable = tabsToSave.filter(t => !orphanIds.has(t.id));
 
   if (orphanIds.size > 0) {
     const orphans = tabsToSave.filter(t => orphanIds.has(t.id));
-    const names = orphans.map(t => `"${t.name}"`).join(', ');
-    toast.error(
-      orphans.length === 1
-        ? `Can't save ${names}`
-        : `Can't save ${orphans.length} tabs`,
-      {
-        description:
-          'They no longer exist in this workspace. Your changes are still here — switch to the workspace they belong to, or save them into a new request.',
-        duration: 8000,
-      }
-    );
+    const only = orphans.length === 1 ? orphans[0] : null;
+    const placeable = !!only && canPlaceInFolder(only);
+    toast.error(only ? `Can't save "${only.name}"` : `Can't save ${orphans.length} tabs`, {
+      description: only
+        ? `It no longer exists in this workspace. Your changes are still in the tab — switch to the workspace it belongs to${placeable ? ', or save it as a new request in a folder' : ''}.`
+        : 'They no longer exist in this workspace. Your changes are still in the tabs — switch to the workspace they belong to, or press Save in each one to put it in a folder.',
+      duration: 12000,
+      ...(only && placeable
+        ? {
+            action: {
+              label: 'Save to folder…',
+              onClick: () => {
+                setFlowPickerSession(null);
+                setSavePickerTabId(only.id);
+                setActiveTabId(only.id);
+              },
+            },
+          }
+        : {}),
+    });
   }
 
   if (savable.length === 0) {
@@ -2571,7 +2503,7 @@ const saveTabsList = useCallback(async (
       setCollections(tree);
       await saveWorkspaceCollections(selectedWorkspaceRef.current, tree);
     }
-    return;
+    return unsaved;
   }
 
   let updatedCollections = tree;
@@ -2581,26 +2513,16 @@ const saveTabsList = useCallback(async (
   const mergedTabs = new Map<string, CollectionItem>();
   const conflicted: { tab: Tab; fields: string[] }[] = [];
   savable.forEach(t => {
-    const base = syncedUnderTabRef.current.get(t.id);
-    const theirs = base ? findNodeById(updatedCollections, t.id) : null;
-    if (base && theirs) {
-      const merge = mergeTabSave({
-        base,
-        mineBase: applyTabUpdatesToItem(base, buildTabFromItem(base)),
-        mine: applyTabUpdatesToItem(base, t),
-        theirs,
-      });
-      if (!merge.ok) {
-        conflicted.push({ tab: t, fields: merge.conflicts });
-        return;
-      }
-      mergedTabs.set(t.id, merge.item);
-      updatedCollections = replaceItemInTree(updatedCollections, t.id, merge.item);
+    const result = saveTabOnto(updatedCollections, t, syncedUnderTabRef.current.get(t.id));
+    if (!result.ok) {
+      conflicted.push({ tab: t, fields: result.conflicts });
       return;
     }
-    updatedCollections = updateItemInTree(updatedCollections, t.id, t);
+    if (result.merged) mergedTabs.set(t.id, result.merged);
+    updatedCollections = result.tree;
   });
   const saved = savable.filter(t => !conflicted.some(c => c.tab.id === t.id));
+  for (const { tab } of conflicted) unsaved.add(tab.id);
 
   for (const { tab, fields } of conflicted) {
     toast.warning(`"${tab.name}" changed in the last sync, and you edited the same part`, {
@@ -2621,7 +2543,7 @@ const saveTabsList = useCallback(async (
       setCollections(updatedCollections);
       await saveWorkspaceCollections(selectedWorkspaceRef.current, updatedCollections);
     }
-    return;
+    return unsaved;
   }
 
   setCollections(updatedCollections);
@@ -2629,16 +2551,27 @@ const saveTabsList = useCallback(async (
 
   // Só o que realmente foi gravado perde o "não salvo" e o rascunho. A aba
   // mesclada passa a mostrar o resultado (com o que veio do colega).
-  const savedIds = new Set(saved.map(t => t.id));
-  for (const id of savedIds) syncedUnderTabRef.current.delete(id);
+  // Editada enquanto gravava: o que foi digitado não está salvo. Continua com o
+  // aviso (e com a base, se era um merge), e quem ia fechar a aba a mantém.
+  const savedTabs = new Map(saved.map(t => [t.id, t]));
+  for (const now of tabsRef.current) {
+    const was = savedTabs.get(now.id);
+    if (!was || !editedSince(was, now)) continue;
+    savedTabs.delete(now.id);
+    mergedTabs.delete(now.id);
+    unsaved.add(now.id);
+  }
+  for (const id of savedTabs.keys()) syncedUnderTabRef.current.delete(id);
+  forgetTabHistory(mergedTabs.keys());
   setTabs(prev =>
     prev.map(t => {
-      if (!savedIds.has(t.id)) return t;
+      const was = savedTabs.get(t.id);
+      if (!was || editedSince(was, t)) return t;
       const merged = mergedTabs.get(t.id);
       return merged ? reloadedTab(t, merged, buildTabFromItem) : { ...t, isDirty: false };
     })
   );
-  removeTabDrafts(saved.map(t => t.id));
+  removeTabDrafts([...savedTabs.keys()]);
 
   // Save agora é SÓ local — o push virou ação explícita (botão de push do
   // workspace ou o Push do painel de sync). Antes cada Ctrl+S disparava um
@@ -2649,7 +2582,8 @@ const saveTabsList = useCallback(async (
   // Não marca nada aqui: o setCollections acima dispara o efeito que compara
   // a árvore e marca exatamente a(s) collection(s) tocada(s). Marcar também
   // neste ponto só repetiria o trabalho, e sem saber qual collection era.
-}, [collections, selectedWorkspace]); // ✅
+  return unsaved;
+}, [collections, selectedWorkspace, forgetTabHistory]); // ✅
 
 useEffect(() => {
   saveTabsListRef.current = tabs => saveTabsList(tabs);
@@ -2680,18 +2614,49 @@ const confirmSaveToAllWithName = useCallback(async () => {
 
   // A aba em si é salva junto: seria estranho propagar para as cópias e
   // deixar a que está aberta ainda marcada como não salva.
-  let next = updateItemInTree(collections, activeTab.id, activeTab);
+  const own = saveTabOnto(collections, activeTab, syncedUnderTabRef.current.get(activeTab.id));
+  if (!own.ok) {
+    toast.warning(`"${activeTab.name}" changed in the last sync, and you edited the same part`, {
+      description: `Nothing was saved — both sides changed: ${own.conflicts.join(', ')}. Press Save to choose a version, then save to all.`,
+      duration: 20000,
+    });
+    return;
+  }
+  const source = own.merged ? reloadedTab(activeTab, own.merged, buildTabFromItem) : activeTab;
+  let next = own.tree;
   for (const target of targets) {
-    next = updateItemInTree(next, target.id, activeTab);
+    next = updateItemInTree(next, target.id, source);
   }
 
   setCollections(next);
+  // As cópias abertas em outras abas mostram o que acabou de ser gravado.
+  refreshOpenTabs(collections, next, activeTab.id);
   await saveWorkspaceCollections(selectedWorkspaceRef.current, next);
-  setTabs(prev => prev.map(t => (t.id === activeTab.id ? { ...t, isDirty: false } : t)));
+
+  // Aba do "+" ou órfã: não há onde gravar ela mesma, só as cópias. Marcá-la
+  // como salva fazia o fechar não perguntar, e a aba se perdia.
+  if (!findNodeById(collections, activeTab.id)) {
+    toast.success(`Saved to ${targets.length} request${targets.length === 1 ? '' : 's'}.`, {
+      description: "This tab isn't in a collection, so it is still unsaved. Press Save to choose a folder for it.",
+    });
+    return;
+  }
+
+  const now = tabsRef.current.find(t => t.id === activeTab.id);
+  if (!now || !editedSince(activeTab, now)) {
+    syncedUnderTabRef.current.delete(activeTab.id);
+    if (own.merged) forgetTabHistory([activeTab.id]);
+    setTabs(prev =>
+      prev.map(t => {
+        if (t.id !== activeTab.id || editedSince(activeTab, t)) return t;
+        return own.merged ? reloadedTab(t, own.merged, buildTabFromItem) : { ...t, isDirty: false };
+      })
+    );
+  }
   removeTabDrafts([activeTab.id]);
 
-  toast.success(`Saved to ${targets.length + 1} request${targets.length ? 's' : ''}.`);
-}, [activeTab, collections, saveAllTargets]);
+  toast.success(`Saved to ${targets.length + 1} requests.`);
+}, [activeTab, collections, saveAllTargets, refreshOpenTabs, forgetTabHistory]);
 
 // Fecha o menu do Save ao clicar fora ou com Esc. No mousedown, e não no
 // click: o clique que escolhe outro controle já fecharia o menu junto, e com
@@ -2736,15 +2701,14 @@ const handleSaveActiveTab = useCallback(() => {
       if (tabs.length === 0) return;
       e.preventDefault();
 
-      const currentIndex = tabs.findIndex(t => t.id === activeTabIdRef.current);
-      const baseIndex = currentIndex === -1 ? 0 : currentIndex;
-      const delta = e.shiftKey ? -1 : 1;
-      const nextIndex = (baseIndex + delta + tabs.length) % tabs.length;
-      setActiveTabId(tabs[nextIndex].id);
+      // Só entre as abas que a barra mostra: as de um grupo recolhido não
+      // aparecem, e ativá-las deixava a aba ativa invisível.
+      const next = cycleTabId(tabs, liveTabGroups, activeTabIdRef.current, e.shiftKey ? -1 : 1);
+      if (next) setActiveTabId(next);
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [tabs]);
+  }, [tabs, liveTabGroups]);
 
   const handleNewTab = useCallback(() => {
     const newTab: Tab = {
@@ -2759,6 +2723,7 @@ const handleSaveActiveTab = useCallback(() => {
       bodyType:            'none',
       auth:                { type: 'none' },
       scripts:             { preRequest: '', postResponse: '' },
+      isNew:               true,
       response:            null,
       responseTime:        0,
     };
@@ -2777,15 +2742,22 @@ const handleSaveActiveTab = useCallback(() => {
     // Levar as abas abertas pro grupo novo não fecha nada, então não há o que
     // salvar antes nem histórico de undo pra descartar.
     if (!keepTabs) {
+      // Com save, a aba que ele recusou (órfã, conflito com o sync) fica
+      // aberta: fechar junto apagava a edição que a pessoa pediu para salvar.
+      let keep: string[] = [];
       if (save) {
         const dirtyTabs = tabs.filter(t => t.isDirty);
-        if (dirtyTabs.length > 0) await saveTabsList(dirtyTabs, { tryTabs: 'saveAsRequest' });
+        if (dirtyTabs.length > 0) {
+          const unsaved = await saveTabsList(dirtyTabs, { tryTabs: 'saveAsRequest' });
+          keep = splitCloseAfterSave(tabs.map(t => t.id), unsaved).keep;
+        }
       }
-      setTabs([]);
-      setActiveTabId(null);
+      const kept = new Set(keep);
+      setTabs(prev => prev.filter(t => kept.has(t.id)));
+      setActiveTabId(keep[0] ?? null);
       // Undo/redo das abas fechadas não serve mais pra nada e só ocuparia
       // memória.
-      pruneTabHistory(new Set());
+      pruneTabHistory(kept);
     }
 
     // O grupo já entra como o atual: as abas abertas a partir daqui pertencem
@@ -2797,6 +2769,7 @@ const handleSaveActiveTab = useCallback(() => {
       // Sem resposta: a sessão guarda o conjunto de trabalho, não o retrato
       // de uma execução (ver lib/tabSessions.ts).
       tabs: keepTabs ? stripTabsForSession(tabs) : [],
+      bases: keepTabs ? sessionBases(tabs, syncedUnderTabRef.current, collectionsRef.current) : undefined,
       activeTabId: keepTabs ? activeTabId : null,
       groups: keepTabs ? liveTabGroups : [],
       savedAt: Date.now(),
@@ -2814,17 +2787,18 @@ const handleSaveActiveTab = useCallback(() => {
 // ── Execução real do fechamento, sem confirmação ──────────────────────────
   const performCloseTab = useCallback((tabIdToClose: string) => {
     setTabs(prev => {
-      const idx     = prev.findIndex(t => t.id === tabIdToClose);
       const newTabs = prev.filter(t => t.id !== tabIdToClose);
       if (activeTabId === tabIdToClose && newTabs.length > 0) {
-        setActiveTabId(newTabs[Math.max(0, idx - 1)].id);
+        // A vizinha entre as que a barra mostra: a da lista inteira podia
+        // estar num grupo recolhido, e a aba ativa ficava invisível.
+        setActiveTabId(neighborAfterClose(prev, liveTabGroups, tabIdToClose));
       } else if (newTabs.length === 0) {
         setActiveTabId(null);
       }
       pruneTabHistory(new Set(newTabs.map(t => t.id)));
       return newTabs;
     });
-  }, [activeTabId, pruneTabHistory]);
+  }, [activeTabId, pruneTabHistory, liveTabGroups]);
 
   const performCloseOthers = useCallback((keepId: string) => {
     setTabs(prev => prev.filter(t => t.id === keepId));
@@ -2871,6 +2845,21 @@ const requestCloseTabs = useCallback((tabIds: string[], onConfirm: () => void) =
   setPendingClose({ dirtyTabs: dirty, tabIds, onConfirm });
 }, [tabs, cleanupTabRequestStates]);
 
+// Carregar uma sessão de abas troca TODAS as abas abertas pelas dela. Ia
+// direto, e a edição não salva de uma aba aberta sumia sem pergunta (só o
+// "New session" confirmava). Passa pelo mesmo Save/Discard/Cancel de fechar
+// abas; com "Save", uma aba que o save recusou fica aberta e a sessão não
+// carrega por cima dela.
+const handleLoadSessionAsk = useCallback((sessionId: string) => {
+  const target = tabSessions.find(s => s.id === sessionId);
+  if (!target) return;
+  requestCloseTabs(tabs.map(t => t.id), () => {
+    handleLoadSession(sessionId);
+    // Nenhum undo serve mais: as abas são outras cópias, mesmo com o mesmo id.
+    pruneTabHistory(new Set());
+  });
+}, [tabSessions, tabs, requestCloseTabs, handleLoadSession, pruneTabHistory]);
+
   /**
    * Quais campos cada aba pendente gravaria.
    *
@@ -2911,13 +2900,28 @@ const requestCloseTabs = useCallback((tabIds: string[], onConfirm: () => void) =
   }, [tabs, requestCloseTabs, performCloseAllTabs]);
 
   // ── Ações do modal ──────────────────────────────────────────────────────
-const handlePendingCloseSaveAndClose = useCallback(() => {
+const handlePendingCloseSaveAndClose = useCallback(async () => {
   if (!pendingClose) return;
-  saveTabsList(pendingClose.dirtyTabs, { tryTabs: 'saveAsRequest' });
-  cleanupTabRequestStates(pendingClose.tabIds);
-  pendingClose.onConfirm();
+  const { dirtyTabs, tabIds, onConfirm } = pendingClose;
   setPendingClose(null);
-}, [pendingClose, saveTabsList, cleanupTabRequestStates]);
+  // Espera o save e fecha só o que ele gravou: a aba recusada (órfã,
+  // conflito com o sync) fica aberta e ativa, ao lado do aviso. Antes
+  // fechava tudo e a edição sumia, logo depois de a pessoa escolher salvar.
+  const unsaved = await saveTabsList(dirtyTabs, { tryTabs: 'saveAsRequest' });
+  const { close, keep } = splitCloseAfterSave(tabIds, unsaved);
+  cleanupTabRequestStates(close);
+  if (keep.length === 0) {
+    onConfirm();
+    return;
+  }
+  const closing = new Set(close);
+  setTabs(prev => {
+    const next = prev.filter(t => !closing.has(t.id));
+    pruneTabHistory(new Set(next.map(t => t.id)));
+    return next;
+  });
+  setActiveTabId(keep[0]);
+}, [pendingClose, saveTabsList, cleanupTabRequestStates, pruneTabHistory]);
 
 const handlePendingCloseDiscard = useCallback(() => {
   if (!pendingClose) return;
@@ -2933,6 +2937,8 @@ const handlePendingCloseDiscard = useCallback(() => {
 
 
 const handleRenameFromTree = (id: string, newName: string) => {
+  renameInHistory(undoStackRef.current, id, newName);
+  renameInHistory(redoStackRef.current, id, newName);
   setTabs(prev =>
     prev.map(tab =>
       tab.id === id ? { ...tab, name: newName } : tab
@@ -2943,7 +2949,12 @@ const handleRenameFromTree = (id: string, newName: string) => {
   const handleRequestSelect = useCallback((item: CollectionItem) => {
     if (item.type !== 'request' && item.type !== 'example') return;
     const existing = tabs.find(t => t.id === item.id);
-    if (existing) { setActiveTabId(item.id); return; }
+    if (existing) {
+      // Num grupo recolhido, a aba ficaria ativa sem aparecer na barra.
+      setTabGroups(groups => expandGroupOfTab(tabs, groups, item.id));
+      setActiveTabId(item.id);
+      return;
+    }
 
     setTabs(prev => [...prev, buildTabFromItemOrDraft(item)]);
     setActiveTabId(item.id);
@@ -2983,7 +2994,9 @@ const handleRenameFromTree = (id: string, newName: string) => {
     });
 
     // Foco na PRIMEIRA: quem abre uma pasta vai percorrer o fluxo do começo,
-    // e cair na última deixa a pessoa no fim dele.
+    // e cair na última deixa a pessoa no fim dele. Se ela já estava aberta
+    // num grupo recolhido, o grupo abre: senão ficaria ativa e invisível.
+    setTabGroups(groups => expandGroupOfTab(tabs, groups, requests[0].id));
     setActiveTabId(requests[0].id);
 
     const opened = requests.length - alreadyOpen;
@@ -2998,25 +3011,38 @@ const handleRenameFromTree = (id: string, newName: string) => {
   const handleUrlChange = useCallback((newUrl: string) => {
   if (!activeTab) return;
   // Mantém `queryParams` em dia mesmo editando a URL com outra sub-aba
-  // aberta (não só quando a aba Params está montada — ver
-  // parseQueryParamsFromUrl) — senão a query string sumia ao copiar/enviar.
-  updateActiveTab({ urlInput: newUrl, queryParams: parseQueryParamsFromUrl(newUrl) });
+  // aberta. É um merge: refazer a tabela só com o texto da URL apagava as
+  // linhas desmarcadas, que nunca aparecem nele.
+  const queryParams = activeTab.queryParams || [];
+  updateActiveTab({ urlInput: newUrl, queryParams: mergeParamsFromUrl(newUrl, queryParams) ?? queryParams });
 }, [activeTab, updateActiveTab]);
 
   const handlePathParamsChange = useCallback((params: QueryParam[]) => {
     updateActiveTab({ params });
   }, [updateActiveTab]);
 
-  const updateQueryParams = useCallback((params: QueryParam[]) => {
-    if (!activeTab) return;
-    const updatedUrl = buildFinalUrl(activeTab.urlInput, activeTab.params, params);
-    updateActiveTab({ queryParams: params, urlInput: updatedUrl });
-  }, [activeTab, updateActiveTab]);
+  const updateRequestAuth = useCallback((next: AuthorizationDetails | ((prev: AuthorizationDetails) => AuthorizationDetails)) => {
+  if (!activeTabId) return;
+  if (typeof next !== 'function') {
+    updateTabById(activeTabId, { auth: next });
+    return;
+  }
+  // A auth de agora da aba em que se clicou: a função pode ser chamada minutos
+  // depois (token OAuth), já com outra aba na frente.
+  const current = tabsRef.current.find(t => t.id === activeTabId)?.auth;
+  if (!current) return;
+  const auth = next(current);
+  if (auth !== current) updateTabById(activeTabId, { auth });
+}, [activeTabId, updateTabById]);
 
-  const updateRequestAuth = useCallback((auth: AuthorizationDetails) => {
-  if (!activeTab) return;
-  updateActiveTab({ auth });
-}, [activeTab, updateActiveTab]);
+  // Como updateRequestAuth: o "Load from server" responde depois, e parte do grpc
+  // de agora da aba em que se clicou.
+  const updateActiveGrpc = useCallback((next: GrpcRequestData | ((prev: GrpcRequestData) => GrpcRequestData)) => {
+    if (!activeTabId) return;
+    const tab = tabsRef.current.find(t => t.id === activeTabId);
+    if (!tab) return;
+    updateTabById(activeTabId, { grpc: typeof next === 'function' ? next(tab.grpc ?? emptyGrpcRequest()) : next });
+  }, [activeTabId, updateTabById]);
 
   const updateRequestScript = useCallback((type: 'preRequest' | 'postResponse', value: string) => {
   if (!activeTab) return;
@@ -3088,6 +3114,7 @@ const refreshOpenTabsAfterSync = (before: CollectionItem[], after: CollectionIte
     // Por id e só se continuar sem edição: entre o cálculo e o render a
     // pessoa pode ter digitado na aba.
     setTabs(prev => prev.map(t => (!t.isDirty && byId.has(t.id) ? byId.get(t.id)! : t)));
+    forgetTabHistory(byId.keys());
     toast.info(syncText.tabsReloaded(reloaded.length, reloaded[0].name));
   }
   // Recarregada = a aba já mostra a versão nova: não há mais base a guardar.
@@ -3101,22 +3128,32 @@ const refreshOpenTabsAfterSync = (before: CollectionItem[], after: CollectionIte
       const was = findNodeById(before, tab.id);
       if (was) syncedUnderTabRef.current.set(tab.id, was);
     }
-    toast.warning(syncText.tabsDirtyChanged(dirty.length, dirty[0].name), {
-      duration: 20000,
-      action: {
-        label: syncText.tabsReload,
-        onClick: () => {
-          for (const id of ids) syncedUnderTabRef.current.delete(id);
-          setTabs(prev =>
-            prev.map(t => {
-              if (!ids.has(t.id)) return t;
-              const item = findNodeById(collectionsRef.current, t.id);
-              return item ? reloadedTab(t, item, buildTabFromItem) : t;
-            })
-          );
-        },
-      },
-    });
+    const reloadDirtyTabs = () => {
+      for (const id of ids) syncedUnderTabRef.current.delete(id);
+      forgetTabHistory(ids);
+      setTabs(prev =>
+        prev.map(t => {
+          if (!ids.has(t.id)) return t;
+          const item = findNodeById(collectionsRef.current, t.id);
+          return item ? reloadedTab(t, item, buildTabFromItem) : t;
+        })
+      );
+    };
+    // Cartão próprio (o quê, por quê, o que vem depois e as duas saídas):
+    // o toast de texto corrido espremia tudo numa coluna estreita.
+    toast.custom(
+      id => (
+        <TabMergeNotice
+          text={syncText.tabsDirty(dirty.length, dirty[0].name)}
+          onKeep={() => toast.dismiss(id)}
+          onReload={() => {
+            reloadDirtyTabs();
+            toast.dismiss(id);
+          }}
+        />
+      ),
+      { duration: 20000 }
+    );
   }
 };
 
@@ -3228,7 +3265,7 @@ const syncEnvToGlobal = useCallback((
         requestName,
         source: 'script',
         detail:
-          `Value lost: ${loss.previous}\n` +
+          `Value lost: ${lostValueText(loss.key, loss.previous)}\n` +
           `Environment: ${activeEnv?.name ?? '?'}\n` +
           (loss.kind === 'removed'
             ? 'The script called pm.environment.unset() — or returned an env map without this key.'
@@ -3291,20 +3328,28 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
     // Base calculada a partir da própria tab (igual antes) — serve como
     // ponto de partida real pro pre-request script poder ler e alterar
     // (pm.request.headers/url/body/method), não só um stub decorativo.
-    const effectiveQueryParams = getEffectiveQueryParams(tab.urlInput || '', tab.queryParams || []);
-    const resolvedUrl = buildFinalUrl(tab.urlInput || '', tab.params || [], effectiveQueryParams);
+    const resolvedUrl = buildRequestUrl(tab.urlInput || '', tab.params || [], tab.queryParams || []);
     let finalMethod = tab.method;
-    let finalUrl = replaceWithEnv(replaceUrlParams(resolvedUrl, tab.params || []), envMap);
+    let finalUrl = replaceWithEnv(resolvedUrl, envMap);
     let finalHeaders = buildFinalHeaders(tab, envMap);
     let finalBody = '';
+    // Variables inválidas: com Pre-request, a decisão fica pra depois dele —
+    // {"n": {{pageSize}}} só vira JSON quando o script grava pageSize.
+    let graphqlPending = false;
+    const graphqlFailed = (e: any) => {
+      const msg = e?.message || 'GraphQL Variables contains invalid JSON.';
+      patchTabRequestState(tabId, { error: msg });
+      pushLog('error', msg, { requestName: tab.name, source: 'system' });
+    };
     if (tab.bodyType === 'graphql') {
       try {
         finalBody = buildGraphQLRequestBody(tab.requestBodyValue || '', envMap);
       } catch (e: any) {
-        const msg = e?.message || 'GraphQL Variables contains invalid JSON.';
-        patchTabRequestState(tabId, { error: msg });
-        pushLog('error', msg, { requestName: tab.name, source: 'system' });
-        return;
+        if (!tab.scripts?.preRequest?.trim()) {
+          graphqlFailed(e);
+          return;
+        }
+        graphqlPending = true;
       }
     } else if (tab.bodyType !== 'none') {
       // Tira comentários "//"/"/* */" e vírgula sobrando que o editor
@@ -3316,7 +3361,7 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
     // A mesma montagem acima, refeita depois do pre-request com as variáveis
     // que ele criar/alterar (ver resolveAfterPreRequest).
     const rebuildParts = (env: Record<string, string>) => ({
-      url: replaceWithEnv(replaceUrlParams(resolvedUrl, tab.params || []), env),
+      url: replaceWithEnv(resolvedUrl, env),
       headers: buildFinalHeaders(tab, env),
       body: tab.bodyType === 'graphql'
         ? buildGraphQLRequestBody(tab.requestBodyValue || '', env)
@@ -3325,9 +3370,21 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
           : '',
     });
 
+    // Cancel apertado enquanto um script rodava (o sandbox não para no meio).
+    // Dali em diante este envio não mexe mais na aba: ela pode já ter outro
+    // Send em andamento, e o resultado deste apareceria por cima.
+    const cancelledDuringScript = () => {
+      if (!controller.signal.aborted) return false;
+      pushLog('info', `${finalMethod} ${finalUrl} — cancelled`, { requestName: tab.name, source: 'system' });
+      return true;
+    };
+
+    // pm.test do Pre-request também aparece na aba Tests (antes sumia).
+    let preTests: TestResult[] = [];
     if (tab.scripts?.preRequest?.trim()) {
       try {
         const passedToScript = { url: finalUrl, headers: finalHeaders, body: finalBody };
+        const envBefore = envMap;
         const preResult = await invoke<ScriptContext>('execute_script_backend', {
           script: tab.scripts.preRequest,
           context: {
@@ -3336,7 +3393,10 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
             request: { method: finalMethod, ...passedToScript },
           },
         });
-        if (preResult?.env) { const prevEnvMap = envMap; envMap = preResult.env; await syncEnvToGlobal(prevEnvMap, envMap, tab.name); }
+        // Antes de gravar as variáveis: um envio cancelado não muda o environment.
+        if (cancelledDuringScript()) return;
+        if (preResult?.env) { envMap = preResult.env; await syncEnvToGlobal(envBefore, envMap, tab.name); }
+        if (preResult?.tests?.length) preTests = preResult.tests.map(t => ({ ...t, phase: 'pre-request' as const }));
         finalMethod = preResult?.request?.method || finalMethod;
         // Variáveis do pre-request valem nesta mesma request (como no Postman).
         ({ url: finalUrl, headers: finalHeaders, body: finalBody } = resolveAfterPreRequest({
@@ -3344,6 +3404,7 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
           after: preResult?.request,
           rebuild: rebuildParts,
           env: envMap,
+          envBefore,
           resolve: replaceWithEnv,
         }));
         // Script que lançou ABORTA o envio, como no Postman.
@@ -3366,9 +3427,12 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
             error: message,
             preRequestScriptError: parseScriptError(preResult.scriptError),
           });
+          // Os testes que rodaram antes do erro continuam visíveis.
+          if (preTests.length) updateTabById(tabId, { testResults: preTests });
           return;
         }
       } catch (e) {
+        if (cancelledDuringScript()) return;
         // O próprio sandbox falhou (não compilou, travou). Também não envia:
         // o script não chegou a rodar, então nada garante que a request
         // esteja no estado que ele deixaria.
@@ -3385,13 +3449,23 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
       }
     }
 
+    if (graphqlPending) {
+      try {
+        // O script pode ter trocado o body (pm.request.body): aí vale o dele.
+        finalBody = finalBody || buildGraphQLRequestBody(tab.requestBodyValue || '', envMap);
+      } catch (e: any) {
+        graphqlFailed(e);
+        return;
+      }
+    }
+
     // Cancel apertado enquanto o pre-request rodava: nem chega a enviar.
     if (controller.signal.aborted) {
       pushLog('info', `${finalMethod} ${finalUrl} — cancelled before sending`, { requestName: tab.name, source: 'system' });
       return;
     }
 
-    const validationError = validateResolvedUrl(tab.urlInput || '', finalUrl);
+    const validationError = validateResolvedUrl(finalUrl);
     if (validationError) {
       patchTabRequestState(tabId, { error: validationError });
       pushLog('error', validationError, { requestName: tab.name, source: 'system' });
@@ -3417,6 +3491,9 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
       }
       const msg = typeof err === 'string' ? err : err?.message || 'Failed to fetch';
       patchTabRequestState(tabId, { error: msg });
+      // A request não saiu, mas o Pre-request rodou: os testes dele ficam
+      // visíveis (como no Runner).
+      if (preTests.length) updateTabById(tabId, { testResults: preTests });
       pushLog('error', `${finalMethod} ${finalUrl} — ${firstLine(msg)}`, {
         requestName: tab.name,
         source: 'response',
@@ -3448,7 +3525,8 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
       const b = (result as any)?.body ?? (result as any)?.Body;
       return typeof b === 'string' ? b : JSON.stringify(b || {}, null, 2);
     })();
-    let testResults: TestResult[] = [];
+    // Na ordem em que rodaram: Pre-request, depois Post-response.
+    let testResults: TestResult[] = [...preTests];
     if (tab.scripts?.postResponse?.trim()) {
       try {
         const postResult = await invoke<ScriptContext>('execute_script_backend', {
@@ -3461,8 +3539,9 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
             responseTime: Math.round(reqEnd - reqStart),
           },
         });
+        if (cancelledDuringScript()) return;
         if (postResult?.env) await syncEnvToGlobal(envMap, postResult.env, tab.name);
-        if (postResult?.tests) testResults = postResult.tests;
+        if (postResult?.tests) testResults = [...preTests, ...postResult.tests.map(t => ({ ...t, phase: 'post-response' as const }))];
         if (postResult?.scriptError) {
           pushLog('error', `Post-response script error: ${firstLine(postResult.scriptError)}`, {
             requestName: tab.name,
@@ -3478,6 +3557,7 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
           });
         }
       } catch (e) {
+        if (cancelledDuringScript()) return;
         pushLog('error', `Post-response script error: ${e}`, { requestName: tab.name, source: 'script' });
         patchTabRequestState(tabId, {
           postResponseScriptError: { summary: firstLine(String(e)), detail: String(e) },
@@ -3499,8 +3579,9 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
       auth: tab.auth,
       queryParams: tab.queryParams,
       params: tab.params,
+      disabledDefaultHeaders: tab.disabledDefaultHeaders ?? [],
     });
-    // pushResponseHistory só grava no localStorage — sem isto, o ícone de
+    // pushResponseHistory não avisa a tela — sem isto, o ícone de
     // histórico só aparecia depois de trocar de aba e voltar (o useEffect
     // que recarrega responseHistory só dispara em mudança de activeTabId).
     if (tabId === activeTabIdRef.current) {
@@ -3508,7 +3589,7 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
     }
     if (mode === 'send-and-download') {
       try { await saveResponseToFile(finalResponse, tab.urlInput); }
-      catch (e) { console.log('Save error:', e); }
+      catch (e) { reportSaveError(e); }
     }
   } catch (error: any) {
     patchTabRequestState(tabId, { error: error?.message || 'Failed to fetch' });
@@ -3600,6 +3681,9 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
   // O Rust emite "grpc-stream-event" pra cada coisa que acontece no stream;
   // aqui cada evento vai pra aba dona do stream (streamId → tabId).
   const grpcStreamTabRef = useRef<Record<string, string>>({});
+  // Streams cuja conexão ainda está abrindo: o Rust só os conhece depois de
+  // abertos, então um Cancel nesse meio tempo é cumprido quando abrirem.
+  const openingStreamsRef = useRef(new Map<string, { cancelled: boolean }>());
   const MAX_STREAM_EVENTS = 2000;
 
   useEffect(() => {
@@ -3660,6 +3744,8 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
       droppedEvents: 0,
     };
     grpcStreamTabRef.current[streamId] = tab.id;
+    const opening = { cancelled: false };
+    openingStreamsRef.current.set(streamId, opening);
     setTabs(prev => prev.map(t => (t.id === tab.id ? { ...t, grpcStream: initial, grpcResult: null } : t)));
     patchTabRequestState(tab.id, { isRequesting: true, startTime: Date.now(), error: null });
 
@@ -3680,13 +3766,19 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
         closeAfterInitial: kind === 'server',
         timeoutMs: grpc.timeoutMs ?? null,
       });
+      if (opening.cancelled) {
+        invoke('grpc_stream_cancel', { streamId }).catch(() => {});
+        return;
+      }
       pushLog('info', `gRPC stream ${grpc.method} opened`, { requestName: tab.name, source: 'response' });
     } catch (e) {
+      // Cancelado antes: a aba já pode ter outro stream, e este erro não é dele.
+      if (opening.cancelled) return;
       // Não chegou a abrir (conexão, schema, JSON inválido).
       delete grpcStreamTabRef.current[streamId];
       const message = e instanceof Error ? e.message : String(e);
       setTabs(prev =>
-        prev.map(t => (t.id === tab.id ? { ...t, grpcStream: null } : t))
+        prev.map(t => (t.id === tab.id && t.grpcStream?.streamId === streamId ? { ...t, grpcStream: null } : t))
       );
       patchTabRequestState(tab.id, { isRequesting: false, error: message });
       pushLog('error', `gRPC stream ${grpc.method || '(no method)'} failed`, {
@@ -3694,6 +3786,8 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
         source: 'response',
         detail: message,
       });
+    } finally {
+      openingStreamsRef.current.delete(streamId);
     }
   }, [activeTab, patchTabRequestState, pushLog]);
 
@@ -3728,6 +3822,8 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
   const cancelGrpcStream = useCallback((streamId: string) => {
     const tabId = grpcStreamTabRef.current[streamId];
     delete grpcStreamTabRef.current[streamId];
+    const opening = openingStreamsRef.current.get(streamId);
+    if (opening) opening.cancelled = true;
     invoke('grpc_stream_cancel', { streamId }).catch(() => {});
     if (tabId) {
       setTabs(prev =>
@@ -3779,6 +3875,9 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        // O Ctrl+Enter do Runner e o da descrição na árvore chegam aqui
+        // também: sem isto, a request da aba saía junto.
+        if (!isRequestShortcut(e)) return;
         e.preventDefault();
         if (activeTab?.protocol === 'grpc') {
           const stream = activeTab.grpcStream;
@@ -3800,7 +3899,7 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
   const handleDownloadResponse = useCallback(async () => {
     if (!activeTab?.response) return;
     try { await saveResponseToFile(activeTab.response, activeTab.urlInput); }
-    catch (e) { console.log('Download error:', e); }
+    catch (e) { reportSaveError(e); }
   }, [activeTab]);
 
 const handleClearResponseBody = useCallback(() => {
@@ -3809,37 +3908,22 @@ const handleClearResponseBody = useCallback(() => {
 }, [activeTab, updateActiveTab]);
 
 const handleLoadResponseFromHistory = useCallback((entry: ResponseHistoryEntry) => {
-  updateActiveTab({
-    response: toApiResponse(entry),
-    responseTime: entry.responseTime ?? 0,
-    // Entradas salvas antes dessa feature não têm request snapshot — nesse
-    // caso só restaura a resposta mesmo, como já fazia.
-    ...(entry.request
-      ? {
-          method: entry.request.method,
-          urlInput: entry.request.urlInput,
-          requestBodyValue: entry.request.requestBodyValue,
-          bodyType: entry.request.bodyType,
-          requestHeadersValue: entry.request.requestHeadersValue,
-          auth: entry.request.auth,
-          queryParams: entry.request.queryParams,
-          params: entry.request.params,
-        }
-      : {}),
-  });
+  updateActiveTab(historyEntryUpdates(entry));
   // Sem isso, carregar uma resposta do histórico enquanto a tela de erro do
   // último envio está sendo exibida não tinha efeito nenhum na tela: a
   // condição que mostra o RequestErrorScreen (ver renderResponseBody) só
   // olha pro erro da aba, não pro response — o response até era trocado,
   // mas a tela de erro continuava por cima.
-  if (activeTabId) patchTabRequestState(activeTabId, { error: null });
+  // O erro de script também é do último envio, não desta resposta.
+  if (activeTabId) {
+    patchTabRequestState(activeTabId, { error: null, preRequestScriptError: null, postResponseScriptError: null });
+  }
 }, [updateActiveTab, activeTabId, patchTabRequestState]);
 
 const handleOpenResponseInNewWindow = useCallback(async () => {
   if (!activeTab?.response) return;
 
-  const body = activeTab.response.parsedBody;
-  const content = body == null ? '' : typeof body === 'string' ? body : JSON.stringify(body, null, 2);
+  const content = responseText(activeTab.response);
 
   const storageKey = `response-viewer:${crypto.randomUUID()}`;
   // Falhar aqui é falhar em abrir a janela, não em salvar uma preferência:
@@ -3880,7 +3964,7 @@ const handleOpenResponseInNewWindow = useCallback(async () => {
     }
 
     const win = new WebviewWindow(label, {
-      url: `/response-viewer?key=${encodeURIComponent(storageKey)}&title=${encodeURIComponent(activeTab.name)}`,
+      url: `/response-viewer?key=${encodeURIComponent(storageKey)}&title=${encodeURIComponent(activeTab.name)}&lang=${responseLanguage(activeTab.response.headers, content)}`,
       title: `Response — ${activeTab.name}`,
       width: NEW_WIN_WIDTH,
       height: NEW_WIN_HEIGHT,
@@ -3967,9 +4051,8 @@ const handleOpenTextInNewWindow = useCallback(async (
 const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetRequest | null => {
   if (!activeTab) return null;
   const envMap      = buildEnvMap(activeEnv?.values);
-  const effectiveQueryParams = getEffectiveQueryParams(activeTab.urlInput || '', activeTab.queryParams || []);
-  const resolvedUrl = buildFinalUrl(activeTab.urlInput || '', activeTab.params || [], effectiveQueryParams);
-  const finalUrl    = replaceWithEnv(replaceUrlParams(resolvedUrl, activeTab.params || []), envMap);
+  const resolvedUrl = buildRequestUrl(activeTab.urlInput || '', activeTab.params || [], activeTab.queryParams || []);
+  const finalUrl    = replaceWithEnv(resolvedUrl, envMap);
   const finalHeaders = buildFinalHeaders(activeTab, envMap);
 
   let body: string | undefined;
@@ -4027,8 +4110,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
 
   const handleCopyResponse = useCallback(async () => {
   if (!activeTab?.response) return;
-  const body = activeTab.response.parsedBody;
-  const text = body == null ? '' : typeof body === 'string' ? body : JSON.stringify(body, null, 2);
+  const text = responseText(activeTab.response);
   try {
     await navigator.clipboard.writeText(text);
     setCopiedResponse(true);
@@ -4042,6 +4124,38 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
   // Saved Example (a primeira é "Add Example" vazio, pelo menu de contexto
   // da árvore). Igual o Postman: pega a resposta atual e salva como filho
   // da própria request na árvore, já abrindo o editor pra dar um nome.
+  // Clique num resultado da aba Tests: abre Scripts no pm.test dele.
+  const handleOpenTestInScript = useCallback((index: number) => {
+    const results = activeTab?.testResults;
+    const result = results?.[index];
+    if (!activeTab || !result) return;
+    // O 2º resultado "Status 200" é o 2º pm.test "Status 200".
+    const occurrence = results.slice(0, index).filter(r => r.name === result.name).length;
+    const location = findTestInScripts(activeTab.scripts, result.name, occurrence);
+    updateActiveTab({ activeRequestTab: 'scripts' });
+    requestScriptReveal(activeTab.id, location?.phase ?? 'postResponse', location?.line ?? null);
+    if (!location) {
+      toast.info(`Couldn't find pm.test("${result.name}") in the scripts`, {
+        description: 'Its name is probably built while the script runs. Opened the Post-response script.',
+      });
+    }
+  }, [activeTab, updateActiveTab]);
+
+  // "Add as expected": a resposta que chegou vira o esperado no Post-response
+  // da aba — status, campos do topo e o código de erro do body. Clicar de
+  // novo troca o bloco (ver withExpectedResponse).
+  const handleAddResponseAsExpected = useCallback(() => {
+    if (!activeTab?.response) return;
+    const { status, parsedBody, isBinary } = activeTab.response;
+    const current = activeTab.scripts?.postResponse ?? '';
+    const next = withExpectedResponse(current, expectedResponseTests(status, parsedBody, isBinary));
+    updateRequestScript('postResponse', next);
+    const errors = isBinary ? null : errorCodesOf(parsedBody);
+    toast.success(`Expected response added to the Post-response script`, {
+      description: `Status ${status}${errors ? ` + ${errors.codes.join(', ')}` : ''}. Send again to check it — clicking again replaces this block.`,
+    });
+  }, [activeTab, updateRequestScript]);
+
   const handleSaveResponseAsExample = useCallback(() => {
     if (!activeTab?.response) return;
 
@@ -4057,23 +4171,30 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       id:   crypto.randomUUID(),
       // Status + a mensagem da notificação do body (lib/exampleName): é o
       // que diferencia um cenário de erro do outro na árvore.
-      name: exampleNameFor(activeTab.response.status, getStatusText(activeTab.response.status), activeTab.response.parsedBody),
+      name: exampleNameFor(activeTab.response.status, statusText(activeTab.response.status), activeTab.response.parsedBody),
       type: 'example',
-      method: requestNode.method,
+      method: activeTab.method as CollectionItem['method'],
       // Snapshot da request original no momento do save — mesmo padrão que
       // createExample (useCollectionTree.ts) usa pro "Add Example" vazio, e
-      // o que o Postman de verdade guarda em cada Saved Example. O body (e o
-      // tipo dele) vêm da ABA, não do que está salvo na árvore: é o body que
-      // gerou esta resposta, mesmo que a edição ainda não tenha sido salva.
+      // o que o Postman de verdade guarda em cada Saved Example. URL, headers,
+      // params, auth, body e scripts vêm da ABA, não do que está salvo na árvore: é a
+      // request que gerou esta resposta, mesmo que a edição ainda não tenha
+      // sido salva.
       // O Post-response ganha os testes de que esta resposta é o esperado
       // (status e formato do body), que o "Try" do example roda.
       request: applyTabUpdatesToItem(requestNode, {
+        urlInput: activeTab.urlInput,
+        params: activeTab.params,
+        queryParams: activeTab.queryParams,
+        requestHeadersValue: activeTab.requestHeadersValue,
+        disabledDefaultHeaders: activeTab.disabledDefaultHeaders,
+        auth: activeTab.auth,
         requestBodyValue: activeTab.requestBodyValue ?? '',
         bodyType: activeTab.bodyType,
         scripts: {
-          preRequest: requestNode.request?.scripts?.preRequest ?? '',
+          preRequest: activeTab.scripts?.preRequest ?? '',
           postResponse: withExpectedBehavior(
-            requestNode.request?.scripts?.postResponse,
+            activeTab.scripts?.postResponse,
             expectedBehaviorTests(activeTab.response.status, activeTab.response.parsedBody, activeTab.response.isBinary)
           ),
         },
@@ -4094,8 +4215,15 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     const tab = activeTab;
     if (!tab || tab.kind !== 'example') return;
 
+    // A doc da aba de Try é a da request dona do example (o endpoint que ela
+    // documenta), não a nota do example — senão salvar a aba de Try criava a
+    // request "(copy)" com a nota do example como documentação.
+    const ownerId = findParentId(collectionsRef.current, tab.id);
+    const ownerDocs = ownerId ? findNodeById(collectionsRef.current, ownerId)?.description ?? '' : '';
+
     const tryTab: Tab = {
       ...tab,
+      description: ownerDocs,
       id: crypto.randomUUID(),
       name: `${tab.name} (Try)`,
       kind: 'request',
@@ -4128,21 +4256,75 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
   }, [activeTab?.id, handleSendRequest]);
 
   // Grava a resposta da aba de Try no example de origem — ação explícita.
-  const handleUpdateExampleFromResponse = useCallback(() => {
-    const tab = activeTab;
-    if (!tab?.response || !tab.tryOfExampleId) return;
+  const replaceExampleRef = useRef<(tab: Tab, force: boolean) => void>(() => {});
+  const updateExampleFrom = useCallback((tab: Tab, force: boolean) => {
+    if (!tab.response || !tab.tryOfExampleId) return;
     const exampleNode = findNodeById(collections, tab.tryOfExampleId);
     if (!exampleNode || exampleNode.type !== 'example') {
       toast.error('The original example no longer exists.');
       return;
     }
+    // O example aberto com edição não salva: a resposta e os testes editados lá
+    // seriam trocados. Só com um sim.
+    if (!force && tabsRef.current.some(t => t.id === exampleNode.id && t.isDirty)) {
+      toast.warning(`"${exampleNode.name}" has unsaved changes in its tab`, {
+        description: 'Updating replaces the response and the expected-behavior script being edited there.',
+        duration: 12000,
+        action: { label: 'Replace them', onClick: () => replaceExampleRef.current(tab, true) },
+      });
+      return;
+    }
 
     const updated = exampleFromResponse(tab.response, exampleNode.example?.previewLanguage);
-    setCollections(prev => patchNode(prev, exampleNode.id, { example: updated }));
-    // Aba do example aberta: mostra a resposta nova lá também.
-    setTabs(prev => prev.map(t => (t.id === exampleNode.id ? { ...t, exampleDraft: toExampleDraft(updated) } : t)));
-    toast.success(`Example "${exampleNode.name}" updated with this response.`);
-  }, [activeTab, collections]);
+    // Os testes de "comportamento esperado" do example vão junto com a
+    // resposta: sem isto o example passava a mostrar um 404 enquanto os
+    // testes dele seguiam exigindo o 200 de quando foi salvo, e o próximo
+    // Try falhava contra o próprio example. Só troca o bloco gerado; se o
+    // usuário o tirou, nada é recolocado.
+    const newTests = expectedBehaviorTests(tab.response.status, tab.response.parsedBody, tab.response.isBinary);
+    const exampleScripts = exampleNode.request?.scripts;
+    const nextExampleScript = replaceExpectedBehavior(exampleScripts?.postResponse, newTests);
+    const nextTryScript = replaceExpectedBehavior(tab.scripts?.postResponse, newTests);
+    setCollections(prev =>
+      patchNode(prev, exampleNode.id, {
+        example: updated,
+        ...(nextExampleScript !== null && exampleNode.request
+          ? {
+              request: {
+                ...exampleNode.request,
+                scripts: { preRequest: exampleScripts?.preRequest ?? '', postResponse: nextExampleScript },
+              },
+            }
+          : {}),
+      })
+    );
+    // Aba do example aberta: mostra a resposta (e os testes) novos lá também;
+    // a aba de Try fica com os mesmos testes, pra o próximo envio já passar.
+    setTabs(prev =>
+      prev.map(t => {
+        if (t.id === exampleNode.id) {
+          return {
+            ...t,
+            exampleDraft: toExampleDraft(updated),
+            ...(nextExampleScript !== null ? { scripts: { preRequest: t.scripts?.preRequest ?? '', postResponse: nextExampleScript } } : {}),
+          };
+        }
+        if (t.id === tab.id && nextTryScript !== null) {
+          return { ...t, scripts: { preRequest: t.scripts?.preRequest ?? '', postResponse: nextTryScript } };
+        }
+        return t;
+      })
+    );
+    toast.success(`Example "${exampleNode.name}" updated with this response.`, {
+      description: nextExampleScript !== null ? `Its expected-behavior tests now check status ${tab.response.status}.` : undefined,
+    });
+  }, [collections]);
+  useEffect(() => {
+    replaceExampleRef.current = updateExampleFrom;
+  }, [updateExampleFrom]);
+  const handleUpdateExampleFromResponse = useCallback(() => {
+    if (activeTab) updateExampleFrom(activeTab, false);
+  }, [activeTab, updateExampleFrom]);
 
   // "Save as request" de uma aba de Try (aviso do Ctrl+S, ver saveTabsList):
   // cria a request ao lado da original e a aba PASSA A SER essa request —
@@ -4161,7 +4343,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     await saveWorkspaceCollections(selectedWorkspaceRef.current, result.tree);
     setTabs(prev =>
       prev.map(t =>
-        t.id === tab.id ? { ...t, id: item.id, name: item.name, tryOfExampleId: undefined, isDirty: false } : t
+        t.id === tab.id ? { ...t, id: item.id, name: item.name, tryOfExampleId: undefined, isDirty: editedSince(tab, t) } : t
       )
     );
     setActiveTabId(prev => (prev === tab.id ? item.id : prev));
@@ -4401,7 +4583,9 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
   const handleCompareRemote = useCallback((
     _workspaceName: string,
     rawCollections: unknown[],
-    _rawEnvironments?: unknown[],
+    // A base da última sincronização. 'snapshot' = comparar com um commit
+    // antigo (restaurar): não há conflito com ele, e nada muda de pasta.
+    base: NodeHashes | null | 'snapshot',
     isPushConflict?: boolean
   ) => {
     const imported = importData(rawCollections);
@@ -4415,6 +4599,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     const summary = describeComparison(comparison, id => names.get(id));
 
     const nodes = diffTrees(collections, remoteTree);
+    if (base !== 'snapshot') nodes.push(...movedConflicts(collections, remoteTree, base));
 
     // Guarda o diff e abre a tela de revisão. A frase de status continua
     // existindo pra quem fecha a janela sem decidir nada.
@@ -4423,23 +4608,15 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     setDiffRemoteTree(remoteTree);
     setDiffTarget('collections');
     setDiffReviewScope('collections');
+    // Junto com os nós: a seleção inicial da revisão sai dela.
+    setDiffBase(base === 'snapshot' ? null : base);
     if (nodes.length > 0) {
       // Veio de um conflito de push (não do "Check remote updates" manual):
       // marca pra handleApplyDiff reenviar o push inteiro depois da mescla.
       // Só aqui dentro — sem diferença nenhuma pra mostrar, a tela nem abre,
       // e a flag ficaria presa esperando uma mescla que nunca vai rolar.
       if (isPushConflict) setPushAllAfterDiff(true);
-      // Abre só com a base certa carregada: a seleção inicial (o que já vem
-      // marcado) sai dela e não é refeita depois — aberta antes, usava a base
-      // da revisão anterior (ou de outro workspace). A marca de "abriu a
-      // revisão" vai já: quem chamou (Central) não espera a base carregar.
-      reviewRequestedRef.current = true;
-      void loadSyncBase(selectedWorkspaceRef.current).then(base => {
-        setDiffBase(base);
-        openReviewDialog();
-      });
-    } else {
-      void loadSyncBase(selectedWorkspaceRef.current).then(setDiffBase);
+      openReviewDialog();
     }
 
     if (nodes.length === 0) return { summary, hasChanges: false };
@@ -4456,11 +4633,13 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     localCollections: unknown[],
     localEnvironments: unknown[],
     rawRemoteCollections: unknown[],
+    // A base DELE, não a do workspace aberto.
+    base: NodeHashes | null,
   ) => {
     const imported = importData(rawRemoteCollections);
     const remoteTree = backfillExampleRequests(imported.collections ?? []);
     const localTree = (localCollections as CollectionItem[]) ?? [];
-    const nodes = diffTrees(localTree, remoteTree);
+    const nodes = [...diffTrees(localTree, remoteTree), ...movedConflicts(localTree, remoteTree, base)];
     if (nodes.length === 0) return false;
 
     const names = new Map<string, string>();
@@ -4473,7 +4652,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     setDiffRemoteTree(remoteTree);
     setDiffTarget('collections');
     setDiffReviewScope('collections');
-    setDiffBase(null);
+    setDiffBase(base);
     setDiffLocalOverride({ collections: localTree, environments: (localEnvironments as Environment[]) ?? [] });
     setPushWorkspaceAfterDiff(workspaceName);
     openReviewDialog();
@@ -4692,7 +4871,14 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     // O catálogo de marcadores não entra no merge das collections: o que
     // receber mudaria aqui (o mesmo mergeCatalogs do pull, sem aplicar).
     const markers = markerChangesFromRemote(markersRef.current, remote.markers ?? null, base);
-    return { result, envResult, baseItemOf, markers, remoteTree, remoteEnvs };
+    // shas/idsByPath/wsRemotePath: pro "Descartar" marcar como sincronizado
+    // exatamente o que ele acabou de igualar (ver markDiscardedSynced) — a
+    // prévia nunca entra em lastFetched (de propósito, ver fetchRemoteWorkspace),
+    // então quem descarta tem que levar essa versão consigo.
+    return {
+      result, envResult, baseItemOf, markers, remoteTree, remoteEnvs, remoteMarkers: remote.markers ?? null,
+      wsRemotePath: workspaceRemotePath(workspaceName), shas: remote.shas, idsByPath: remote.idsByPath,
+    };
   }, [importData]);
 
   const handleConflictPreview = useCallback(async (workspaceName: string, changedRootIds: string[] = []) => {
@@ -4751,7 +4937,10 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     setKnownConflicts(workspace, merge.result.conflicts.length);
     // O que a Central acabou de ler do GitHub: é contra isto que o
     // "Descartar" volta um item (sem ler de novo).
-    lastSyncPeekRef.current = { workspace, remoteTree: merge.remoteTree, remoteEnvs: merge.remoteEnvs };
+    lastSyncPeekRef.current = {
+      workspace, remoteTree: merge.remoteTree, remoteEnvs: merge.remoteEnvs, remoteMarkers: merge.remoteMarkers,
+      wsRemotePath: merge.wsRemotePath, shas: merge.shas, idsByPath: merge.idsByPath,
+    };
     const overview = withContentPreviews(
       buildSyncOverview(merge.result, merge.envResult, merge.baseItemOf, merge.markers),
       collectionsRef.current,
@@ -4805,6 +4994,12 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
           }
           setPendingPush(readPendingPush(workspace));
         }
+        // Daqui igual ao do GitHub que a Central acabou de ler: o "↓N mudou
+        // no GitHub" (e o aviso dela) não pode continuar achando que este
+        // environment ainda está por ver.
+        await githubSyncRef.current?.markDiscardedSynced('environments', {
+          wsRemotePath: peek.wsRemotePath, shas: peek.shas, idsByPath: peek.idsByPath,
+        });
         return { result: 'done', messages: [{ type: 'success', message: syncText.scDiscarded(target.label), action: undo }] };
       }
 
@@ -4824,12 +5019,73 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
         if (pending === 'mark') markCollectionsPendingPush(workspace, [rootId]);
         else if (pending === 'clear') clearCollectionsPendingPush(workspace, [rootId]);
         setPendingPush(readPendingPush(workspace));
+        // Mesma ideia do ramo de environment acima: esta collection ficou
+        // igual ao que a Central leu, então conta como vista.
+        await githubSyncRef.current?.markDiscardedSynced({ rootIds: [rootId] }, {
+          wsRemotePath: peek.wsRemotePath, shas: peek.shas, idsByPath: peek.idsByPath,
+        });
       }
       return { result: 'done', messages: [{ type: 'success', message: syncText.scDiscarded(target.label), action: undo }] };
     } finally {
       releaseSyncLock(lock);
     }
   }, [setEnvironments, markEnvironmentSynced, takeUndoSnapshot, undoLastPull, syncText]);
+
+  // "Descartar tudo" da Central: o workspace fica igual ao GitHub que ela
+  // acabou de ler — nada do que iria no commit sobra. Nada é enviado, e o
+  // "Desfazer" é o mesmo do descarte de um item.
+  const handleSyncDiscardAll = useCallback(async (): Promise<SyncActionResult> => {
+    const workspace = selectedWorkspaceRef.current;
+    const peek = lastSyncPeekRef.current;
+    const failed = (message: string): SyncActionResult => ({ result: 'failed', messages: [{ type: 'error', message }] });
+    if (!peek || peek.workspace !== workspace) return failed(syncText.scDiscardStale);
+    // Workspace que nunca subiu: "igual ao GitHub" seria apagar tudo.
+    if (peek.remoteTree.length === 0) return failed(syncText.scDiscardEverythingEmpty);
+    const lock = acquireSyncLock('discard');
+    if (!lock) return failed(SYNC_BUSY_MESSAGE);
+    try {
+      await takeUndoSnapshot(workspace);
+      // Os marcadores que os itens de lá usam (união, como no pull).
+      if (peek.remoteMarkers) await handlePullMarkers(workspace, peek.remoteMarkers);
+      // Casados só pelo nome: o daqui adota o id de lá, e o ativo continua ativo.
+      await adoptRemoteEnvIdsHere(workspace, peek.remoteEnvs);
+      // Trocou de workspace nessas esperas: a árvore aberta já é de outro.
+      if (selectedWorkspaceRef.current !== workspace) return failed(syncText.scDiscardStale);
+
+      const next = discardEverything(
+        { collections: collectionsRef.current, environments: environmentsRef.current },
+        { collections: peek.remoteTree, environments: peek.remoteEnvs }
+      );
+      suppressPendingMarkRef.current = true;
+      suppressEnvPendingMarkRef.current = true;
+      collectionsRef.current = next.collections;
+      environmentsRef.current = next.environments;
+      setCollections(next.collections);
+      setEnvironments(next.environments);
+      clearWorkspacePendingPush(workspace);
+      setPendingPush(readPendingPush(workspace));
+      setKnownConflicts(workspace, 0);
+      await saveWorkspaceCollections(workspace, next.collections);
+      await saveWorkspaceEnvironments(workspace, next.environments);
+      // Local = GitHub: vira a base. Com a antiga, o que veio junto pareceria
+      // mudança sua, e a próxima do colega ali viraria conflito falso.
+      await recordSyncBase(
+        workspace,
+        { ...nodeHashes(peek.remoteTree), ...environmentHashes(peek.remoteEnvs) },
+        [ENV_BASE_PREFIX],
+        'all'
+      );
+      // Workspace inteiro igual ao GitHub lido agora: zera o "↓N mudou no
+      // GitHub" (ver os dois chamados equivalentes em handleSyncDiscard).
+      const fetched = { wsRemotePath: peek.wsRemotePath, shas: peek.shas, idsByPath: peek.idsByPath };
+      await githubSyncRef.current?.markDiscardedSynced('collections', fetched);
+      await githubSyncRef.current?.markDiscardedSynced('environments', fetched);
+      const undo = { label: syncText.undo, run: () => void undoLastPull(true) };
+      return { result: 'done', messages: [{ type: 'success', message: syncText.scDiscardedEverything, action: undo }] };
+    } finally {
+      releaseSyncLock(lock);
+    }
+  }, [setEnvironments, handlePullMarkers, adoptRemoteEnvIdsHere, takeUndoSnapshot, undoLastPull, syncText]);
 
   // "Abrir" da Central: a request (ou o example) numa aba. A Central continua
   // aberta — ela não trava o app (modal={false}), e dá pra movê-la pra ver a
@@ -5021,7 +5277,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
         undoPrimedRef.current = undoRef.current;
         await githubSyncRef.current?.markReviewed(workspace, 'environments').catch(() => undefined);
         setDiffConflictsOnly(true);
-        handleCompareRemote(workspace, remote.collections, remote.environments);
+        handleCompareRemote(workspace, remote.collections, base);
         return;
       }
 
@@ -5212,7 +5468,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       environments
     );
     const envNodes = diffEnvironments(withoutSessionTokens(environments), withoutSessionTokens(remoteEnvs));
-    const { hasChanges } = handleCompareRemote(workspaceName, rawCollections, rawEnvironments);
+    const { hasChanges } = handleCompareRemote(workspaceName, rawCollections, 'snapshot');
     // handleCompareRemote marca o escopo pra registrar como sincronizado —
     // um commit antigo não é o GitHub de agora.
     setDiffReviewScope(null);
@@ -5298,7 +5554,13 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     }
 
     if (diffTarget === 'environments') {
-      const merged = applyEnvironmentChanges(environments, diffRemoteEnvs, selectedIds, overrides);
+      const chosen = applyEnvironmentChanges(environments, diffRemoteEnvs, selectedIds, overrides);
+      // Nome e variáveis desabilitadas não aparecem na revisão: entram pela
+      // regra do pull (a base gravada abaixo os dá como vistos). Restaurar um
+      // commit só traz o que foi escolhido.
+      const merged = diffSnapshotLabel
+        ? chosen
+        : withNamesAndDisabled(chosen, environments, diffRemoteEnvs, await loadSyncBase(workspace));
       // Suprime a marcação automática pelo mesmo motivo do de collections: a
       // mescla não é "edição local", boa parte dela acabou de vir de lá.
       // Restaurar um commit é o contrário: o que voltou PRECISA subir.
@@ -5341,12 +5603,8 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     const pendingWorkspace = pushWorkspaceAfterDiff;
     if (pendingWorkspace) {
       const localBase = diffLocalOverride?.collections ?? [];
-      const merged = structuredClone(applySelectedChanges(localBase, diffRemoteTree, selectedIds, overrides));
-      // Os itens que o colega MOVEU (e o que editou neles) não aparecem na
-      // revisão — mesma regra do ramo do workspace aberto, abaixo. Sem isto
-      // ficavam no lugar e com o conteúdo antigos, e o push `reviewed` (sem
-      // merge automático) desfazia a mudança dele no GitHub.
-      applyRemoteMoves(merged, localBase, diffRemoteTree, diffBase);
+      // Com o que o colega MOVEU — mesma regra do workspace aberto, abaixo.
+      const merged = applyReview(localBase, diffRemoteTree, diffBase, diffNodes, { selected: selectedIds, overrides });
       setPushWorkspaceAfterDiff(null);
       setDiffLocalOverride(null);
       setDiffOpen(false);
@@ -5364,13 +5622,14 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       return;
     }
 
-    const merged = structuredClone(applySelectedChanges(collections, diffRemoteTree, selectedIds, overrides));
-    // Itens que o colega MOVEU de pasta (e o que editou neles) não aparecem
-    // na revisão — o diff não os lista. Sem isto ficavam no lugar antigo,
+    // Itens que o colega MOVEU de pasta (e o que editou neles) só aparecem
+    // na revisão em conflito — o diff não os lista. Sem isto ficavam no lugar antigo,
     // com o conteúdo antigo; a base gravada abaixo diz "pasta nova", e o
     // push seguinte desfazia a mudança dele no GitHub. Mesma regra do merge
     // do push (lib/sync/rebase). Restaurar um commit não move nada.
-    if (!diffSnapshotLabel) applyRemoteMoves(merged, collections, diffRemoteTree, diffBase);
+    const merged = diffSnapshotLabel
+      ? structuredClone(applySelectedChanges(collections, diffRemoteTree, selectedIds, overrides))
+      : applyReview(collections, diffRemoteTree, diffBase, diffNodes, { selected: selectedIds, overrides });
 
     // Suprime a marcação automática: o efeito de `collections` acusaria a
     // mescla inteira como edição local, quando boa parte dela acabou de vir
@@ -5640,7 +5899,11 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       // Recorta pela SUBÁRVORE: numa Sprint com cinco User Stories, trazer a
       // atualização de uma sem mexer nas outras é o caso comum. Numa
       // collection raiz o recorte coincide com ela inteira.
-      const nodes = filterSubtree(diffTrees(collections, remoteTree), item.id);
+      const base = await loadSyncBase(workspace);
+      const nodes = filterSubtree(
+        [...diffTrees(collections, remoteTree), ...movedConflicts(collections, remoteTree, base)],
+        item.id
+      );
 
       if (nodes.length === 0) {
         // A revisão não abre: o envio que esperava por ela (pushAfterDiff /
@@ -5667,7 +5930,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       // inteira cobre o arquivo todo. Numa subpasta, o resto do arquivo não
       // foi visto — não dá pra chamá-lo de sincronizado.
       setDiffReviewScope(collections.some(c => c.id === item.id) ? { rootIds: [item.id] } : null);
-      setDiffBase(await loadSyncBase(workspace));
+      setDiffBase(base);
       openReviewDialog();
     } catch (e) {
       toast.error('Could not read GitHub', {
@@ -5731,6 +5994,14 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       }
       setDiffConflictsOnly(true);
       await handlePullCollection(node);
+      return;
+    }
+
+    // Movido de uma collection pra outra: receber só um lado deixaria o item
+    // nas duas (ou em nenhuma).
+    const crossed = movedAcrossCollections(local, result.merged, itemId);
+    if (crossed) {
+      fail('Nothing was received', `"${crossed}" was moved to another collection. Pull the whole workspace to bring both.`);
       return;
     }
 
@@ -5923,11 +6194,9 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
           setDiffConflictsOnly(prepared.conflicts.length > 0);
           if (scope.kind === 'workspace') {
             if (isCurrent) {
-              handleCompareRemote(workspace, remote.collections, remote.environments, true);
+              handleCompareRemote(workspace, remote.collections, base, true);
             } else {
-              handleWorkspacePushConflict(workspace, local.collections, local.environments, remote.collections);
-              // A revisão de outro workspace precisa da base DELE.
-              setDiffBase(base);
+              handleWorkspacePushConflict(workspace, local.collections, local.environments, remote.collections, base);
             }
           } else if (scope.kind === 'collection' || scope.kind === 'item') {
             const id = scope.kind === 'item' ? scope.itemId : scope.rootId;
@@ -6273,26 +6542,14 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
           return item;
         });
 
+      // Aba com edição não salva: a versão de antes vira a base e o Save junta a edição
+      // do usuário com o script do agente (como no update_request).
+      rememberMergeBase(syncedUnderTabRef.current, tabsRef.current, requestId, collectionsRef.current);
       setCollections(prev => applyToTree(prev));
 
-      // Se a request estiver aberta numa aba, reflete lá também — senão o
-      // editor continuaria mostrando o script antigo.
-      // preRequest/postResponse são obrigatórios em Tab['scripts'], então
-      // preenche os dois em vez de espalhar só a fase alterada.
-      setTabs(prev =>
-        prev.map(t =>
-          t.id === requestId
-            ? {
-                ...t,
-                scripts: {
-                  ...t.scripts,
-                  preRequest: phase === 'preRequest' ? code : (t.scripts?.preRequest ?? ''),
-                  postResponse: phase === 'postResponse' ? code : (t.scripts?.postResponse ?? ''),
-                },
-              }
-            : t
-        )
-      );
+      // Aba aberta SEM edição: passa a mostrar o script novo. Com edição, fica como
+      // está — antes o script do agente substituía o que o usuário tinha digitado.
+      setTabs(prev => tabsAfterScriptWrite(prev, requestId, phase, code));
     },
     []
   );
@@ -6313,6 +6570,8 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     async (id: string, name: string) => {
       setCollections(prev => renameNode(prev, id, name));
       setTabs(prev => prev.map(t => (t.id === id ? { ...t, name } : t)));
+      renameInHistory(undoStackRef.current, id, name);
+      renameInHistory(redoStackRef.current, id, name);
     },
     []
   );
@@ -6347,11 +6606,20 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
   // snapshot do contexto: duas chamadas seguidas não se atropelam. A pendência
   // de push vem do efeito de collections, como em qualquer edição.
   const handleMcpUpdateCollectionItem = useCallback(async (id: string, item: CollectionItem) => {
-    setCollections(prev => patchNode(prev, id, item));
+    // Aba dessa request com edição não salva: ela continua como está, e a
+    // request de ANTES desta mudança vira a base da edição — o Save junta a
+    // aba com o que o agente gravou (tabSaveMerge), como depois de um sync.
+    // Sem isso o Save gravava a aba inteira por cima e a doc (ou o que mais o
+    // agente mudou) sumia sem aviso.
+    rememberMergeBase(syncedUnderTabRef.current, tabsRef.current, id, collectionsRef.current);
+    // Troca os campos (um campo apagado, como a doc, sai de verdade) e mantém
+    // os filhos de agora (ver replaceNodeFields).
+    setCollections(prev => replaceNodeFields(prev, id, item));
     // Aba aberta sem edição não salva: passa a mostrar a versão nova (senão o
     // Save seguinte gravaria a antiga por cima). Com edição, fica como está.
     setTabs(prev => prev.map(t => (t.id === id && !t.isDirty ? reloadedTab(t, item, buildTabFromItem) : t)));
-  }, []);
+    if (tabsRef.current.some(t => t.id === id && !t.isDirty)) forgetTabHistory([id]);
+  }, [forgetTabHistory]);
   const handleMcpMoveCollectionItem = useCallback(async (id: string, targetFolderId: string | null, position?: number) => {
     setCollections(prev => moveTreeItem(prev, id, targetFolderId, position).tree);
   }, []);
@@ -6367,7 +6635,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
           requestName,
           source: 'script',
           detail:
-            `Value lost: ${loss.previous}\n` +
+            `Value lost: ${lostValueText(loss.key, loss.previous)}\n` +
             (loss.kind === 'removed'
               ? 'The script called pm.environment.unset() — or returned an env map without this key.'
               : 'The script wrote an empty value over it.'),
@@ -6399,7 +6667,23 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     removeCollectionItem: handleMcpRemoveCollectionItem,
   }), [collections, environments, activeEnv?.name, tabs, activeTabId, logs, handleMcpSetRequestScript, handleMcpAddCollectionItem, handleMcpRenameCollectionItem, handleMcpSetEnvironmentVariable, handleMcpApplyEnvironmentChanges, handleMcpUpdateCollectionItem, handleMcpMoveCollectionItem, handleMcpRemoveCollectionItem]);
 
-  const mcp = useMcpServer(getMcpContext);
+  // Cada chamada do MCP vai pro Console (origem "MCP"): dá pra ver o que o
+  // agente fez ao lado dos logs das requests — e o get_console_logs enxerga.
+  const handleMcpCall = useCallback(
+    (entry: McpCallEntry) => {
+      const failed = entry.outcome !== 'ok';
+      const result = failed ? entry.code ?? 'ERROR' : 'ok';
+      const took = entry.ms !== undefined ? ` (${entry.ms} ms)` : '';
+      pushLog(failed ? 'error' : 'info', `MCP #${entry.callId} · ${entry.client} · ${entry.tool} → ${result}${took}`, {
+        source: 'mcp',
+        detail: [entry.args && `args: ${entry.args}`, entry.error].filter(Boolean).join('\n') || undefined,
+      });
+    },
+    [pushLog]
+  );
+  // "Desfazer" das alterações do agente (painel do MCP): volta a árvore inteira.
+  const handleMcpReplaceTree = useCallback((tree: CollectionItem[]) => setCollections(tree), []);
+  const mcp = useMcpServer(getMcpContext, { onCall: handleMcpCall, onReplaceTree: handleMcpReplaceTree });
 
   // Extensões: mesmo contexto de execução do MCP — a API que a extensão usa
   // e a que o Claude usa são a mesma, definida uma vez só (ver mcpTools.ts).
@@ -6428,12 +6712,61 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     setClaudeDraftPrompt({ text: prompt, nonce: Date.now() });
   }, []);
 
+  // "Write with AI" da aba Docs: a pergunta (ver docsPrompt) — nomes dos
+  // headers sem valores, body e scripts como estão escritos e a última
+  // resposta, sem segredo. A geração em si mora na aba (claude_generate).
+  const buildActiveDocsPrompt = useCallback(() => {
+    if (!activeTab) return '';
+    // gRPC: "método" e "URL" são o serviço/método e o host; o body é a mensagem.
+    const grpc = activeTab.protocol === 'grpc' ? activeTab.grpc : undefined;
+    if (grpc) {
+      return buildDocsPrompt({
+        name: activeTab.name,
+        method: 'gRPC',
+        url: `${grpc.target}/${grpc.method}`,
+        headerNames: grpc.metadata.filter(m => m.enabled && m.key.trim()).map(m => m.key),
+        body: grpc.message,
+        lastResponse: null,
+        current: activeTab.description,
+        language: getLanguage(),
+      });
+    }
+    return buildDocsPrompt({
+      name: activeTab.name,
+      method: activeTab.method,
+      url: activeTab.urlInput,
+      headerNames: activeTab.requestHeadersValue.filter(h => h.enabled !== false && h.key).map(h => h.key),
+      body: activeTab.requestBodyValue,
+      preRequest: activeTab.scripts?.preRequest,
+      postResponse: activeTab.scripts?.postResponse,
+      lastResponse: activeTab.response && !isOmittedBody(activeTab.response.parsedBody) ? { status: activeTab.response.status, body: activeTab.response.parsedBody } : null,
+      current: activeTab.description,
+      language: getLanguage(),
+    });
+  }, [activeTab]);
+
+  // "Edit docs" do menu da árvore: abre a request na aba Docs — um editor só
+  // pra documentação (o menu tinha o próprio, que brigava com a aba aberta).
+  const handleOpenRequestDocs = useCallback((item: CollectionItem) => {
+    handleRequestSelect(item);
+    setTabs(prev => prev.map(t => (t.id === item.id ? { ...t, activeRequestTab: 'docs' } : t)));
+  }, [handleRequestSelect]);
+
   // Texto exatamente como vai pro `value` do Editor de response — memoizado
   // porque também é usado pra saber quando o Monaco terminou de trocar o
   // conteúdo pro da aba nova (ver applySavedResponsePosition).
+  // Do texto original quando é JSON (ver lib/responseText): o JSON.parse
+  // arredondava id grande e tirava o zero de 99.90.
   const responseBodyText = useMemo(
-    () => (activeTab?.response?.parsedBody ? JSON.stringify(activeTab.response.parsedBody, null, 2) : '{}'),
-    [activeTab?.response?.parsedBody]
+    () =>
+      activeTab?.response ? responseText(activeTab.response) : '',
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeTab?.response?.parsedBody, activeTab?.response?.rawBody]
+  );
+  // HTML, XML e texto não são JSON: como JSON o editor os marcava como erro.
+  const responseBodyLanguage = useMemo(
+    () => responseLanguage(activeTab?.response?.headers, responseBodyText),
+    [activeTab?.response?.headers, responseBodyText]
   );
   const responseBodyTextRef = useRef(responseBodyText);
   responseBodyTextRef.current = responseBodyText;
@@ -6595,9 +6928,10 @@ useEffect(() => {
 // troca de aba ou chega uma resposta nova — o Monaco recalcula as regiões
 // de fold a partir do texto novo (começa sempre expandido), então o ícone
 // precisa acompanhar isso em vez de continuar mostrando "colapsado".
+// Trocar Body → Headers → Body também remonta o editor, já expandido.
 useEffect(() => {
   setIsResponseBodyCollapsed(false);
-}, [activeTabId, activeTab?.response]);
+}, [activeTabId, activeTab?.response, responseTab]);
 
 const handleToggleResponseBodyCollapse = useCallback(() => {
   const editorInstance = responseEditorInstanceRef.current;
@@ -6633,10 +6967,11 @@ const handleToggleResponseBodyCollapse = useCallback(() => {
   if (!source) return;
 
   const copy: TabSession = {
+    // Tudo da original (grupos da barra, workspace, bases), menos o "pinned".
+    ...source,
+    pinned: undefined,
     id: crypto.randomUUID(),
     name: `${source.name} (copy)`,
-    tabs: source.tabs,
-    activeTabId: source.activeTabId,
     savedAt: Date.now(),
   };
   setTabSessions(prev => [...prev, copy]);
@@ -6691,6 +7026,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
         await persistSelectedWorkspace('');
         suppressPendingMarkRef.current = true;
         suppressEnvPendingMarkRef.current = true;
+        setCurrentSessionId(null);
         setTabs([]);
         setActiveTabId(null);
         setCollections([]);
@@ -6720,17 +7056,34 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
           />
           <div className="w-px h-8 bg-pm-hover mr-2 flex-shrink-0" />
           <UrlInputWithVariables
+            // Um por aba: o popover de variável aberto numa aba gravava na outra.
+            key={activeTabId ?? ''}
             value={activeTab?.urlInput ?? ''}
             onChange={handleUrlChange}
             onPathParamsChange={handlePathParamsChange}
             params={activeTab?.params}
+            // cURL colado na barra: abre numa aba nova, como o Import cURL —
+            // a request desta aba (headers, body) fica como estava. Exceção:
+            // aba nova ainda vazia, que é preenchida.
+            onPasteCurl={parsed => {
+              // Aba nova e vazia (a do "+"): o cURL a preenche, em vez de
+              // abrir outra e deixar esta vazia aberta.
+              if (isBlankRequestTab(activeTab)) {
+                updateActiveTab(curlToTabFields(parsed));
+              } else {
+                handleImportCurl(parsed);
+                toast.success('cURL opened in a new tab');
+              }
+              if (parsed.warnings.length > 0) toast.warning(parsed.warnings.join(' '));
+            }}
+            trimOnPaste
            // onValidationChange={setUrlHasError}
           />
           {!!activeTab?.urlInput && (
             <button
               type="button"
-              onClick={handleCopyUrl}
-              title={copiedUrl ? 'Copied!' : 'Copy URL'}
+              onClick={e => handleCopyUrl(e.shiftKey)}
+              title={copiedUrl ? 'Copied!' : COPY_URL_TITLE}
               className="mr-2 flex shrink-0 items-center justify-center text-pm-text-muted hover:text-pm-text-secondary transition-colors cursor-pointer"
             >
               {copiedUrl ? <Check size={13} className="text-[#68b684]" /> : <Copy size={13} />}
@@ -6803,11 +7156,9 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
   const handleRenameTab = (tabId: string, newName: string) => {
     // Renomear agora é só uma edição em memória — precisa de Save pra persistir/sincronizar,
     // igual qualquer outra alteração no request.
-    setTabs(prev =>
-      prev.map(tab =>
-        tab.id === tabId ? { ...tab, name: newName, isDirty: true } : tab
-      )
-    );
+    // Pelo updateTabById para ser um passo de undo próprio: sem isso, o
+    // Ctrl+Z da edição anterior desfazia o nome junto.
+    updateTabById(tabId, { name: newName });
   };
   
 
@@ -6831,6 +7182,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
           </span>
         )}
         <EditableTitle
+          key={activeTabId ?? 'none'}
           value={activeTab?.name ?? ''}
           onSave={(newName) => {
             if (activeTab?.id) {
@@ -6979,6 +7331,10 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
 
 
 
+  // Resposta grande demais para o histórico: no lugar do body há só uma marca,
+  // que não pode virar teste, example, cópia nem arquivo.
+  const omittedBody = isOmittedBody(activeTab?.response?.parsedBody) ? activeTab.response.parsedBody : null;
+
   const renderResponseHeader = () => (
     <div className="h-10 flex items-center justify-between px-3 bg-pm-bg relative overflow-hidden flex-shrink-0">
       {isRequesting && (
@@ -7014,7 +7370,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
           );
         })}
 
-        {responseTab === 'body' && activeTab?.response && !isRequesting && (
+        {responseTab === 'body' && activeTab?.response && !omittedBody && !isRequesting && (
           <>
             <div className="w-px h-4 bg-pm-hover mx-1" />
 
@@ -7109,13 +7465,13 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
                 ${activeTab.response.status >= 200 && activeTab.response.status < 300
                   ? 'bg-[#0f3d2a] border-[#1a5c3d] text-[#4ff09d]'
                   : 'bg-[#3d1a1a] border-[#5c2a2a] text-[#ff7b7b]'}`}>
-                {activeTab.response.status} {getStatusText(activeTab.response.status)}
+                {activeTab.response.status} {statusText(activeTab.response.status)}
               </span>
             )}
 
             <ResponseTimer isRequesting={isRequesting} startTime={startTime} finalTime={activeTab?.responseTime ?? 0} />
 
-            {activeTab?.response && !isRequesting && (
+            {activeTab?.response && !omittedBody && !isRequesting && (
               <span className="flex items-center gap-1 px-2 h-6 rounded-md bg-pm-hover/50 border border-pm-border text-[11px] font-semibold text-pm-text-secondary tabular-nums">
                 <Database size={11} className="text-pm-text-muted" />
                 {formatBytes(getResponseSize(activeTab.response))}
@@ -7129,6 +7485,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
             <div className="w-px h-4 bg-pm-hover mx-1" />
 
             <div className="flex items-center gap-0.5">
+              {!omittedBody && (<>
               {activeTab.tryOfExampleId ? (
                 <button
                   onClick={handleUpdateExampleFromResponse}
@@ -7146,6 +7503,20 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
                 >
                   <FilePlus2 size={13} />
                 </button>
+              )}
+
+              {/* Na aba de Try o esperado é o do example: quem atualiza é o
+                  "Update example" (resposta E testes). Um segundo bloco aqui
+                  contradiria o do example (dois status esperados). */}
+              {!activeTab.tryOfExampleId && (
+              <button
+                onClick={handleAddResponseAsExpected}
+                title="Add as expected: writes tests for this status, the response fields and the error code in the Post-response script"
+                className="h-6 flex items-center gap-1 px-2 rounded-md text-[11px] font-medium text-pm-text-muted hover:text-pm-text hover:bg-pm-hover transition-colors cursor-pointer"
+              >
+                <ListChecks size={13} />
+                Add as expected
+              </button>
               )}
 
               <button
@@ -7169,6 +7540,8 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
                 </span>
               </button>
 
+              </>)}
+
               <button
                 onClick={handleClearResponseBody}
                 title="Clear response"
@@ -7177,6 +7550,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
                 <Trash2 size={13} />
               </button>
 
+              {!omittedBody && (
               <button
                 onClick={handleOpenResponseInNewWindow}
                 title="Open in new window"
@@ -7184,6 +7558,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
               >
                 <ExternalLink size={13} />
               </button>
+              )}
             </div>
           </>
         )}
@@ -7240,10 +7615,10 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
           isRequesting ? (
             <div className="relative h-full overflow-hidden  ">
               <div className="absolute inset-0 opacity-20 pointer-events-none overflow-hidden">
-                <Editor height="100%" defaultLanguage="json" theme={monacoTheme} beforeMount={handleMonacoBeforeMount}
+                <Editor height="100%" language={responseBodyLanguage} theme={monacoTheme} beforeMount={handleMonacoBeforeMount}
                   // Sem o "Loading..." padrão do Monaco: o spinner do envio já está na tela.
                   loading={null}
-                  value={activeTab?.response?.parsedBody ? JSON.stringify(activeTab.response.parsedBody, null, 2) : '{}'}
+                  value={responseBodyText}
                   options={{ readOnly: true, minimap: { enabled: false }, fontSize: 12, padding: { top: 10 } }} />
               </div>
               <div className="absolute inset-0 bg-pm-bg/60 backdrop-blur-[2px]" />
@@ -7252,8 +7627,13 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
                 <span className="text-[11px] text-pm-text-muted">{syncText.sendingRequest}</span>
               </div>
             </div>
+          ) : omittedBody ? (
+            <div className="h-full flex flex-col items-center justify-center gap-1 text-center text-pm-text-muted">
+              <p className="text-xs font-medium">{omittedBody.reason}</p>
+              <p className="text-[11px]">Only the status and headers were kept. Press Send to get the body again.</p>
+            </div>
           ) : activeTab?.response ? (
-            <Editor height="100%" defaultLanguage="json" theme={monacoTheme} beforeMount={handleMonacoBeforeMount}
+            <Editor height="100%" language={responseBodyLanguage} theme={monacoTheme} beforeMount={handleMonacoBeforeMount}
               // Sem o "Loading..." padrão do Monaco, que aparecia logo depois
               // do spinner de envio enquanto o editor da resposta montava.
               loading={null}
@@ -7303,12 +7683,16 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
             {activeTab?.testResults && activeTab.testResults.length > 0 ? (
               <div className="flex flex-col gap-1.5 p-1">
                 {activeTab.testResults.map((t, i) => (
-                  <div
+                  <button
+                    type="button"
                     key={`${t.name}-${i}`}
-                    className={`flex items-start gap-2 px-3 py-2 rounded-md border text-[12px]
+                    onClick={() => handleOpenTestInScript(i)}
+                    disabled={activeTab.kind === 'example'}
+                    title={activeTab.kind === 'example' ? undefined : 'Go to this test in the script'}
+                    className={`group flex w-full items-start gap-2 px-3 py-2 rounded-md border text-left text-[12px] transition-colors cursor-pointer disabled:cursor-default
                       ${t.passed
-                        ? 'bg-[#0f3d2a]/30 border-[#1a5c3d]/60'
-                        : 'bg-[#3d1a1a]/30 border-[#5c2a2a]/60'}`}
+                        ? 'bg-[#0f3d2a]/30 border-[#1a5c3d]/60 hover:bg-[#0f3d2a]/50 hover:border-[#1a5c3d]'
+                        : 'bg-[#3d1a1a]/30 border-[#5c2a2a]/60 hover:bg-[#3d1a1a]/50 hover:border-[#5c2a2a]'}`}
                   >
                     {t.passed ? (
                       <CheckCircle2 size={14} className="text-[#4ff09d] mt-0.5 shrink-0" />
@@ -7318,12 +7702,24 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
                     <div className="flex flex-col gap-0.5 min-w-0">
                       <span className={`font-medium ${t.passed ? 'text-pm-text' : 'text-[#ff7b7b]'}`}>
                         {t.name}
+                        {t.phase === 'pre-request' && (
+                          <span
+                            title="This pm.test is in the Pre-request script (it ran before the request was sent)"
+                            className="ml-2 rounded bg-pm-hover px-1.5 py-px align-middle text-[9.5px] font-semibold uppercase tracking-wide text-pm-text-muted"
+                          >
+                            Pre-request
+                          </span>
+                        )}
                       </span>
-                      {!t.passed && t.message && (
-                        <span className="text-[11px] text-pm-text-muted font-mono break-all">{t.message}</span>
-                      )}
+                      {!t.passed && t.message && <TestFailureDiff message={t.message} />}
                     </div>
-                  </div>
+                    {activeTab.kind !== 'example' && (
+                      <span className="ml-auto flex shrink-0 items-center gap-1 self-center text-[10.5px] text-pm-text-muted opacity-0 transition-opacity group-hover:opacity-100">
+                        <Code2 size={12} />
+                        Open in script
+                      </span>
+                    )}
+                  </button>
                 ))}
               </div>
             ) : (
@@ -7392,7 +7788,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
               currentSessionId={currentSessionId}
               isCurrentSessionDirty={isCurrentSessionDirty}
               onUpdateCurrentSession={handleUpdateCurrentSession}
-              onLoadSession={handleLoadSession}
+              onLoadSession={handleLoadSessionAsk}
               onDeleteSession={handleDeleteSession}
               onRenameSession={handleRenameSession}
               onDuplicateSession={handleDuplicateSession}
@@ -7439,6 +7835,8 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
               setCollections={setCollections}
               activeId={activeTabId || undefined}
               onRequestSelect={handleRequestSelect}
+              onOpenRequestDocs={handleOpenRequestDocs}
+              onOpenAiPanel={handleAskAiAboutScript}
               onOpenAllRequests={handleOpenAllRequests}
               onRenameItem={handleRenameFromTree}
               onRunCollection={(item) => setRunnerItemId(item.id)}
@@ -7449,10 +7847,16 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
               onOpenSync={(item) => handleOpenSyncFor(item)}
               onPushCollection={handleOpenSyncToSend}
               onAddExampleItem={handleRequestSelect}
-              folderPickMode={!!flowPickerSession}
-              pickerLabel={flowPickerSession ? `Select a folder to create the "${flowPickerSession.name}" flow` : undefined}
-              onPickFolder={handlePickFlowFolder}
-              onCancelPicker={handleCancelFlowPicker}
+              folderPickMode={!!flowPickerSession || !!savePickerTab}
+              pickerLabel={
+                savePickerTab
+                  ? `Select a folder to save "${savePickerTab.name}"`
+                  : flowPickerSession
+                    ? `Select a folder to create the "${flowPickerSession.name}" flow`
+                    : undefined
+              }
+              onPickFolder={savePickerTab ? handlePickSaveFolder : handlePickFlowFolder}
+              onCancelPicker={savePickerTab ? handleCancelSavePicker : handleCancelFlowPicker}
               markers={markers}
               onMarkersChange={handleMarkersChange}
               focusRequest={focusRequest}
@@ -7482,7 +7886,9 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
           />
 
               {activeTab ? (
-                <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+                // data-request-area: onde Ctrl+Enter e Ctrl+Z são da request
+                // (ver lib/requestShortcuts).
+                <div data-request-area className="flex-1 flex flex-col min-h-0 overflow-hidden">
                   {renderSubHeader()}
                   <ResizablePanelGroup
                     key="active-tab-group"
@@ -7499,8 +7905,19 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
                 >
                     {activeTab.protocol === 'grpc' ? (
                       <GrpcRequestPanel
+                        tabId={activeTab.id}
                         grpc={activeTab.grpc ?? emptyGrpcRequest()}
-                        onChange={grpc => updateActiveTab({ grpc })}
+                        onChange={updateActiveGrpc}
+                        docs={{
+                          id: activeTab.id,
+                          value: activeTab.description ?? '',
+                          onChange: description => updateActiveTab({ description }),
+                          open: activeTab.activeRequestTab === 'docs',
+                          unsaved: !!activeTab.isDirty,
+                          onOpenChange: open => updateActiveTab({ activeRequestTab: open ? 'docs' : 'body' }),
+                          aiPrompt: buildActiveDocsPrompt,
+                          onOpenAiPanel: handleAskAiAboutScript,
+                        }}
                         onRun={handleGrpcRun}
                         onSend={handleGrpcSendOnStream}
                         onEndStream={handleGrpcEndStream}
@@ -7516,6 +7933,9 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
                       <RequestEditor
                         activeTab={activeTab}
                         updateActiveTab={updateActiveTab}
+                        syncActiveTab={syncActiveTab}
+                        docsAiPrompt={buildActiveDocsPrompt}
+                        onOpenAiPanel={handleAskAiAboutScript}
                         requestBodyValue={activeTab.requestBodyValue}
                         requestHeadersValue={activeTab.requestHeadersValue}
                         updateRequestScript={updateRequestScript}
@@ -7569,6 +7989,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
                       />
                     ) : activeTab.kind === 'example' ? (
                       <ExampleResponseEditor
+                        tabId={activeTab.id}
                         draft={activeTab.exampleDraft ?? toExampleDraft(findNodeById(collections, activeTab.id)?.example)}
                         onChange={exampleDraft => updateActiveTab({ exampleDraft })}
                         onTry={handleTryExample}
@@ -7817,6 +8238,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
                     response: 'Response',
                     script: 'Script',
                     system: 'System',
+                    mcp: 'MCP',
                   };
                   const m = meta[log.level];
                   const time = new Date(log.timestamp).toLocaleTimeString('en-US', { hour12: false }) +
@@ -7901,26 +8323,33 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
   collections={collections}
   onApplySecrets={handleApplySecrets}
   onJumpToItem={handleJumpToItem}
+  environmentVariables={activeEnv ? activeEnv.values : null}
   onReplaceAllFromGitHub={() => githubSyncRef.current?.replaceAllFromGitHub() ?? Promise.resolve()}
 />
 
 {/* Confirmação do "Save to all". Lista ONDE cada cópia está: duas requests
     com o mesmo nome podem ser o mesmo passo duplicado — ou coisas
     diferentes que por acaso se chamam igual, e aí sobrescrever é perda. */}
-{saveAllTargets && activeTab && (
+{saveAllTargets && activeTab && (() => {
+  const activeTabInTree = !!findNodeById(collections, activeTab.id);
+  return (
   <div className="fixed inset-0 z-[10001] flex items-center justify-center bg-black/60 backdrop-blur-sm">
     <ModalCard className="w-[460px] max-h-[70vh] flex flex-col" onClose={() => setSaveAllTargets(null)} closeLabel="Cancel">
       <div className="flex items-center gap-2 px-4 py-3 border-b border-pm-border">
         <CopyCheck size={15} className="text-amber-400" />
         <span className="text-[13px] font-semibold text-pm-text">
-          Save to {saveAllTargets.length + 1} requests?
+          {activeTabInTree
+            ? `Save to ${saveAllTargets.length + 1} requests?`
+            : `Overwrite ${saveAllTargets.length} request${saveAllTargets.length === 1 ? '' : 's'}?`}
         </span>
       </div>
 
       <div className="px-4 py-3 flex flex-col gap-2 overflow-y-auto">
         <p className="text-[12px] text-pm-text-muted leading-relaxed">
-          The current tab will be saved, and the same content will overwrite
-          every other request named <span className="font-mono text-pm-text">{activeTab.name}</span>.
+          {activeTabInTree
+            ? 'The current tab will be saved, and the same content will overwrite every other request named'
+            : "The current tab isn't in a collection and stays unsaved. Its content will overwrite every request named"}{' '}
+          <span className="font-mono text-pm-text">{activeTab.name}</span>.
           There is no undo.
         </p>
         <div className="flex flex-col gap-1">
@@ -7948,7 +8377,8 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
       </div>
     </ModalCard>
   </div>
-)}
+  );
+})()}
 
 <SyncListDialog
   open={!!syncList}
@@ -7983,12 +8413,16 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
   </div>
 )}
 
+{/* Agente pedindo pra enviar a um endereço novo ou rodar um script dele. */}
+<McpApprovalDialog />
+
 {/* Central de Sincronização: abre pelo indicador da barra (store
     lib/sync/syncCenterStore). */}
 <SyncCenter
   workspace={selectedWorkspace}
   loadOverview={handleSyncOverview}
   discard={handleSyncDiscard}
+  discardAll={handleSyncDiscardAll}
   openItem={handleSyncOpenItem}
   lastChangeOf={handleSyncCenterLastChange}
   runAction={runSyncAction}
@@ -7999,7 +8433,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
   open={diffOpen}
   workspace={pushWorkspaceAfterDiff ?? selectedWorkspace}
   nodes={diffNodes}
-  pendingCollectionIds={pendingCollectionIds}
+  pendingCollectionIds={reviewPendingIds}
   base={diffSnapshotLabel ? null : diffBase}
   collectionNames={diffNames}
   markerCatalog={markers}
@@ -8046,12 +8480,25 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
   item={runnerItem}
   open={!!runnerItem}
   onClose={() => setRunnerItemId(null)}
-  onUpdateRequestScript={(requestId, phase, value) =>
-    setCollections(prev => setRequestScript(prev, requestId, phase, value))
-  }
-  onUpdateRequestUrl={(requestId, url) =>
-    setCollections(prev => setRequestUrl(prev, requestId, url))
-  }
+  onUpdateRequestScript={(requestId, phase, value) => {
+    // Mesmo caminho de uma edição de fora (MCP): a aba aberta dessa request,
+    // sem edição, passa a mostrar o script novo; com edição, o Save junta
+    // as duas. Antes só a árvore mudava, e o Save seguinte da aba gravava o
+    // script antigo por cima (ex. o "Add as expected" do Runner sumia).
+    const current = findNodeById(collectionsRef.current, requestId);
+    const next = current ? findNodeById(setRequestScript([current], requestId, phase, value), requestId) : null;
+    if (next) void handleMcpUpdateCollectionItem(requestId, next);
+    else setCollections(prev => setRequestScript(prev, requestId, phase, value));
+  }}
+  onUpdateRequestUrl={(requestId, url) => {
+    // Igual aos scripts acima: a aba aberta dessa request também recebe a URL
+    // nova (sem edição, recarrega; com edição, o Save junta) — antes o Save
+    // dela gravava a URL antiga por cima da troca feita no Runner.
+    const current = findNodeById(collectionsRef.current, requestId);
+    const next = current ? findNodeById(setRequestUrl([current], requestId, url), requestId) : null;
+    if (next) void handleMcpUpdateCollectionItem(requestId, next);
+    else setCollections(prev => setRequestUrl(prev, requestId, url));
+  }}
   onOpenTextInNewWindow={handleOpenTextInNewWindow}
   onAskAiAboutScript={handleAskAiAboutScript}
 />

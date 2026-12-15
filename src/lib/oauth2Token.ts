@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { AuthorizationDetails } from '@/app/types/AuthorizationDetails';
 import type { RequestDetails } from '@/app/types/CollectionItem';
-import { executeOAuth2Flow } from './executeOAuth2Flow';
+import { executeOAuth2Flow, OAuth2CancelledError } from './executeOAuth2Flow';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Token OAuth 2.0 (MSAL / Azure AD) fora da aba Authorization — usado pelo
@@ -17,6 +17,15 @@ export interface OAuth2Config {
   clientSecret: string;
   callbackUrl: string;
   scope: string;
+  /** Vazio = authorization_code. */
+  grantType: string;
+}
+
+const CLIENT_CREDENTIALS = 'client_credentials';
+
+/** Os tipos que o app faz; o "with PKCE" do Postman é o login de sempre daqui. */
+export function isSupportedGrantType(grantType: string): boolean {
+  return ['', 'authorization_code', 'authorization_code_with_pkce', CLIENT_CREDENTIALS].includes(grantType);
 }
 
 // Lê a configuração OAuth 2.0 de uma request (auth.oauth2 é uma lista
@@ -53,41 +62,61 @@ export function readOAuth2Config(
   const value = (key: string) =>
     String(auth?.oauth2?.find(entry => entry.key === key && entry.enabled !== false)?.value ?? '').trim();
 
+  const grantType = value('grantType');
+  // Client Credentials não tem login: nem Auth URL nem Callback URL.
+  const signIn = grantType !== CLIENT_CREDENTIALS;
+
   const config: OAuth2Config = {
-    authUrl: resolve(value('authUrl')),
+    authUrl: signIn ? resolve(value('authUrl')) : '',
     accessTokenUrl: resolve(value('accessTokenUrl')),
     clientId: resolve(value('clientId')),
     clientSecret: resolve(value('clientSecret')),
     callbackUrl: resolve(value('callbackUrl')),
     scope: resolve(value('scope')),
+    grantType,
   };
 
   const missing = [
-    !config.authUrl && 'Auth URL',
+    signIn && !config.authUrl && 'Auth URL',
     !config.accessTokenUrl && 'Access Token URL',
     !config.clientId && 'Client ID',
     !config.clientSecret && 'Client Secret',
-    !config.callbackUrl && 'Callback URL',
+    signIn && !config.callbackUrl && 'Callback URL',
   ].filter(Boolean) as string[];
 
   return { config, accessTokenField: value('accessToken'), missing };
 }
 
-// Login + troca do código. Lança em caso de erro/cancelamento.
+type TokenAnswer = { access_token?: string; error?: string; error_description?: string };
+
+/** O Cancel: a chamada no Rust não para, mas ninguém mais espera por ela. */
+function orCancelled<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return pending;
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(new OAuth2CancelledError());
+    if (signal.aborted) cancel();
+    signal.addEventListener('abort', cancel, { once: true });
+    pending.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+  });
+}
+
+// O token pelo grant type da request: login + troca do código, ou direto
+// (Client Credentials). Lança em caso de erro/cancelamento.
 export async function requestOAuth2AccessToken(config: OAuth2Config, signal?: AbortSignal): Promise<string> {
-  const { code, codeVerifier, redirectUri } = await executeOAuth2Flow(config, signal);
-  const tokenData = await invoke<{ access_token?: string; error?: string; error_description?: string }>(
-    'exchange_code_for_token',
-    {
-      accessTokenUrl: config.accessTokenUrl,
-      clientId: config.clientId,
-      clientSecret: config.clientSecret,
-      code,
-      redirectUri,
-      codeVerifier,
-      scope: config.scope,
-    }
-  );
+  if (!isSupportedGrantType(config.grantType)) {
+    throw new Error(`Grant type "${config.grantType}" is not supported. Use Authorization Code or Client Credentials.`);
+  }
+  const { accessTokenUrl, clientId, clientSecret, scope } = config;
+  const client = { accessTokenUrl, clientId, clientSecret, scope };
+
+  let pending: Promise<TokenAnswer>;
+  if (config.grantType === CLIENT_CREDENTIALS) {
+    pending = invoke<TokenAnswer>('request_client_credentials_token', client);
+  } else {
+    const { code, codeVerifier, redirectUri } = await executeOAuth2Flow(config, signal);
+    pending = invoke<TokenAnswer>('exchange_code_for_token', { ...client, code, redirectUri, codeVerifier });
+  }
+  const tokenData = await orCancelled(pending, signal);
   if (!tokenData.access_token) {
     throw new Error(tokenData.error_description || tokenData.error || 'The provider refused the authorization.');
   }

@@ -1,5 +1,6 @@
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import { REDACTED } from './redactSecrets';
+import { scrubText } from './mcpCallLog';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Edições da árvore pelo MCP: update_request, move_item (delete_item usa o
@@ -35,11 +36,90 @@ export interface RequestPatch {
   };
   preRequestScript?: string;
   postResponseScript?: string;
+  /** Documentação da request (aba Docs), em Markdown. "" apaga. */
+  description?: string;
 }
 
 const PATCH_FIELDS: (keyof RequestPatch)[] = [
-  'method', 'url', 'pathParams', 'headers', 'body', 'bodyType', 'auth', 'preRequestScript', 'postResponseScript',
+  'method', 'url', 'pathParams', 'headers', 'body', 'bodyType', 'auth', 'preRequestScript', 'postResponseScript', 'description',
 ];
+
+/** A máscara de segredo das leituras do MCP (ver scrubText em mcpCallLog). */
+export const MASKED_VALUE = '•••';
+
+/**
+ * `?api_key=•••` numa URL nova: o valor real do mesmo parâmetro na URL atual
+ * volta pro lugar. Parâmetro mascarado que não existe na atual fica como veio
+ * (e o assertNoMaskedValues recusa).
+ */
+export function restoreMaskedQuery(nextUrl: string, currentUrl: string): string {
+  if (!nextUrl.includes(MASKED_VALUE)) return nextUrl;
+  const current = new Map<string, string>();
+  const query = currentUrl.split('?').slice(1).join('?').split('#')[0];
+  for (const pair of query.split(/[&;]/)) {
+    const eq = pair.indexOf('=');
+    if (eq > 0) current.set(pair.slice(0, eq), pair.slice(eq + 1));
+  }
+  return nextUrl.replace(/([?&;])([^=&;#?]+)=•••(?=[&;#]|$)/g, (match, sep: string, key: string) =>
+    current.has(key) && !current.get(key)!.includes(MASKED_VALUE) ? `${sep}${key}=${current.get(key)}` : match
+  );
+}
+
+/**
+ * Texto (body, script) que o agente leu mascarado e devolveu com "•••": o valor
+ * real volta pro lugar. Sem mudança no texto, fica o atual inteiro; num campo
+ * JSON ("clientSecret": "•••"), o valor do mesmo campo no atual. O "•••" que
+ * sobrar é recusado na escrita (assertNoMaskedValues).
+ */
+export function restoreMaskedText(next: string, current: string | undefined): string {
+  if (!next.includes(MASKED_VALUE) || !current) return next;
+  if (scrubText(current) === next) return current;
+  // Dois campos com o mesmo nome (a senha de cada passageiro): cada um volta
+  // pro seu, pela ordem. Se a quantidade mudou, só dá pra saber quando todos
+  // têm o mesmo valor — senão fica "•••", e a escrita é recusada.
+  const valuesOf = (text: string, key: string) => {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return [...text.matchAll(new RegExp(`"${escaped}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*"|-?\\d[\\d.]*)`, 'g'))];
+  };
+  return next.replace(/("([^"\\]+)"\s*:\s*)"•••"/g, (match, open: string, key: string, at: number) => {
+    const before = valuesOf(current, key).map(m => m[1]);
+    const after = valuesOf(next, key);
+    const value =
+      before.length === after.length
+        ? before[after.findIndex(m => m.index === at)]
+        : new Set(before).size === 1 ? before[0] : undefined;
+    return value !== undefined && !value.includes(MASKED_VALUE) ? open + value : match;
+  });
+}
+
+/** Recusa a escrita que carrega "•••" — um valor mascarado, não o real. */
+export function assertNoMaskedValues(fields: Record<string, unknown>) {
+  const found = Object.entries(fields).filter(
+    ([, value]) => value !== undefined && JSON.stringify(value)?.includes(MASKED_VALUE)
+  ).map(([key]) => key);
+  if (found.length === 0) return;
+  throw new Error(
+    `${found.map(key => `"${key}"`).join(', ')} contains "${MASKED_VALUE}" — a value masked by list_requests / search_requests / get_response, not the real one. ` +
+      'Writing it would replace the real secret. Send the field without the masked part (for a header or auth value, send "[redacted — set in DevFlow]" to keep the current one). Nothing was changed.'
+  );
+}
+
+/** Campo que o agente costuma mandar no lugar errado → onde ele vai. */
+const FIELD_HINTS: Record<string, string> = {
+  script: 'use preRequestScript / postResponseScript, or set_request_script',
+  scripts: 'use preRequestScript / postResponseScript, or set_request_script',
+  tests: 'pm.test goes in postResponseScript',
+  test: 'pm.test goes in postResponseScript',
+  query: 'put the query string in url',
+  queryParams: 'put the query string in url',
+  params: 'path params go in pathParams; the query string goes in url',
+  title: 'use name',
+  requestName: 'use name',
+  folderId: 'use move_item to move it',
+  parentFolderId: 'use move_item to move it',
+  docs: 'use description',
+  documentation: 'use description',
+};
 
 /** "[redacted — set in DevFlow]" devolvido pelo agente = mantenha o valor atual. */
 function keepIfRedacted(incoming: string | undefined, current: string | undefined, what: string): string | undefined {
@@ -56,13 +136,77 @@ function keepIfRedacted(incoming: string | undefined, current: string | undefine
  * `headers`, `pathParams` e `auth.oauth2`, quando enviados, são a lista
  * inteira (o que ficar de fora sai).
  */
+/**
+ * Lista chave/valor (headers) no formato que um modelo mais fraco manda: a lista,
+ * o texto JSON dela, ou um objeto {"Nome": "valor"}. Antes só a lista de verdade
+ * valia: o create_request descartava os outros em silêncio (a request saía sem
+ * o header da chave da API, 401 depois) e o update_request quebrava com
+ * "patch.headers.filter is not a function".
+ */
+export function keyValueListArg(value: unknown, name: string): { key: string; value?: string; enabled?: boolean }[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  let parsed: unknown = value;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text) return [];
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = undefined;
+    }
+  }
+  if (Array.isArray(parsed)) {
+    if (parsed.every(entry => entry && typeof entry === 'object' && 'key' in entry)) return parsed as { key: string; value?: string }[];
+  } else if (parsed && typeof parsed === 'object') {
+    return Object.entries(parsed as Record<string, unknown>).map(([key, v]) => ({ key, value: v === undefined || v === null ? '' : String(v) }));
+  }
+  throw new Error(`${name} must be a list like [{"key": "Content-Type", "value": "application/json"}] or an object {"Content-Type": "application/json"} (got ${JSON.stringify(value).slice(0, 80)}).`);
+}
+
+/** Path params: objeto, texto JSON dele, ou lista [{key, value}]. Antes um texto virava um parâmetro por caractere. */
+export function pathParamsArg(value: unknown): Record<string, string> | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string' || Array.isArray(value)) {
+    const list = keyValueListArg(value, 'pathParams') ?? [];
+    return Object.fromEntries(list.map(entry => [entry.key, entry.value ?? '']));
+  }
+  if (typeof value === 'object') return value as Record<string, string>;
+  throw new Error(`pathParams must be an object like {"id": "{{bookingId}}"} (got ${JSON.stringify(value).slice(0, 80)}).`);
+}
+
 export function applyRequestPatch(item: CollectionItem, patch: RequestPatch): { item: CollectionItem; changed: string[] } {
   if (item.type !== 'request') throw new Error(`"${item.name}" is a ${item.type}, not a request.`);
   if (item.protocol === 'grpc') throw new Error(`"${item.name}" is a gRPC request: edit it in the app.`);
+  // Campo que não existe era ignorado calado: o agente achava que tinha
+  // mudado (ou recebia "Nothing to change" sem saber por quê).
+  const unknown = Object.keys(patch).filter(
+    key => (patch as Record<string, unknown>)[key] !== undefined && !(PATCH_FIELDS as string[]).includes(key) && key !== 'name'
+  );
+  if (unknown.length > 0) {
+    throw new Error(
+      `Unknown field(s): ${unknown.map(key => `"${key}"${FIELD_HINTS[key] ? ` (${FIELD_HINTS[key]})` : ''}`).join(', ')}. ` +
+        `The fields are: name, ${PATCH_FIELDS.join(', ')}. Nothing was changed.`
+    );
+  }
   const changed = PATCH_FIELDS.filter(field => patch[field] !== undefined);
   if (changed.length === 0) {
     throw new Error(`Nothing to change. Send at least one of: ${PATCH_FIELDS.join(', ')}.`);
   }
+
+  // "•••" é a máscara que list_requests / search_requests / get_response
+  // mostram no lugar de um segredo. Gravado de volta, apagava a chave real.
+  // Na URL, o parâmetro mascarado volta pro valor que já estava lá; em
+  // qualquer outro campo, a escrita é recusada.
+  if (patch.url !== undefined) patch = { ...patch, url: restoreMaskedQuery(String(patch.url), item.request?.url ?? '') };
+  // Body e scripts lidos mascarados pelo get_request: o valor real volta pro lugar.
+  if (typeof patch.body === 'string') patch = { ...patch, body: restoreMaskedText(patch.body, item.request?.body) };
+  if (typeof patch.preRequestScript === 'string') {
+    patch = { ...patch, preRequestScript: restoreMaskedText(patch.preRequestScript, item.request?.scripts?.preRequest) };
+  }
+  if (typeof patch.postResponseScript === 'string') {
+    patch = { ...patch, postResponseScript: restoreMaskedText(patch.postResponseScript, item.request?.scripts?.postResponse) };
+  }
+  assertNoMaskedValues(patch as Record<string, unknown>);
 
   const req = structuredClone(item.request ?? { url: '', urlexport: { host: [], path: [], raw: '' }, headers: [] });
   let method = item.method;
@@ -80,6 +224,12 @@ export function applyRequestPatch(item: CollectionItem, patch: RequestPatch): { 
     req.urlexport = { ...(req.urlexport ?? { host: [], path: [] }), raw: req.url };
   }
 
+  // Formatos tolerantes (ver keyValueListArg / pathParamsArg).
+  patch = {
+    ...patch,
+    ...(patch.headers !== undefined ? { headers: keyValueListArg(patch.headers, 'headers') } : {}),
+    ...(patch.pathParams !== undefined ? { pathParams: pathParamsArg(patch.pathParams) } : {}),
+  };
   if (patch.pathParams !== undefined) {
     const current = req.urlexport?.variable ?? [];
     req.urlexport = {
@@ -153,7 +303,13 @@ export function applyRequestPatch(item: CollectionItem, patch: RequestPatch): { 
     throw new Error('url cannot be empty (only an OAuth 2.0 token step has no URL).');
   }
 
-  return { item: { ...item, method, request: req }, changed };
+  const next: CollectionItem = { ...item, method, request: req };
+  // Docs: texto vazio tira a documentação, em vez de gravar "".
+  if (patch.description !== undefined) {
+    if (String(patch.description).trim()) next.description = String(patch.description);
+    else delete next.description;
+  }
+  return { item: next, changed };
 }
 
 // ── Mover ────────────────────────────────────────────────────────────────
@@ -189,6 +345,27 @@ function insertInto(tree: CollectionItem[], parentId: string | null, index: numb
  * posição `position` (1 = primeiro; ausente = último). Dentro da mesma pasta,
  * é reordenar — é assim que se insere um passo no meio de um flow.
  */
+/**
+ * Grava no item `id` os campos de `next` (o item editado por uma ferramenta
+ * do MCP), trocando-o de verdade: campo que não veio em `next` SAI — juntar
+ * por cima (patchNode) deixava a doc "removida" lá.
+ *
+ * Os filhos (passos da pasta, examples da request) ficam os da árvore de
+ * AGORA: a ferramenta edita o item em si, e a cópia dela pode ser de antes de
+ * uma edição feita no app nesse meio tempo.
+ */
+export function replaceNodeFields(items: CollectionItem[], id: string, next: CollectionItem): CollectionItem[] {
+  return items.map(node => {
+    if (node.id === id) {
+      const out: CollectionItem = { ...next, id: node.id };
+      if (node.item) out.item = node.item;
+      else delete out.item;
+      return out;
+    }
+    return node.item ? { ...node, item: replaceNodeFields(node.item, id, next) } : node;
+  });
+}
+
 export function moveItem(
   tree: CollectionItem[],
   id: string,

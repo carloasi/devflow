@@ -94,3 +94,19 @@ describe('countSkippedGrpc', () => {
     expect(countSkippedGrpc(c)).toBe(2);
   });
 });
+
+describe('export de uma request avulsa', () => {
+  // Antes ia root.item — os examples dela, cada um virando uma request
+  // solta —, e a request em si ficava de fora do arquivo.
+  it('o arquivo leva a request, com os examples como response', () => {
+    const single = {
+      id: 'r', name: 'R', type: 'request', method: 'GET', request: req(),
+      item: [{ id: 'e', name: 'E', type: 'example', request: req(), example: { headers: [] } }],
+    } as unknown as CollectionItem;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const items = toPostmanCollection(single).item as any[];
+    expect(items).toHaveLength(1);
+    expect(items[0].name).toBe('R');
+    expect(items[0].response.map((r: { name: string }) => r.name)).toEqual(['E']);
+  });
+});

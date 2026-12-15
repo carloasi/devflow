@@ -1,9 +1,11 @@
+import { invoke } from '@tauri-apps/api/core';
 import { LazyStore } from '@tauri-apps/plugin-store';
 import { deleteSecret } from '@/lib/secureStorage';
 
 const GH_TOKEN_KEY = 'gh_sync_token';
 
-// Todo arquivo de Tauri Store usado pelo app:
+// Todo arquivo de Tauri Store usado pelo app (.devflow: cifrado no disco, ver
+// src-tauri/src/storage_crypto.rs — arquivo novo entra na lista de lá também):
 // - workspaces.json / open-tabs.json / active-environment.json / tab-sessions.json
 //   (workspaceStore.ts, tabsStore.ts, activeEnvironmentStore.ts, tabSessionsStore.ts)
 // - runner-history.json: último run de cada collection (runHistory.ts)
@@ -13,15 +15,20 @@ const GH_TOKEN_KEY = 'gh_sync_token';
 //   (gh_local_collections_*/gh_local_environments_*), a config do GitHub sync
 //   (gh_sync_config) e o histórico de load test (load_test_history:*).
 const STORE_FILES = [
-  'settings.json',
-  'workspaces.json',
-  'open-tabs.json',
-  'active-environment.json',
-  'tab-sessions.json',
-  'runner-history.json',
-  'sync-base.json',
+  'settings.devflow',
+  'workspaces.devflow',
+  'open-tabs.devflow',
+  'active-environment.devflow',
+  'tab-sessions.devflow',
+  'runner-history.devflow',
+  'sync-base.devflow',
   // Versão de cada arquivo remoto na última sincronização (remoteVersions.ts).
-  'sync-remote-versions.json',
+  'sync-remote-versions.devflow',
+  // Decisões de conflito (conflictHistory.ts) — antes sobrevivia ao reset.
+  'conflict-history.devflow',
+  // Respostas, valores antigos de variáveis, rascunhos, clipboard da árvore e
+  // conversas do Claude (storage/localHistoryFile.ts e secureLocal.ts).
+  'local-history.devflow',
 ];
 
 // Apaga TUDO que o app persiste — coleções, environments, workspaces, abas,
@@ -37,6 +44,13 @@ export async function resetAppToFactoryDefaults(): Promise<void> {
       await store.save();
     })
   );
+
+  // As cópias de segurança dos arquivos acima também têm os dados.
+  try {
+    await invoke('delete_storage_copies');
+  } catch (err) {
+    console.error('Erro ao apagar as cópias dos dados durante o reset:', err);
+  }
 
   // O token do GitHub fica no Credential Manager do Windows (keyring), fora
   // dos stores acima — precisa ser apagado à parte. Falhar aqui (ex: nenhum

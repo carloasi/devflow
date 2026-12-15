@@ -28,7 +28,7 @@
 
 import { APP_STATUS_URL } from './appStatus';
 
-export type ErrorSource = 'window' | 'promise' | 'console' | 'react' | 'manual';
+export type ErrorSource = 'window' | 'promise' | 'console' | 'react' | 'manual' | 'mcp';
 
 export interface ErrorLogEntry {
   id: string;

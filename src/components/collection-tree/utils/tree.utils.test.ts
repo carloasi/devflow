@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  itemPathText,
   setDescription,
   setRequestScript,
   setRequestUrl,
@@ -25,6 +26,7 @@ import {
   numberWidth,
   numberFolderChildren,
   restoreNames,
+  filterTreeByChanged,
 } from './tree.utils';
 import type { CollectionItem } from '@/app/types/CollectionItem';
 
@@ -861,3 +863,45 @@ describe('setRequestUrl', () => {
     expect(setRequestUrl(antes, 'fantasma', '{{x}}')).toBe(antes)
   })
 })
+
+describe('itemPathText', () => {
+  it('monta "Collection / Pasta / Request" pelos nomes; null se não existe', () => {
+    const tree = [
+      { id: 'c', name: 'Grupos', type: 'folder', item: [{ id: 'f', name: '1362051', type: 'folder', item: [{ id: 'r', name: 'Token v1', type: 'request' }] }] },
+    ] as unknown as CollectionItem[];
+    expect(itemPathText(tree, 'r')).toBe('Grupos / 1362051 / Token v1');
+    expect(itemPathText(tree, 'c')).toBe('Grupos');
+    expect(itemPathText(tree, 'x')).toBeNull();
+  });
+});
+
+describe('filterTreeByChanged', () => {
+  const req = (id: string, item?: CollectionItem[]) => ({ id, name: id, type: 'request', item }) as CollectionItem;
+  const dir = (id: string, item: CollectionItem[]) => ({ id, name: id, type: 'folder', item }) as CollectionItem;
+  const example = { id: 'ex', name: 'ex', type: 'example' } as CollectionItem;
+  const tree = [
+    dir('A', [dir('F', [req('f1'), req('f2')]), req('r1', [example]), req('r2')]),
+    dir('B', [req('b1')]),
+  ];
+  const ids = (list: CollectionItem[]): string[] => list.flatMap(i => [i.id, ...ids(i.item ?? [])]);
+  const run = (changed: string[], keep?: string[]) =>
+    ids(filterTreeByChanged(tree, new Set(['A']), new Map([['A', { changed: new Set(changed) }]]), keep && new Set(keep)));
+
+  it('traz o item e as pastas no caminho; pasta renomeada não arrasta os filhos', () => {
+    expect(run(['f2'])).toEqual(['A', 'F', 'f2']);
+    expect(run(['F'])).toEqual(['A', 'F']);
+  });
+
+  it('request vem com os examples, mesmo os que não mudaram', () => {
+    expect(run(['r1'])).toEqual(['A', 'r1', 'ex']);
+  });
+
+  it('só com exclusões a collection fica; sem detalhe (nunca enviada) vem inteira', () => {
+    expect(run([])).toEqual(['A']);
+    expect(ids(filterTreeByChanged(tree, new Set(['B']), undefined))).toEqual(['B', 'b1']);
+  });
+
+  it('o recém-criado fica, até numa collection sem pendência', () => {
+    expect(run([], ['b1'])).toEqual(['A', 'B', 'b1']);
+  });
+});

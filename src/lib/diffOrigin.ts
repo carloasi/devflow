@@ -104,7 +104,9 @@ export function classifyNode(node: DiffNode, base: NodeHashes | null): NodeStatu
   if (!known) return twoWay(node);
   const changedHere = changedSinceBase(base, node.id, node.local) === true;
   const changedThere = changedSinceBase(base, node.id, node.remote) === true;
-  if (changedHere && changedThere) {
+  // Item movido só entra na lista quando é conflito — e a pasta não está no
+  // hash do conteúdo, que pode dizer "ninguém mexeu".
+  if (node.moved || (changedHere && changedThere)) {
     return status(
       'both',
       'changedBoth',

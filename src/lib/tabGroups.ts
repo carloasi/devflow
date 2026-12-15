@@ -123,14 +123,21 @@ export function assignToGroup(tabs: Tab[], tabIds: string[], groupId: string): T
   return [...others.slice(0, before), ...members, ...others.slice(before)];
 }
 
-/** Tira a aba do grupo; ela fica onde está, agora solta. */
+/**
+ * Tira a aba do grupo. Nas pontas ela fica onde está, agora solta; do meio vai
+ * para logo depois do grupo, senão o partiria em duas pílulas iguais na barra.
+ */
 export function removeFromGroup(tabs: Tab[], tabId: string): Tab[] {
-  return tabs.map(tab => {
-    if (tab.id !== tabId || !tab.groupId) return tab;
-    const next = { ...tab };
-    delete next.groupId;
-    return next;
-  });
+  const index = tabs.findIndex(t => t.id === tabId);
+  const groupId = tabs[index]?.groupId;
+  if (!groupId) return tabs;
+
+  const loose = { ...tabs[index] };
+  delete loose.groupId;
+  const rest = tabs.filter((_, i) => i !== index);
+  const inMiddle = tabs[index - 1]?.groupId === groupId && tabs[index + 1]?.groupId === groupId;
+  const at = inMiddle ? rest.findLastIndex(t => t.groupId === groupId) + 1 : index;
+  return [...rest.slice(0, at), loose, ...rest.slice(at)];
 }
 
 /** Desfaz o grupo inteiro, mantendo as abas abertas e na mesma ordem. */
@@ -190,8 +197,11 @@ export function regroupAfterReorder(tabs: Tab[], movedId: string): Tab[] {
   const next = tabs[index + 1];
 
   // Só assume o grupo quando os DOIS vizinhos são dele: no meio não há
-  // dúvida. Na borda, a aba fica de fora, que é a leitura menos destrutiva.
-  const inside = previous?.groupId && previous.groupId === next?.groupId ? previous.groupId : undefined;
+  // dúvida. Na borda, a que vem de fora continua fora, que é a leitura menos
+  // destrutiva; a que já era do grupo só mudou de lugar dentro dele.
+  const own = tabs[index].groupId;
+  const between = previous?.groupId && previous.groupId === next?.groupId ? previous.groupId : undefined;
+  const inside = between ?? (own && (previous?.groupId === own || next?.groupId === own) ? own : undefined);
 
   return tabs.map((tab, i) => {
     if (i !== index) return tab;

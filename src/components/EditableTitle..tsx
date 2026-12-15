@@ -44,6 +44,17 @@ export const EditableTitle: React.FC<EditableTitleProps> = ({ value, onSave }) =
     setTimeout(() => { savingRef.current = false; }, 0);
   };
 
+  // Trocar de aba (Ctrl+Tab, Ctrl+W) desmonta o campo sem passar pelo blur: o
+  // nome digitado vai pra aba em que se digitou. Quem usa dá a key da aba.
+  const pendingRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    pendingRef.current = () => {
+      const trimmed = title.trim();
+      if (isEditing && trimmed && trimmed !== value) onSave(trimmed);
+    };
+  });
+  useEffect(() => () => pendingRef.current(), []);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -60,6 +71,8 @@ export const EditableTitle: React.FC<EditableTitleProps> = ({ value, onSave }) =
     return (
       <input
         ref={inputRef}
+        // Rascunho do próprio campo: Ctrl+Z desfaz o texto, não a request.
+        data-native-undo
         type="text"
         value={title}
         onChange={(e) => setTitle(e.target.value)}

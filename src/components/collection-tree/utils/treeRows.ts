@@ -1,4 +1,5 @@
 import type { CollectionItem } from '@/app/types/CollectionItem'
+import { foldText } from './foldText'
 
 /**
  * Linhas visíveis da árvore, achatadas na ordem em que aparecem na tela.
@@ -15,6 +16,12 @@ import type { CollectionItem } from '@/app/types/CollectionItem'
 export const TREE_ROW_HEIGHT = 22
 
 export interface FlatRow {
+  /**
+   * `key` do React. É o id do item e, se o id se repetir na árvore, ganha um
+   * sufixo: com `key` repetida o React deixa linhas antigas presas no DOM,
+   * desenhadas por cima das novas — até depois de trocar de workspace.
+   */
+  key: string
   item: CollectionItem
   depth: number
   parentId: string | null
@@ -35,11 +42,15 @@ export function flattenVisibleTree(
   expandedIds: ReadonlySet<string>
 ): FlatRow[] {
   const rows: FlatRow[] = []
+  const seen = new Map<string, number>()
   const walk = (list: CollectionItem[], depth: number, parentId: string | null) => {
     list.forEach((item, i) => {
       const hasChildren = hasTreeChildren(item)
       const isOpen = hasChildren && expandedIds.has(item.id)
-      rows.push({ item, depth, parentId, hasChildren, isOpen, posInSet: i + 1, setSize: list.length })
+      const repeat = seen.get(item.id) ?? 0
+      seen.set(item.id, repeat + 1)
+      const key = repeat === 0 ? item.id : `${item.id}#${repeat}`
+      rows.push({ key, item, depth, parentId, hasChildren, isOpen, posInSet: i + 1, setSize: list.length })
       if (isOpen && item.item?.length) walk(item.item, depth + 1, item.id)
     })
   }
@@ -94,7 +105,8 @@ export function findTypeAheadMatch(
   prefix: string
 ): number {
   if (rows.length === 0 || !prefix) return -1
-  const p = prefix.toLowerCase()
+  const p = foldText(prefix)
+  if (!p) return -1
   const allSame = p.split('').every((c) => c === p[0])
   // "aaa" percorre os "a…" um por vez; um prefixo de verdade ("abc") fica
   // na linha atual enquanto ela ainda casa.
@@ -102,7 +114,7 @@ export function findTypeAheadMatch(
   const from = allSame || currentIndex < 0 ? currentIndex + 1 : currentIndex
   for (let k = 0; k < rows.length; k++) {
     const i = (from + k + rows.length) % rows.length
-    if (rows[i].name.toLowerCase().startsWith(needle)) return i
+    if (foldText(rows[i].name).startsWith(needle)) return i
   }
   return -1
 }
@@ -169,4 +181,26 @@ export function activeGuide(
   while (end < rows.length && rows[end].depth > level) end++
   if (end === owner + 1) return null
   return { level, start: owner + 1, end }
+}
+
+/**
+ * A collection presa no topo ao rolar: a raiz da primeira linha à vista,
+ * quando a linha dela já saiu por cima. `offset` (≤ 0) empurra o cabeçalho
+ * para cima quando a próxima collection chega, como os cabeçalhos fixos do
+ * VS Code. null = nada a fixar (a raiz ainda aparece, ou a lista está no topo).
+ */
+export function stickyRoot(
+  rows: Array<{ depth: number }>,
+  scrollTop: number,
+  rowHeight = TREE_ROW_HEIGHT
+): { index: number; offset: number } | null {
+  if (rows.length === 0 || scrollTop <= 0) return null
+  const top = Math.min(rows.length - 1, Math.floor(scrollTop / rowHeight))
+  let index = top
+  while (index > 0 && rows[index].depth > 0) index--
+  if (index * rowHeight >= scrollTop) return null
+  let next = top + 1
+  while (next < rows.length && rows[next].depth > 0) next++
+  const offset = next < rows.length ? Math.min(0, next * rowHeight - scrollTop - rowHeight) : 0
+  return { index, offset }
 }

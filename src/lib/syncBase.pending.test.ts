@@ -14,14 +14,14 @@ const col = (): CollectionItem => ({
 describe('pendingChanges', () => {
   it('nada mudou: lista vazia', () => {
     const base = nodeHashes([col()]);
-    expect(pendingChanges(base, col())).toEqual({ changed: [], deleted: 0 });
+    expect(pendingChanges(base, col())).toEqual({ changed: [], created: [], deleted: 0 });
   });
 
   it('renomear marca só o item', () => {
     const base = nodeHashes([col()]);
     const now = col();
     now.item![0] = { ...now.item![0], name: 'Outro' };
-    expect(pendingChanges(base, now)).toEqual({ changed: ['r1'], deleted: 0 });
+    expect(pendingChanges(base, now)).toEqual({ changed: ['r1'], created: [], deleted: 0 });
   });
 
   it('criado conta como mudado; apagado conta à parte', () => {
@@ -31,6 +31,7 @@ describe('pendingChanges', () => {
     const result = pendingChanges(base, now)!;
     // A collection não conta à parte: a mudança dela é o r3 entrar e o r2 sair.
     expect(result.changed).toEqual(['r3']);
+    expect(result.created).toEqual(['r3']);
     expect(result.deleted).toBe(1);
   });
 
@@ -67,6 +68,6 @@ describe('pendingChanges: contagem honesta', () => {
     const base = nodeHashes([tree()]);
     const now = tree();
     now.item!.shift();
-    expect(pendingChanges(base, now)).toEqual({ changed: [], deleted: 1 });
+    expect(pendingChanges(base, now)).toEqual({ changed: [], created: [], deleted: 1 });
   });
 });

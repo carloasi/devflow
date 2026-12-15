@@ -21,7 +21,9 @@ import type { Marker } from '@/lib/markers'
 import { parsePostmanCollection } from '@/utils/postmanParser'
 import { parseOpenApi, detectOpenApiVersion } from '@/lib/openapiParser'
 import { isHar, parseHar } from '@/lib/har/parseHar'
+import { isRunReport, parseRunReport } from '@/lib/flowHtml/parseRunReport'
 import { parsePostmanImport, type ImportResult } from '@/components/usePostmanImport'
+import { toast } from 'sonner'
 import { useEnvironment } from '@/components/EnvironmentContext'
 import { Environment } from '@/app/types/Environment'
 import {
@@ -30,6 +32,25 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+
+// Avisos do import. Eram alert(): a janela do sistema, que trava o app até o
+// OK e não deixa copiar o texto. Ficam na tela até serem fechados — dizem o
+// que não veio no arquivo, e isso não se lê em 5 segundos.
+function importNotice(kind: 'error' | 'warning', title: string, lines: string[] = []) {
+  toast[kind](title, {
+    description:
+      lines.length > 0 ? (
+        <div className="max-h-48 select-text overflow-y-auto whitespace-pre-line">{lines.join('\n')}</div>
+      ) : undefined,
+    duration: Infinity,
+  })
+}
+
+const importedWithNotes = (name: string, notes: string[]) => {
+  if (notes.length > 0) importNotice('warning', `Imported "${name}"`, notes)
+}
+
+const UNREADABLE = 'It must be a valid JSON: a Postman collection or environment, OpenAPI or HAR.'
 
 interface SidebarProps {
   collections: CollectionItem[]
@@ -49,6 +70,9 @@ interface SidebarProps {
   activeId?: string
 
   onRequestSelect: (item: CollectionItem) => void
+  // "Edit docs" do menu "…": abre a request na aba Docs.
+  onOpenRequestDocs?: (item: CollectionItem) => void
+  onOpenAiPanel?: (prompt: string) => void
   // Abre todas as requests de uma pasta em abas.
   onOpenAllRequests?: (requests: CollectionItem[]) => void
   onRenameItem?: (id: string, newName: string) => void
@@ -81,6 +105,8 @@ export default function Sidebar({
   setCollections,
   activeId,
   onRequestSelect,
+  onOpenRequestDocs,
+  onOpenAiPanel,
   onOpenAllRequests,
   onRenameItem,
   onRunCollection,
@@ -104,6 +130,15 @@ export default function Sidebar({
   const environmentFileInputRef = useRef<HTMLInputElement>(null)
   // Cada incremento fecha todas as pastas da árvore (ver CollectionTree).
   const [collapseAllToken, setCollapseAllToken] = useState(0)
+  const [createdCollection, setCreatedCollection] = useState<{ id: string; nonce: number; rename?: boolean } | null>(null)
+
+  // Collection importada (Postman, OpenAPI, HAR, relatório de run): a árvore
+  // revela e foca, sem rename. Com a busca ativa ela nascia escondida, e o
+  // import parecia não ter feito nada.
+  const addImportedCollection = (collection: CollectionItem) => {
+    setCollections(prev => [...prev, collection])
+    setCreatedCollection(prev => ({ id: collection.id, nonce: (prev?.nonce ?? 0) + 1, rename: false }))
+  }
 
  // const hydrated = useRef(false)
 
@@ -148,17 +183,37 @@ export default function Sidebar({
   // }, [collections])
 
   /*
+   * IMPORT DE RELATÓRIO DE RUN (o HTML que o Collection Runner exporta):
+   * cada passo vira uma request, com a resposta como Saved Example.
+   */
+  const importRunReport = (text: string, fileName: string) => {
+    const result = parseRunReport(text, fileName.replace(/\.html?$/i, ''))
+    if (!result.collection) {
+      importNotice('error', `Could not import "${fileName}"`, result.warnings)
+      return
+    }
+    addImportedCollection(result.collection)
+    importedWithNotes(result.collection.name, result.warnings)
+  }
+
+  /** HTML que não é relatório de run: diz o que o arquivo precisa ser. */
+  const notAReport = (fileName: string) =>
+    importNotice('error', `"${fileName}" is not a DevFlow run report`, [
+      'Export one in the Collection Runner (the HTML button after a run) and drop it here.',
+    ])
+
+  /*
    * IMPORT DE HAR (HTTP Archive — DevTools do Chrome, Fiddler, Charles...)
    * Também decidido pelo conteúdo (`log.entries`), não pela extensão.
    */
   const importHar = (parsed: unknown, fileName: string) => {
     const result = parseHar(parsed, fileName.replace(/\.(har|json)$/i, ''))
     if (!result.collection) {
-      alert(result.warnings.join('\n') || 'Could not import this HAR file.')
+      importNotice('error', `Could not import "${fileName}"`, result.warnings)
       return
     }
-    setCollections(prev => [...prev, result.collection!])
-    if (result.warnings.length > 0) alert(result.warnings.join('\n'))
+    addImportedCollection(result.collection)
+    importedWithNotes(result.collection.name, result.warnings)
   }
 
   /*
@@ -171,64 +226,10 @@ export default function Sidebar({
 
     if (!file) return
 
-    const reader = new FileReader()
-
-    reader.onload = (event) => {
-      try {
-        const text =
-          event.target?.result as string
-
-        // Um arquivo de OpenAPI e uma collection do Postman são ambos .json:
-        // quem decide o caminho é o conteúdo, não a extensão nem o usuário.
-        const parsed = JSON.parse(text)
-
-        if (isHar(parsed)) {
-          importHar(parsed, file.name)
-          return
-        }
-
-        if (detectOpenApiVersion(parsed)) {
-          const fallbackName = file.name.replace(/\.(json|ya?ml)$/i, '')
-          const result = parseOpenApi(parsed, fallbackName)
-
-          if (!result.collection) {
-            alert(result.warnings.join('\n') || 'Could not import this OpenAPI document.')
-            return
-          }
-
-          setCollections([...collections, result.collection])
-
-          // A URL base entra literal nas requests, pra funcionarem sem
-          // configuração nenhuma. Quem quiser trocar de ambiente depois
-          // substitui pela variável — e o aviso diz qual é o valor.
-          const notes = [...result.warnings]
-          if (result.variables.length > 0) {
-            notes.unshift(`Base URL: ${result.variables[0].value}`)
-          }
-          if (notes.length > 0) alert(notes.join('\n'))
-          return
-        }
-
-        const updatedCollections =
-          parsePostmanCollection(
-            text,
-            file.name,
-            collections
-          )
-
-        setCollections(updatedCollections)
-        if (updatedCollections !== collections) afterPostmanImport(parsePostmanImport(parsed), file.name)
-      } catch (err) {
-        console.log(
-          'Falha ao importar coleção:',
-          err
-        )
-        alert('Could not read this file. It must be a valid JSON (Postman collection, OpenAPI or HAR).')
-      }
-    }
-
-    reader.readAsText(file)
-
+    // Mesmo caminho do arrastar-e-soltar: importa o que o arquivo tiver. Eram
+    // duas cópias do mesmo código, e esta recusava um environment com o
+    // alert() do parser.
+    processImportFile(file)
     e.target.value = ''
   }
 
@@ -258,7 +259,31 @@ export default function Sidebar({
         `The collection's ${variables.length} variable(s) became the environment "${name}", now selected.`
       )
     }
-    if (notes.length > 0) alert(notes.join('\n'))
+    importedWithNotes(result.collectionName ?? fileName, notes)
+  }
+
+  // Importa e avisa: um environment não aparece na árvore, e sem o aviso
+  // parecia que nada tinha sido importado.
+  const importEnvironments = (environments: NonNullable<ImportResult['environments']>) => {
+    environments.forEach(env => {
+      const imported: Environment = {
+        // Id novo: importar o mesmo arquivo duas vezes criava dois
+        // environments com o MESMO id — editar ou apagar um mexia no outro.
+        id: crypto.randomUUID(),
+        name: env.name,
+        values: env.values.map(v => ({
+          id: crypto.randomUUID(),
+          key: v.key,
+          value: v.value,
+          type: v.type,
+          enabled: v.enabled,
+          description: v.description,
+        })),
+      }
+      importEnvironment(imported)
+    })
+    const names = environments.map(env => `"${env.name}"`).join(', ')
+    toast.success(`${environments.length === 1 ? 'Environment' : 'Environments'} ${names} imported`)
   }
 
   /*
@@ -283,30 +308,14 @@ export default function Sidebar({
         const result = parsePostmanImport(parsed)
 
         if (!result.environments || result.environments.length === 0) {
-          alert('No environment found in this file.')
+          importNotice('error', `No environment found in "${file.name}"`)
           return
         }
 
-        result.environments.forEach(env => {
-          const importedEnv: Environment = {
-            // Id novo: importar o mesmo arquivo duas vezes criava dois
-            // environments com o MESMO id — editar ou apagar um mexia no outro.
-            id: crypto.randomUUID(),
-            name: env.name,
-            values: env.values.map(v => ({
-              id: crypto.randomUUID(),
-              key: v.key,
-              value: v.value,
-              type: v.type,
-              enabled: v.enabled,
-              description: v.description,
-            })),
-          }
-          importEnvironment(importedEnv)
-        })
+        importEnvironments(result.environments)
       } catch (err) {
         console.log('Falha ao importar ambiente:', err)
-        alert('Could not read the JSON file.')
+        importNotice('error', `Could not read "${file.name}"`, ['It must be a valid JSON.'])
       } finally {
         e.target.value = ''
       }
@@ -331,6 +340,11 @@ export default function Sidebar({
     reader.onload = (event) => {
       try {
         const text = event.target?.result as string
+        if (/\.html?$/i.test(file.name) || isRunReport(text)) {
+          if (isRunReport(text)) importRunReport(text, file.name)
+          else notAReport(file.name)
+          return
+        }
         const parsed = JSON.parse(text)
 
         // Mesma regra do botão "Import Collection": quem decide o caminho é
@@ -345,17 +359,17 @@ export default function Sidebar({
           const result = parseOpenApi(parsed, fallbackName)
 
           if (!result.collection) {
-            alert(result.warnings.join('\n') || 'Could not import this OpenAPI document.')
+            importNotice('error', `Could not import "${file.name}"`, result.warnings)
             return
           }
 
-          setCollections(prev => [...prev, result.collection!])
+          addImportedCollection(result.collection)
 
           const notes = [...result.warnings]
           if (result.variables.length > 0) {
             notes.unshift(`Base URL: ${result.variables[0].value}`)
           }
-          if (notes.length > 0) alert(notes.join('\n'))
+          importedWithNotes(result.collection.name, notes)
           return
         }
 
@@ -363,37 +377,25 @@ export default function Sidebar({
         let importedSomething = false
 
         if (result.collections && result.collections.length > 0) {
-          setCollections(prev => parsePostmanCollection(text, file.name, prev))
-          afterPostmanImport(result, file.name)
+          const [imported] = parsePostmanCollection(text, file.name, [])
+          if (imported) {
+            addImportedCollection(imported)
+            afterPostmanImport(result, file.name)
+          }
           importedSomething = true
         }
 
         if (result.environments && result.environments.length > 0) {
-          result.environments.forEach(env => {
-            importEnvironment({
-              // Id novo: importar o mesmo arquivo duas vezes criava dois
-            // environments com o MESMO id — editar ou apagar um mexia no outro.
-            id: crypto.randomUUID(),
-              name: env.name,
-              values: env.values.map(v => ({
-                id: crypto.randomUUID(),
-                key: v.key,
-                value: v.value,
-                type: v.type,
-                enabled: v.enabled,
-                description: v.description,
-              })),
-            })
-          })
+          importEnvironments(result.environments)
           importedSomething = true
         }
 
         if (!importedSomething) {
-          alert(result.warnings.length ? result.warnings.join('\n') : 'No collection or environment found in this file.')
+          importNotice('error', `No collection or environment found in "${file.name}"`, result.warnings)
         }
       } catch (err) {
         console.log('Falha ao importar arquivo arrastado:', err)
-        alert('Could not read this file. It must be a valid JSON (Postman collection, environment, OpenAPI or HAR).')
+        importNotice('error', `Could not read "${file.name}"`, [UNREADABLE])
       }
     }
 
@@ -424,10 +426,19 @@ export default function Sidebar({
     e.preventDefault()
     dragCounterRef.current = 0
     setIsDraggingFile(false)
-    const files = Array.from(e.dataTransfer.files ?? []).filter(f =>
-      /\.(json|har)$/i.test(f.name)
-    )
-    files.forEach(processImportFile)
+    const dropped = Array.from(e.dataTransfer.files ?? [])
+    const accepted = dropped.filter(f => /\.(json|har|html?)$/i.test(f.name))
+    accepted.forEach(processImportFile)
+    // O que não dá pra importar era ignorado calado: parecia que o arraste
+    // não tinha funcionado.
+    const refused = dropped.filter(f => !accepted.includes(f))
+    if (refused.length > 0) {
+      importNotice('error', `Can't import ${refused.map(f => `"${f.name}"`).join(', ')}`, [
+        refused.some(f => /\.ya?ml$/i.test(f.name))
+          ? 'YAML is not supported yet. Export the OpenAPI document as JSON and drop it here.'
+          : 'Drop a .json (Postman or OpenAPI), .har or .html (run report) file.',
+      ])
+    }
   }
 
   /*
@@ -446,6 +457,9 @@ export default function Sidebar({
       ...prev,
       newCollection,
     ])
+    // A árvore revela, foca e abre o rename (ver createdCollection lá):
+    // antes ela nascia sem pedir nome e, com filtro ativo, nem aparecia.
+    setCreatedCollection(prev => ({ id: newCollection.id, nonce: (prev?.nonce ?? 0) + 1 }))
   }
 
   return (
@@ -462,142 +476,9 @@ export default function Sidebar({
         <div className="absolute inset-1.5 z-50 flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-pm-accent bg-pm-bg/95 pointer-events-none">
           <Upload size={20} className="text-pm-accent" />
           <span className="text-[12px] font-medium text-pm-text">Drop to import</span>
-          <span className="text-[10.5px] text-pm-text-muted">Collection, Environment or HAR (.json, .har)</span>
+          <span className="text-[10.5px] text-pm-text-muted">Collection, Environment, HAR or run report (.json, .har, .html)</span>
         </div>
       )}
-
-      {/* Header */}
-      <div
-        className="
-          h-10
-          px-3
-          flex
-          items-center
-          justify-between
-          shrink-0
-        "
-      >
-        <span
-          className="
-            text-[10px]
-            font-bold
-            uppercase
-            tracking-wider
-            text-pm-text-muted
-          "
-        >
-          Collections
-        </span>
-
-        <div className="flex items-center gap-1">
-          {/* Collapse all */}
-          <button
-            onClick={() => setCollapseAllToken((n) => n + 1)}
-            title="Collapse all"
-            className="
-              h-7
-              w-7
-              flex
-              items-center
-              justify-center
-              rounded-md
-              text-pm-text-muted
-              hover:text-pm-text
-              hover:bg-pm-hover
-              transition-colors
-              cursor-pointer
-            "
-          >
-            <ChevronsDownUp size={14} />
-          </button>
-
-          {/* Import (Collection ou Environment) */}
-          <input
-            type="file"
-            ref={collectionFileInputRef}
-            accept=".json,.har"
-            onChange={handleImport}
-            className="hidden"
-          />
-          <input
-            type="file"
-            ref={environmentFileInputRef}
-            accept=".json"
-            onChange={handleImportEnvironment}
-            className="hidden"
-          />
-
-          <DropdownMenu modal={false}>
-            <DropdownMenuTrigger asChild>
-              <button
-                title="Import"
-                className="
-                  h-7
-                  w-7
-                  flex
-                  items-center
-                  justify-center
-                  rounded-md
-                  text-pm-text-muted
-                  hover:text-pm-text
-                  hover:bg-pm-hover
-                  transition-colors
-                  cursor-pointer
-                  outline-none
-                "
-              >
-                <Upload size={14} />
-              </button>
-            </DropdownMenuTrigger>
-
-            <DropdownMenuContent align="start" className="w-60 bg-pm-surface border border-pm-border rounded-lg p-1">
-              <DropdownMenuItem
-                onClick={() => collectionFileInputRef.current?.click()}
-                className="rounded-lg text-xs cursor-pointer py-2 px-2.5 gap-2 items-start outline-none focus:bg-pm-hover text-pm-text"
-              >
-                <FileJson size={13} className="text-pm-text-muted mt-0.5" />
-                <span className="flex flex-col gap-0.5">
-                  <span>Import Collection</span>
-                  <span className="text-[10.5px] font-normal text-pm-text-muted">Postman, OpenAPI/Swagger, HAR</span>
-                </span>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => environmentFileInputRef.current?.click()}
-                className="rounded-lg text-xs cursor-pointer py-2 px-2.5 gap-2 items-start outline-none focus:bg-pm-hover text-pm-text"
-              >
-                <Globe2 size={13} className="text-pm-text-muted mt-0.5" />
-                <span className="flex flex-col gap-0.5">
-                  <span>Import Environment</span>
-                  <span className="text-[10.5px] font-normal text-pm-text-muted">Postman environment</span>
-                </span>
-              </DropdownMenuItem>
-              <div className="mt-1 border-t border-pm-border px-2.5 pt-1.5 pb-1 text-[10.5px] text-pm-text-muted">
-                or drag a .json or .har file into the sidebar
-              </div>
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          {/* New Collection */}
-          <button
-            onClick={createCollection}
-            title="New Collection"
-            className="
-              h-7
-              w-7
-              flex
-              items-center
-              justify-center
-              rounded-md
-              text-pm-text-muted
-              hover:text-pm-text
-              hover:bg-pm-hover
-              transition-colors
-            "
-          >
-            <Plus size={14} />
-          </button>
-        </div>
-      </div>
 
       {/* Banner do modo "escolher pasta" (Convert to Flow) */}
       {folderPickMode && (
@@ -621,6 +502,8 @@ export default function Sidebar({
           onRequestSelect={
             onRequestSelect
           }
+          onOpenRequestDocs={onOpenRequestDocs}
+          onOpenAiPanel={onOpenAiPanel}
           onOpenAllRequests={onOpenAllRequests}
           onUpdateItems={setCollections}
           onRename={onRenameItem}
@@ -638,6 +521,117 @@ export default function Sidebar({
           markers={markers}
           onMarkersChange={onMarkersChange}
           focusRequest={focusRequest}
+          createdCollection={createdCollection}
+          toolbar={
+            <>
+                {/* Collapse all */}
+                <button
+                  onClick={() => setCollapseAllToken((n) => n + 1)}
+                  title="Collapse all"
+                  className="
+                    h-7
+                    w-6
+                    flex
+                    items-center
+                    justify-center
+                    rounded-md
+                    text-pm-text-muted
+                    hover:text-pm-text
+                    hover:bg-pm-hover
+                    transition-colors
+                    cursor-pointer
+                  "
+                >
+                  <ChevronsDownUp size={14} />
+                </button>
+
+                {/* Import (Collection ou Environment) */}
+                <input
+                  type="file"
+                  ref={collectionFileInputRef}
+                  accept=".json,.har,.html"
+                  onChange={handleImport}
+                  className="hidden"
+                />
+                <input
+                  type="file"
+                  ref={environmentFileInputRef}
+                  accept=".json"
+                  onChange={handleImportEnvironment}
+                  className="hidden"
+                />
+
+                <DropdownMenu modal={false}>
+                  <DropdownMenuTrigger asChild>
+                    <button
+                      title="Import"
+                      className="
+                        h-7
+                        w-6
+                        flex
+                        items-center
+                        justify-center
+                        rounded-md
+                        text-pm-text-muted
+                        hover:text-pm-text
+                        hover:bg-pm-hover
+                        transition-colors
+                        cursor-pointer
+                        outline-none
+                      "
+                    >
+                      <Upload size={14} />
+                    </button>
+                  </DropdownMenuTrigger>
+
+                  <DropdownMenuContent align="start" className="w-60 bg-pm-surface border border-pm-border rounded-lg p-1">
+                    <DropdownMenuItem
+                      onClick={() => collectionFileInputRef.current?.click()}
+                      className="rounded-lg text-xs cursor-pointer py-2 px-2.5 gap-2 items-start outline-none focus:bg-pm-hover text-pm-text"
+                    >
+                      <FileJson size={13} className="text-pm-text-muted mt-0.5" />
+                      <span className="flex flex-col gap-0.5">
+                        <span>Import Collection</span>
+                        <span className="text-[10.5px] font-normal text-pm-text-muted">Postman, OpenAPI/Swagger, HAR</span>
+                      </span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => environmentFileInputRef.current?.click()}
+                      className="rounded-lg text-xs cursor-pointer py-2 px-2.5 gap-2 items-start outline-none focus:bg-pm-hover text-pm-text"
+                    >
+                      <Globe2 size={13} className="text-pm-text-muted mt-0.5" />
+                      <span className="flex flex-col gap-0.5">
+                        <span>Import Environment</span>
+                        <span className="text-[10.5px] font-normal text-pm-text-muted">Postman environment</span>
+                      </span>
+                    </DropdownMenuItem>
+                    <div className="mt-1 border-t border-pm-border px-2.5 pt-1.5 pb-1 text-[10.5px] text-pm-text-muted">
+                      or drag a .json or .har file into the sidebar
+                    </div>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+
+                {/* New Collection */}
+                <button
+                  onClick={createCollection}
+                  title="New Collection"
+                  className="
+                    h-7
+                    w-6
+                    flex
+                    items-center
+                    justify-center
+                    rounded-md
+                    text-pm-text-muted
+                    hover:text-pm-text
+                    hover:bg-pm-hover
+                    transition-colors
+                  "
+                >
+                  <Plus size={14} />
+                </button>
+            </>
+          }
         />
       </div>
     </div>

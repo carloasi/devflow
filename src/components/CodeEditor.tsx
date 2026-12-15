@@ -4,6 +4,7 @@ import { DevFlowSpinner } from '@/components/helper/DevFlowLoader';
 import dynamic from 'next/dynamic';
 import { loader } from '@monaco-editor/react';
 import type { OnChange, OnMount, Monaco } from '@monaco-editor/react';
+import '@/lib/monacoLoader';
 import { useTheme } from './ThemeContext';
 import { getMonacoThemeName, registerDevflowMonacoThemes } from '@/lib/monacoThemes';
 import { PM_API_TYPES } from '@/lib/pmApiTypes';

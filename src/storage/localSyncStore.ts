@@ -1,3 +1,4 @@
+import { dropRepeatedItems } from "@/lib/repeatedItems";
 import { storeGet, storeSet } from "@/lib/tauriStore";
 
 export async function saveWorkspaceCollections(
@@ -59,7 +60,9 @@ export async function loadWorkspaceLocalData(
 
 
   return {
-    collections,
+    // Também aqui: o push de um workspace que não está aberto lê direto do
+    // disco e reenviaria as cópias.
+    collections: dropRepeatedItems(collections),
     environments
   };
 

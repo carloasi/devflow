@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { Search, X } from 'lucide-react'
 
 interface Props {
@@ -8,6 +8,10 @@ interface Props {
   onChange: (value: string) => void
   // Seta pra baixo no campo -> passa o foco pra árvore (navegação por teclado).
   onArrowDown?: () => void
+  // Enter -> abre o primeiro resultado.
+  onEnter?: () => void
+  /** Botões na mesma linha do campo (recolher, importar, nova collection). */
+  actions?: ReactNode
 }
 
 // Ctrl/Cmd+F foca o filtro — exceto quando o foco está num campo de texto ou
@@ -19,7 +23,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
 }
 
-export function TreeSearch({ value, onChange, onArrowDown }: Props) {
+export function TreeSearch({ value, onChange, onArrowDown, onEnter, actions }: Props) {
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -37,8 +41,10 @@ export function TreeSearch({ value, onChange, onArrowDown }: Props) {
   }, [])
 
   return (
-    <div className="px-2 py-2">
-      <div className="flex items-center bg-pm-surface rounded px-2 h-7 border border-transparent focus-within:border-blue-700">
+    // O campo É o cabeçalho da árvore: o título "Collections" numa linha só
+    // dele custava uma pasta de altura, e a busca já diz o que é a lista.
+    <div className="flex items-center gap-1 px-2 pt-2 pb-1.5">
+      <div className="flex min-w-0 flex-1 items-center bg-pm-surface rounded px-2 h-7 border border-transparent focus-within:border-blue-700">
         <Search size={12} className="text-pm-text-muted shrink-0" />
 
         <input
@@ -54,10 +60,13 @@ export function TreeSearch({ value, onChange, onArrowDown }: Props) {
             } else if (e.key === 'ArrowDown' && onArrowDown) {
               e.preventDefault()
               onArrowDown()
+            } else if (e.key === 'Enter' && value.trim() && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              onEnter?.()
             }
           }}
           placeholder="Filter (e.g. groups, post groups, /api/v1)"
-          title="Searches names. A method word (post, get…) also matches the method; start with / to search URLs. Ctrl+F"
+          title="Searches names. A method word (post, get…) also matches the method; start with / to search URLs. Enter opens the first result. Ctrl+F"
           className="
             bg-transparent
             outline-none
@@ -83,6 +92,7 @@ export function TreeSearch({ value, onChange, onArrowDown }: Props) {
           </button>
         )}
       </div>
+      {actions && <div className="flex shrink-0 items-center gap-0.5">{actions}</div>}
     </div>
   )
 }

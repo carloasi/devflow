@@ -36,6 +36,8 @@ interface SettingsModalProps {
   // Clique num achado do scanner: fecha este modal e abre o item na árvore
   // (ver handleJumpToItem em AppLayout.tsx).
   onJumpToItem?: (requestId: string) => void;
+  // Variáveis do environment ativo (para onde vão as extraídas); null = nenhum.
+  environmentVariables?: { key: string; value: string }[] | null;
   // Avançado → zona de perigo: "Baixar tudo e substituir" (GitHubSync).
   // Ausente = sincronização do GitHub não configurada.
   onReplaceAllFromGitHub?: () => Promise<void>;
@@ -57,7 +59,7 @@ function loadLastSection(): SectionId {
 // um modal de 440px com as 7 seções empilhadas numa rolagem só — tudo ficava
 // espremido (botões quebrando linha, descrições apertadas ao lado dos
 // botões) e achar uma opção exigia rolar bastante.
-export function SettingsModal({ isOpen, onClose, requestedSection, mcp, extensionHost, collections, onApplySecrets, onJumpToItem, onReplaceAllFromGitHub }: SettingsModalProps) {
+export function SettingsModal({ isOpen, onClose, requestedSection, mcp, extensionHost, collections, onApplySecrets, onJumpToItem, environmentVariables, onReplaceAllFromGitHub }: SettingsModalProps) {
   const [active, setActive] = useState<SectionId>(loadLastSection);
   // Ajuste durante o render (sem efeito): ao abrir com uma seção pedida, ela
   // vira a ativa uma vez; depois o usuário navega livre.
@@ -74,7 +76,7 @@ export function SettingsModal({ isOpen, onClose, requestedSection, mcp, extensio
   const sections: Array<{ id: SectionId; label: string; icon: React.ReactNode; render: () => React.ReactNode }> = [
     { id: 'appearance', label: 'Appearance', icon: <Palette size={14} />, render: () => <AppearanceSettingsSection /> },
     { id: 'language', label: 'Language', icon: <Languages size={14} />, render: () => <LanguageSettingsSection /> },
-    { id: 'security', label: 'Security', icon: <Shield size={14} />, render: () => <SecuritySettingsSection collections={collections} onApplySecrets={onApplySecrets} onJumpToItem={onJumpToItem} /> },
+    { id: 'security', label: 'Security', icon: <Shield size={14} />, render: () => <SecuritySettingsSection collections={collections} onApplySecrets={onApplySecrets} onJumpToItem={onJumpToItem} environmentVariables={environmentVariables} /> },
     { id: 'network', label: 'Network', icon: <Globe size={14} />, render: () => <NetworkSettingsSection /> },
     ...(mcp
       ? [{ id: 'mcp' as const, label: 'Claude Code (MCP)', icon: <Bot size={14} />, render: () => <McpSettingsSection mcp={mcp} /> }]
@@ -102,6 +104,7 @@ export function SettingsModal({ isOpen, onClose, requestedSection, mcp, extensio
 
   return (
     <div
+      data-blocking-overlay
       className="fixed inset-0 z-[9998] flex items-center justify-center bg-black/60 backdrop-blur-sm"
       onClick={onClose}
     >

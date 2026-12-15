@@ -24,6 +24,12 @@ export interface StoredRun {
   startedAt?: string;
   /** Nome do environment usado, pro export dizer contra o quê o fluxo rodou. */
   environmentName?: string;
+  /** Id dele (null = nenhum): é o que a comparação entre environments usa. */
+  environmentId?: string | null;
+  /** Rodou Isolated: o que os passos gravaram NÃO foi pro environment. O
+   *  get_last_run e o explain_failure dizem isso (refazer só do passo que
+   *  falhou leria valores de outro run). Ausente em runs antigos. */
+  isolated?: boolean;
   entries: RunEntry[];
   /** Entradas foram descartadas pra caber na cota; o painel avisa. */
   truncated?: boolean;
@@ -31,7 +37,7 @@ export interface StoredRun {
 
 // autoSave com debounce: um run grava uma vez no fim, mas execuções em
 // sequência não precisam bater no disco a cada uma.
-const store = new LazyStore('runner-history.json', { autoSave: 300 });
+const store = new LazyStore('runner-history.devflow', { autoSave: 300 });
 
 const KEY_PREFIX = 'lastRun:';
 
@@ -117,9 +123,18 @@ export function trimRunForStorage(run: StoredRun, limits: TrimLimits = DEFAULT_T
   return { ...noBodies, entries: noBodies.entries.slice(0, maxEntries), truncated: true };
 }
 
+// Quem quer saber que um run foi guardado: o Runner aberto, quando o agente
+// roda a mesma pasta pelo MCP (na mesma janela do app).
+const storedListeners = new Set<(run: StoredRun) => void>();
+export function onRunStored(listener: (run: StoredRun) => void): () => void {
+  storedListeners.add(listener);
+  return () => { storedListeners.delete(listener); };
+}
+
 export async function saveLastRun(run: StoredRun): Promise<void> {
   try {
     await store.set(KEY_PREFIX + run.collectionId, trimRunForStorage(run));
+    storedListeners.forEach(listener => listener(run));
   } catch (e) {
     // Perder o histórico não pode derrubar o run que acabou de terminar: ele
     // continua na tela, só não sobrevive ao fechar.
@@ -157,6 +172,53 @@ export async function loadAllLastRuns(): Promise<StoredRun[]> {
   } catch (e) {
     console.log("Could not list stored runs:", e);
     return [];
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// O primeiro lado de um "Run again in…": o run que ficou de referência. O
+// segundo é o próprio último run — por isso só o primeiro é guardado aqui, com
+// o finishedAt do segundo: se depois dele rodou outra coisa (na tela ou pelo
+// MCP), o par não vale mais.
+//
+// Prefixo próprio: o loadAllLastRuns (get_last_run do MCP) não deve tomar a
+// referência por "o que rodou por último".
+// ─────────────────────────────────────────────────────────────────────────
+
+const COMPARE_PREFIX = 'compareBase:';
+
+export interface StoredCompareBase {
+  base: StoredRun;
+  /** finishedAt do run que foi comparado com ele. */
+  otherFinishedAt: string;
+}
+
+export async function saveCompareBase(collectionId: string, base: StoredRun, otherFinishedAt: string): Promise<void> {
+  try {
+    await store.set(COMPARE_PREFIX + collectionId, { base: trimRunForStorage(base), otherFinishedAt });
+  } catch (e) {
+    console.log("Could not store the compared run:", e);
+  }
+}
+
+/** A referência do último run guardado, se ele foi um "Run again in…". */
+export async function loadCompareBase(collectionId: string, lastFinishedAt: string): Promise<StoredRun | null> {
+  try {
+    const stored = await store.get<StoredCompareBase>(COMPARE_PREFIX + collectionId);
+    if (!stored || stored.otherFinishedAt !== lastFinishedAt || !Array.isArray(stored.base?.entries)) return null;
+    // Linhas cortadas pra caber: os passos que faltam pareceriam "só no outro".
+    if (stored.base.truncated) return null;
+    return stored.base;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearCompareBase(collectionId: string): Promise<void> {
+  try {
+    await store.delete(COMPARE_PREFIX + collectionId);
+  } catch (e) {
+    console.log("Could not clear the compared run:", e);
   }
 }
 

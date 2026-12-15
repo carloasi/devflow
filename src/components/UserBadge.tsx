@@ -273,6 +273,7 @@ export default function UserBadge({ onOpenSettings }: UserBadgeProps) {
         createPortal(
           <div
             ref={menuRef}
+            data-no-window-drag
             style={{ top: menuPos.top, left: menuPos.left }}
             className="fixed z-[100000] w-[260px] bg-pm-surface border border-pm-border rounded-xl shadow-2xl shadow-black/60 overflow-hidden font-sans animate-in fade-in slide-in-from-top-1 duration-150"
           >

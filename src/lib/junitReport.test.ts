@@ -157,3 +157,20 @@ describe('request sem asserção', () => {
     expect(parse(xml).querySelector('system-out')!.textContent).toContain('b=1&c=<2>');
   });
 });
+
+
+describe('passos que não rodaram ou foram pulados', () => {
+  it('saem como <skipped> e entram na contagem — não somem nem passam como aprovados', () => {
+    const xml = buildJUnitXml({
+      suiteName: 'Flow',
+      requests: [
+        { name: 'Order', method: 'POST', durationMs: 100, tests: [], failure: 'HTTP 500' },
+        { name: 'Pay', method: 'POST', durationMs: 0, tests: [], skipped: 'Not run — the run stopped before this step' },
+        { name: 'Cancel', method: 'POST', durationMs: 0, tests: [], skipped: 'Skipped — pm.execution.skipRequest() in the Pre-request' },
+      ],
+    });
+    expect(xml).toContain('tests="3" failures="1" errors="0" skipped="2"');
+    expect(xml).toContain('<skipped message="Not run — the run stopped before this step" />');
+    expect(xml.match(/<skipped /g)).toHaveLength(2);
+  });
+});

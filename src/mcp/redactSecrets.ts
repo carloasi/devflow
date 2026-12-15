@@ -1,3 +1,4 @@
+import { scrubText } from './mcpCallLog';
 import { RequestDetails } from '@/app/types/CollectionItem';
 import { AuthorizationDetails } from '@/app/types/AuthorizationDetails';
 import { looksLikeJwt } from '@/lib/jwt';
@@ -18,7 +19,13 @@ import { looksLikeJwt } from '@/lib/jwt';
 // é a camada que decide o que sai daqui, e errar nela é vazar credencial.
 // ─────────────────────────────────────────────────────────────────────────
 
-const SECRET_KEY_REGEX = /auth|token|key|secret|password|senha|cookie|session/i;
+const SECRET_KEY_REGEX =
+  /auth|token|key|secret|password|passwd|pwd|passphrase|credential|bearer|jwt|cvv|cvc|security[-_]?code|card[-_]?number|account[-_]?number|senha|cookie|session/i;
+// "pin" só como palavra (pin, userPin, PIN_CODE) — não "shipping" nem "spinner".
+const PIN_NAME = /(^|[^a-zA-Z])(pin|PIN)($|[^a-z])|[a-z]P(in|IN)($|[^a-z])/;
+const isSecretName = (key: string) => SECRET_KEY_REGEX.test(key) || PIN_NAME.test(key);
+// Senha e cartão são segredo mesmo com 3 ou 4 caracteres.
+const SHORT_SECRET_NAME = /password|passwd|pwd|passphrase|senha|cvv|cvc|security[-_]?code/i;
 
 export const REDACTED = '[redacted — set in DevFlow]';
 
@@ -45,7 +52,7 @@ function redactAuth(auth: AuthorizationDetails | undefined): AuthorizationDetail
     // campos inofensivos (grant_type, scope), então vai pela mesma regra de
     // nome usada nos headers.
     oauth2: auth.oauth2?.map(entry =>
-      SECRET_KEY_REGEX.test(entry.key)
+      isSecretName(entry.key)
         ? { ...entry, value: redactValue(entry.value) ?? '' }
         : entry
     ),
@@ -58,7 +65,7 @@ function redactAuth(auth: AuthorizationDetails | undefined): AuthorizationDetail
 export function redactHeaders<T extends { key: string; value: string }>(headers: T[] | undefined): T[] | undefined {
   if (!headers) return headers;
   return headers.map(h =>
-    SECRET_KEY_REGEX.test(h.key) ? { ...h, value: redactValue(h.value) ?? '' } : h
+    isSecretName(h.key) ? { ...h, value: redactValue(h.value) ?? '' } : h
   );
 }
 
@@ -66,7 +73,18 @@ export function redactRequestDetails(request: RequestDetails | undefined): Reque
   if (!request) return null;
   return {
     ...request,
+    // Body, URL e scripts também (antes só headers e auth): um "clientSecret"
+    // escrito no body ou um ?api_key= na URL chegava inteiro ao agente — o
+    // search_requests já mascarava o mesmo trecho. O "•••" que fica volta pro
+    // valor real se o agente devolver o texto (ver restoreMaskedText).
+    url: scrubText(request.url ?? ''),
+    ...(request.urlexport ? { urlexport: { ...request.urlexport, raw: scrubText(request.urlexport.raw ?? '') } } : {}),
+    ...(request.body !== undefined ? { body: scrubText(request.body) } : {}),
+    ...(request.scripts
+      ? { scripts: { preRequest: scrubText(request.scripts.preRequest ?? ''), postResponse: scrubText(request.scripts.postResponse ?? '') } }
+      : {}),
     headers: redactHeaders(request.headers) ?? request.headers,
+    ...(request.disabledQueryParams ? { disabledQueryParams: redactHeaders(request.disabledQueryParams) } : {}),
     auth: redactAuth(request.auth),
   };
 }
@@ -99,7 +117,34 @@ export function isSecretVariable(key: string, value: string | undefined | null):
   const text = String(value ?? '').trim();
   if (text.length < MIN_SECRET_LENGTH || isVarReference(text)) return false;
   if (looksLikeJwt(text)) return true;
-  return SECRET_KEY_REGEX.test(key) && !PLAIN_URL_REGEX.test(text);
+  return isSecretName(key) && !PLAIN_URL_REGEX.test(text);
+}
+
+/**
+ * O valor DESTA variável deve ser escondido quando ela aparece sozinha. Inclui
+ * os curtos (cvv "123"), que o redator de texto não pode trocar em todo lugar.
+ */
+export function isHiddenVariable(key: string, value: string | undefined | null): boolean {
+  if (isSecretVariable(key, value)) return true;
+  const text = String(value ?? '').trim();
+  return text !== '' && !isVarReference(text) && (SHORT_SECRET_NAME.test(key) || PIN_NAME.test(key));
+}
+
+/**
+ * O valor como ele aparece nos textos: cru, codificado numa URL e escapado num
+ * JSON (uma ou duas vezes: JSON dentro de JSON). Uma senha com "@", aspas ou
+ * barra só era escondida na forma crua, e saía inteira nas outras.
+ */
+function writtenForms(value: string): string[] {
+  const json = (text: string) => JSON.stringify(text).slice(1, -1);
+  const forms = [value, json(value), json(json(value))];
+  try {
+    const url = encodeURIComponent(value);
+    forms.push(url, url.replace(/%20/g, '+'), encodeURI(value));
+  } catch {
+    // Texto com meio par de surrogate não vai em URL.
+  }
+  return [...new Set(forms)];
 }
 
 export type SecretRedactor = (text: string | undefined | null) => string;
@@ -115,7 +160,8 @@ export function createSecretRedactor(
   const secrets = new Map<string, string>();
   const add = (key: string, value: unknown) => {
     const text = String(value ?? '');
-    if (isSecretVariable(key, text) && !secrets.has(text)) secrets.set(text, key);
+    if (!isSecretVariable(key, text)) return;
+    for (const form of writtenForms(text)) if (!secrets.has(form)) secrets.set(form, key);
   };
   for (const env of envs) for (const [key, value] of Object.entries(env ?? {})) add(key, value);
   for (const change of changes) add(change.key, change.value);

@@ -4,6 +4,8 @@ import { useMemo, useState } from "react";
 import { Copy, Check } from "lucide-react";
 import HttpBodyEditor from "./HttpBodyEditor";
 import { parse, format, ParseError } from "jsonc-parser";
+import { maskJsonVariables } from "@/lib/maskJsonVariables";
+import { sanitizeJsonBodyForSend } from "@/lib/sanitizeJsonBody";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 
 type BodyType = "none" | "raw" | "graphql";
@@ -55,6 +57,9 @@ function serializeGraphQLBody(query: string, variables: string): string {
     return JSON.stringify({ query, variables });
 }
 
+/** O cursor está num dos editores de body? */
+const bodyHasFocus = () => !!document.activeElement?.closest('[data-body-editor]');
+
 export default function RequestBodyEditor({
     bodyType,
     setBodyType,
@@ -62,7 +67,20 @@ export default function RequestBodyEditor({
     setBodyValue,
     tabId,
 }: RequestBodyEditorProps) {
-    const [isValidJson, setIsValidJson] = useState(true);
+    // Cada aba monta o seu editor (o undo do Monaco mora nele: com um só, o
+    // Ctrl+Z de uma aba trazia o body da outra). Ele pega o foco ao abrir o
+    // Body, mas trocar de aba só leva o foco se ele já estava no body.
+    const [shownTabId, setShownTabId] = useState(tabId);
+    const [autoFocus, setAutoFocus] = useState(true);
+    if (shownTabId !== tabId) {
+        setShownTabId(tabId);
+        setAutoFocus(bodyHasFocus());
+    }
+
+    // Onde o Beautify achou erro: vale só para esta aba e este texto. Como um
+    // booleano do componente, o aviso passava para a próxima aba aberta.
+    const [invalid, setInvalid] = useState<{ tabId: string; value: string } | null>(null);
+    const isValidJson = !(invalid?.tabId === tabId && invalid.value === bodyValue);
     const [copiedTarget, setCopiedTarget] = useState<"raw" | "query" | "variables" | null>(null);
 
     const copyToClipboard = async (text: string, target: "raw" | "query" | "variables") => {
@@ -82,7 +100,8 @@ export default function RequestBodyEditor({
         const trimmed = graphqlBody.variables.trim();
         if (!trimmed) return true;
         try {
-            JSON.parse(trimmed);
+            // Como no envio: variáveis sem aspas, comentários e vírgula sobrando passam.
+            JSON.parse(sanitizeJsonBodyForSend(maskJsonVariables(trimmed)));
             return true;
         } catch {
             return false;
@@ -102,14 +121,15 @@ export default function RequestBodyEditor({
         if (!bodyValue.trim()) return;
 
         const errors: ParseError[] = [];
-        parse(bodyValue, errors, { allowTrailingComma: true, disallowComments: false });
+        const masked = maskJsonVariables(bodyValue);
+        parse(masked, errors, { allowTrailingComma: true, disallowComments: false });
 
         if (errors.length > 0) {
-            setIsValidJson(false);
+            setInvalid({ tabId, value: bodyValue });
             return;
         }
 
-        const edits = format(bodyValue, undefined, {
+        const edits = format(masked, undefined, {
             tabSize: 2,
             insertSpaces: true,
             eol: '\n',
@@ -125,7 +145,6 @@ export default function RequestBodyEditor({
         }
 
         setBodyValue(formatted);
-        setIsValidJson(true);
     };
 
     return (
@@ -249,13 +268,12 @@ export default function RequestBodyEditor({
                 {bodyType === "raw" && (
                     <div className="flex-1 flex flex-col h-full w-full relative">
                         <HttpBodyEditor
+                            key={tabId}
+                            autoFocus={autoFocus}
                             type={bodyType}
                             value={bodyValue}
                             tabId={tabId}
-                            onChange={(val) => {
-                                setBodyValue(val || "");
-                                if (!isValidJson) setIsValidJson(true);
-                            }}
+                            onChange={(val) => setBodyValue(val || "")}
                         />
                     </div>
                 )}
@@ -289,6 +307,8 @@ export default function RequestBodyEditor({
                                 <HttpBodyEditor
                                     type="graphql"
                                     value={graphqlBody.query}
+                                    key={`${tabId}-gql-query`}
+                                    autoFocus={autoFocus}
                                     tabId={`${tabId}-gql-query`}
                                     onChange={(val) => updateGraphQLQuery(val || "")}
                                 />
@@ -333,6 +353,8 @@ export default function RequestBodyEditor({
                                 <HttpBodyEditor
                                     type="raw"
                                     value={graphqlBody.variables}
+                                    key={`${tabId}-gql-vars`}
+                                    autoFocus={autoFocus}
                                     tabId={`${tabId}-gql-vars`}
                                     onChange={(val) => updateGraphQLVariables(val || "")}
                                 />

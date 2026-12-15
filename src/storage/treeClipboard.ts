@@ -1,6 +1,7 @@
 import { CollectionItem } from '@/app/types/CollectionItem'
+import { secureLocal } from './secureLocal'
 
-// Clipboard persistido em localStorage pra Copy/Paste de itens da árvore de
+// Clipboard persistido (cifrado, ver secureLocal: leva a request inteira) pra Copy/Paste de itens da árvore de
 // collections — persistido (não só em memória) pra permitir copiar em uma
 // collection, fechar/trocar de aba, abrir outra collection e colar lá.
 const STORAGE_KEY = 'devflow_tree_clipboard'
@@ -10,8 +11,8 @@ const CUT_KEY = 'devflow_tree_clipboard_cut'
 
 export function copyItemsToClipboard(items: CollectionItem[]): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(items))
-    localStorage.removeItem(CUT_KEY)
+    secureLocal.setItem(STORAGE_KEY, JSON.stringify(items))
+    secureLocal.removeItem(CUT_KEY)
   } catch (e) {
     console.error('Erro ao copiar itens para o clipboard:', e)
   }
@@ -23,8 +24,8 @@ export function copyItemsToClipboard(items: CollectionItem[]): void {
  */
 export function cutItemsToClipboard(items: CollectionItem[]): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(items))
-    localStorage.setItem(CUT_KEY, JSON.stringify(items.map(i => i.id)))
+    secureLocal.setItem(STORAGE_KEY, JSON.stringify(items))
+    secureLocal.setItem(CUT_KEY, JSON.stringify(items.map(i => i.id)))
   } catch (e) {
     console.error('Erro ao recortar itens para o clipboard:', e)
   }
@@ -33,7 +34,7 @@ export function cutItemsToClipboard(items: CollectionItem[]): void {
 /** Ids recortados esperando o colar, ou [] se o clipboard é uma cópia. */
 export function getCutIds(): string[] {
   try {
-    const raw = localStorage.getItem(CUT_KEY)
+    const raw = secureLocal.getItem(CUT_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []
@@ -45,7 +46,7 @@ export function getCutIds(): string[] {
 /** O recorte foi colado (ou desistido): o que sobra no clipboard é cópia. */
 export function clearCut(): void {
   try {
-    localStorage.removeItem(CUT_KEY)
+    secureLocal.removeItem(CUT_KEY)
   } catch {
     // sem storage: nada a limpar
   }
@@ -53,7 +54,7 @@ export function clearCut(): void {
 
 export function getClipboardItems(): CollectionItem[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = secureLocal.getItem(STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw)
     return Array.isArray(parsed) ? parsed : []
@@ -68,6 +69,6 @@ export function hasClipboardItems(): boolean {
 }
 
 export function clearClipboard(): void {
-  localStorage.removeItem(STORAGE_KEY)
-  localStorage.removeItem(CUT_KEY)
+  secureLocal.removeItem(STORAGE_KEY)
+  secureLocal.removeItem(CUT_KEY)
 }

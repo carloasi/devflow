@@ -26,7 +26,7 @@
       "bodyType": "none",
       "body": "",
       "preRequestScript": "",
-      "postResponseScript": "var jsonData = pm.response.json();\npm.environment.set(\"bearerToken\", jsonData.data.token);"
+      "postResponseScript": "// Resposta de erro (4xx/5xx) não traz \"data\": não grava nada (o motivo do passo fica sendo o status).\n(function () {\n  if (pm.response.code >= 400) { console.log(\"HTTP \" + pm.response.code + \": nada gravado.\"); return; }\n  var jsonData = pm.response.json();\n  pm.environment.set(\"bearerToken\", jsonData.data.token);\n})();"
     },
     {
       "folderId": "<FOLDER_ID>",

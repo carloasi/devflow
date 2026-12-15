@@ -36,7 +36,7 @@ export type NodeHashes = Record<string, string>;
 
 // Arquivo próprio, como o histórico de runs: o localStorage é cota
 // compartilhada, e são milhares de entradas por workspace.
-const store = new LazyStore('sync-base.json', { autoSave: 300 });
+const store = new LazyStore('sync-base.devflow', { autoSave: 300 });
 
 const KEY_PREFIX = 'base:';
 
@@ -369,17 +369,19 @@ export function matchesSyncBase(base: NodeHashes | null, root: CollectionItem | 
 
 /**
  * O que mudou na collection desde a última sincronização: os nós
- * alterados ou criados (ids) e quantos a base tinha nela e sumiram. Serve
+ * alterados ou criados (ids; `created` = só os criados, que também estão em
+ * `changed`) e quantos a base tinha nela e sumiram. Serve
  * ao ponto de pendência da árvore, que até então só dizia "tem algo".
  * Sem base, ou base que não conhece a collection: null (não dá pra dizer).
  */
 export function pendingChanges(
   base: NodeHashes | null,
   root: CollectionItem | undefined
-): { changed: string[]; deleted: number } | null {
+): { changed: string[]; created: string[]; deleted: number } | null {
   if (!base || !root?.id || base[root.id] === undefined) return null;
 
   const changed: string[] = [];
+  const created: string[] = [];
   const present = new Set<string>();
   const walk = (node: CollectionItem, parentId: string) => {
     present.add(node.id);
@@ -406,6 +408,7 @@ export function pendingChanges(
     // nó (`own`) já cobre — sem isto todo item contaria como mudado.
     const fields = Object.entries(fieldHashesOf(node)).some(([k, v]) => base[k] !== undefined && base[k] !== v);
     if (own || moved || reordered || fields) changed.push(node.id);
+    if (!known) created.push(node.id);
     node.item?.forEach(child => walk(child, node.id));
   };
   walk(root, '');
@@ -421,5 +424,5 @@ export function pendingChanges(
     const parent = base[fieldHashKey(id, PARENT_FIELD)];
     if (!parent || present.has(parent)) deleted++;
   }
-  return { changed, deleted };
+  return { changed, created, deleted };
 }

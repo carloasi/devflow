@@ -32,3 +32,16 @@ export function sanitizeVariableHistory(stored: unknown): VariableHistory {
   }
   return out;
 }
+
+// Quantidade máxima de valores anteriores guardados por variável — pedido do
+// usuário: manter só as 5 últimas atualizações (mais recente primeiro).
+export const MAX_VARIABLE_HISTORY = 5;
+
+/** Os dois históricos num só: os valores de `first` na frente, sem repetir. */
+export function mergeVariableHistory(first: VariableHistory, second: VariableHistory): VariableHistory {
+  const out: VariableHistory = { ...second };
+  for (const [key, values] of Object.entries(first)) {
+    out[key] = [...new Set([...values, ...(second[key] ?? [])])].slice(0, MAX_VARIABLE_HISTORY);
+  }
+  return out;
+}

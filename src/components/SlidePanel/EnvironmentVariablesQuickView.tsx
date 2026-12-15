@@ -6,6 +6,9 @@ import {
   Plus,
   Download,
   Lock,
+  Unlock,
+  Eye,
+  EyeOff,
   Search,
   Trash2,
   History,
@@ -128,7 +131,9 @@ export function copyVariablesInto(
         key: source.key,
         value: source.value,
         type: source.type || 'default',
-        enabled: true,
+        // Preserva o enabled da origem — forçar true aqui ligava sem avisar
+        // uma variável desabilitada (ex: token antigo) que acabava selecionada.
+        enabled: source.enabled,
         description: source.description ?? '',
       })
       added++
@@ -158,6 +163,7 @@ function TableCheckbox({
   title,
   ariaLabel,
   subtle = false,
+  tone = 'blue',
 }: {
   checked: boolean
   indeterminate?: boolean
@@ -167,8 +173,17 @@ function TableCheckbox({
   ariaLabel?: string
   // Desmarcado fica mais apagado até passar o mouse na linha.
   subtle?: boolean
+  // 'emerald' pro toggle de enabled/disabled — distingue visualmente da
+  // seleção azul de "copiar pra outro environment".
+  tone?: 'blue' | 'emerald'
 }) {
   const filled = checked || indeterminate
+  const filledClasses =
+    tone === 'emerald'
+      ? 'border-emerald-500 bg-emerald-500 hover:bg-emerald-400 hover:border-emerald-400'
+      : 'border-blue-500 bg-blue-500 hover:bg-blue-400 hover:border-blue-400'
+  const emptyHoverClasses =
+    tone === 'emerald' ? 'hover:border-emerald-400/70 hover:bg-emerald-500/10' : 'hover:border-blue-400/70 hover:bg-blue-500/10'
   return (
     <span className="relative inline-flex h-4 w-4 shrink-0 items-center justify-center align-middle">
       <input
@@ -185,8 +200,8 @@ function TableCheckbox({
           focus-visible:ring-2 focus-visible:ring-blue-500/40 focus-visible:ring-offset-1 focus-visible:ring-offset-pm-bg
           disabled:cursor-not-allowed disabled:opacity-40 ${
             filled
-              ? 'border-blue-500 bg-blue-500 hover:bg-blue-400 hover:border-blue-400'
-              : `border-pm-text-muted/40 bg-pm-bg/40 hover:border-blue-400/70 hover:bg-blue-500/10 ${
+              ? filledClasses
+              : `border-pm-text-muted/40 bg-pm-bg/40 ${emptyHoverClasses} ${
                   subtle ? 'opacity-60 group-hover:opacity-100 focus-visible:opacity-100' : ''
                 }`
           }`}
@@ -290,6 +305,19 @@ export function EnvironmentVariablesQuickView({ activeEnv, onClose, onOpenSync, 
 
   const toggleExpanded = (id: string) => {
     setExpandedIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  // Variáveis "secret" ficam mascaradas (tipo password) por padrão; revelar é
+  // por linha e não persiste — reabrir o painel volta a esconder.
+  const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set())
+
+  const toggleRevealed = (id: string) => {
+    setRevealedIds(prev => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
@@ -505,10 +533,12 @@ const handleRevertToPrevious = (
   previousValue: string,
   currentValue: string
 ) => {
-  if (key && !editedInSessionRef.current[id]) {
-    editedInSessionRef.current[id] = true
-    recordPreviousVariableValue(key, currentValue)
-  }
+  // Diferente de commitValueEdit, "Restore" não é uma sessão de digitação —
+  // é uma ação única, então sempre grava o valor atual antes de trocar (senão
+  // ele some sem aparecer no histórico e sem dar pra desfazer o restore).
+  // recordPreviousVariableValue já ignora sozinho se o valor repetir algo
+  // que já está na lista.
+  if (key) recordPreviousVariableValue(key, currentValue)
   updateVariable(id, { value: previousValue })
 }
 
@@ -538,6 +568,18 @@ const handleRevertToPrevious = (
   // tiver o prefixo OBFv1$).
   const handleExportEnvironment = async () => {
     try {
+      // O arquivo sai em JSON puro, sem nenhuma ofuscação (ver comentário
+      // abaixo) — então quem tem variável marcada como secret precisa saber
+      // que o valor dela vai junto, em texto normal, antes de continuar.
+      const secretCount = activeEnv.values.filter((v) => v.type === 'secret').length
+      if (secretCount > 0) {
+        const proceed = window.confirm(
+          `This environment has ${secretCount} variable${secretCount === 1 ? '' : 's'} marked as secret. ` +
+          'The exported JSON file will contain their real values in plain text. Continue?'
+        )
+        if (!proceed) return
+      }
+
       const dataToExport = {
         id: activeEnv.id,
         name: activeEnv.name,
@@ -616,10 +658,11 @@ const handleRevertToPrevious = (
                   ariaLabel="Select all visible variables"
                 />
               </th>
+              <th className="w-7 pb-2" title="Enabled — requests only use enabled variables"></th>
               {([
-                ['key', 'Key', 'w-[22%]'],
-                ['value', 'Value', 'w-[32%]'],
-                ['description', 'Description', 'w-[26%]'],
+                ['key', 'Key', 'w-[20%]'],
+                ['value', 'Value', 'w-[28%]'],
+                ['description', 'Description', 'w-[22%]'],
               ] as const).map(([field, label, width]) => {
                 const active = sort?.field === field
                 const Icon = !active ? ArrowUpDown : sort.dir === 'asc' ? ArrowUp : ArrowDown
@@ -652,13 +695,13 @@ const handleRevertToPrevious = (
                   </th>
                 )
               })}
-              <th className="w-[16%] pb-2"></th>
+              <th className="w-[18%] pb-2"></th>
             </tr>
           </thead>
           <tbody>
             {filteredVariables.length === 0 && (
               <tr>
-                <td colSpan={5} className="py-16 text-center">
+                <td colSpan={6} className="py-16 text-center">
                   <div className="flex flex-col items-center gap-2 text-pm-text-muted">
                     <Search size={20} />
                     <span className="text-xs">
@@ -677,7 +720,7 @@ const handleRevertToPrevious = (
 
               return (
                 <React.Fragment key={v.id}>
-                  <tr className="group">
+                  <tr className={`group ${v.enabled ? '' : 'opacity-50'}`}>
                     {/* SELEÇÃO */}
                     <td
                       className={`h-8 pl-2.5 pr-0 py-0 border-y border-l border-pm-border rounded-l-lg transition-colors ${
@@ -692,6 +735,19 @@ const handleRevertToPrevious = (
                       />
                     </td>
 
+                    {/* ENABLED — some requests pulam variável desabilitada;
+                        é o que resolve o aviso de "key ambígua" abaixo. */}
+                    <td className="h-8 px-0 py-0 bg-pm-surface group-hover:bg-pm-hover border-y border-pm-border transition-colors text-center">
+                      <TableCheckbox
+                        checked={v.enabled}
+                        onChange={() => updateVariable(v.id, { enabled: !v.enabled })}
+                        ariaLabel={`${v.enabled ? 'Disable' : 'Enable'} ${v.key || 'variable'}`}
+                        title={v.enabled ? 'Enabled — click to disable' : 'Disabled — click to enable'}
+                        tone="emerald"
+                        subtle
+                      />
+                    </td>
+
                     {/* KEY */}
                     <td className="h-8 text-xs font-mono px-0 py-0 bg-pm-surface group-hover:bg-pm-hover border-y border-pm-border transition-colors">
                       <input
@@ -702,17 +758,33 @@ const handleRevertToPrevious = (
                       />
                     </td>
 
-                    {/* VALUE */}
+                    {/* VALUE — secret fica mascarado (type=password) até
+                        clicar no olho; reveal não persiste entre sessões. */}
                     <td className="h-8 text-xs font-mono px-0 py-0 bg-pm-surface group-hover:bg-pm-hover border-y border-pm-border transition-colors">
-                      <input
-                        value={v.value}
-                        onFocus={() => handleValueFocus(v.id, v.value)}
-                        onChange={(e) =>
-                          commitValueEdit(v.id, v.key, e.target.value, focusValueRef.current[v.id] ?? v.value)
-                        }
-                        placeholder="empty"
-                        className="w-full h-8 bg-transparent px-3 text-xs font-mono text-pm-text-secondary outline-none focus:bg-pm-hover focus:ring-1 focus:ring-inset focus:ring-blue-500/40 transition-all placeholder:text-pm-text-muted placeholder:italic"
-                      />
+                      <div className="relative h-8">
+                        <input
+                          type={v.type === 'secret' && !revealedIds.has(v.id) ? 'password' : 'text'}
+                          value={v.value}
+                          onFocus={() => handleValueFocus(v.id, v.value)}
+                          onChange={(e) =>
+                            commitValueEdit(v.id, v.key, e.target.value, focusValueRef.current[v.id] ?? v.value)
+                          }
+                          placeholder="empty"
+                          className={`w-full h-8 bg-transparent px-3 text-xs font-mono text-pm-text-secondary outline-none focus:bg-pm-hover focus:ring-1 focus:ring-inset focus:ring-blue-500/40 transition-all placeholder:text-pm-text-muted placeholder:italic ${
+                            v.type === 'secret' ? 'pr-7' : ''
+                          }`}
+                        />
+                        {v.type === 'secret' && (
+                          <button
+                            type="button"
+                            onClick={() => toggleRevealed(v.id)}
+                            title={revealedIds.has(v.id) ? 'Hide value' : 'Reveal value'}
+                            className="absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded text-pm-text-muted hover:text-pm-text-secondary hover:bg-pm-hover transition-colors cursor-pointer"
+                          >
+                            {revealedIds.has(v.id) ? <EyeOff size={12} /> : <Eye size={12} />}
+                          </button>
+                        )}
+                      </div>
                     </td>
 
                     {/* DESCRIPTION */}
@@ -728,6 +800,23 @@ const handleRevertToPrevious = (
                     {/* ACTIONS */}
                     <td className="h-8 px-1.5 text-center align-middle bg-pm-surface group-hover:bg-pm-hover border-y border-r border-pm-border rounded-r-lg transition-colors">
                       <div className="flex items-center justify-end gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => updateVariable(v.id, { type: v.type === 'secret' ? 'default' : 'secret' })}
+                          title={
+                            v.type === 'secret'
+                              ? 'Marked as secret — value is masked. Click to make it a regular variable.'
+                              : 'Mark as secret (masks the value, like Postman does)'
+                          }
+                          className={`p-1.5 rounded-md transition-all cursor-pointer ${
+                            v.type === 'secret'
+                              ? 'text-amber-400 bg-amber-500/10'
+                              : 'text-pm-text-muted hover:text-pm-text-secondary hover:bg-pm-hover opacity-0 group-hover:opacity-100'
+                          }`}
+                        >
+                          {v.type === 'secret' ? <Lock size={12} /> : <Unlock size={12} />}
+                        </button>
+
                         {historyList.length > 0 && (
                           <button
                             type="button"
@@ -760,11 +849,14 @@ const handleRevertToPrevious = (
                   {/* HISTÓRICO — expandível, até 5 valores anteriores (mais recente primeiro) */}
                   {historyList.length > 0 && (
                     <tr className={isExpanded ? '' : 'hidden'}>
-                      <td colSpan={5} className="px-0 pt-0.5 pb-0">
+                      <td colSpan={6} className="px-0 pt-0.5 pb-0">
                         <div className="flex flex-col gap-1 ml-1 w-fit max-w-full">
                           {historyList.map((histValue, index) => {
                             const rowKey = `${v.id}:${index}`
                             const isDifferentFromCurrent = histValue !== v.value
+                            // Mesma regra do campo Value: histórico de uma variável secret
+                            // também fica mascarado até o olho ser clicado.
+                            const masked = v.type === 'secret' && !revealedIds.has(v.id)
                             return (
                               <div
                                 key={rowKey}
@@ -775,9 +867,11 @@ const handleRevertToPrevious = (
                                   className={`min-w-0 max-w-[240px] truncate font-mono text-[11px] ${
                                     index === 0 && hasChanged ? 'text-amber-400/90' : 'text-pm-text-muted'
                                   }`}
-                                  title={histValue}
+                                  title={masked ? undefined : histValue}
                                 >
-                                  {histValue || <i className="not-italic text-pm-text-muted font-sans">empty</i>}
+                                  {masked
+                                    ? '••••••••'
+                                    : histValue || <i className="not-italic text-pm-text-muted font-sans">empty</i>}
                                 </span>
 
                                 <button
@@ -932,12 +1026,11 @@ const handleRevertToPrevious = (
             <button
               onClick={handleExportEnvironment}
               disabled={activeVariablesNormalized.length === 0}
-              title="Export environment as JSON"
+              title="Export environment as JSON (values are not encrypted — secrets go out in plain text)"
               className="h-9 px-3 rounded-xl border border-pm-border bg-pm-hover/50 hover:bg-pm-hover disabled:opacity-40 disabled:cursor-not-allowed text-xs text-pm-text-secondary flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
             >
               <Download size={13} />
               <span>Export</span>
-              <Lock size={10} className="text-blue-400" />
             </button>
           </div>
         </div>

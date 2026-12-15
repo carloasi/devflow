@@ -104,6 +104,15 @@ describe('removeFromGroup e ungroup', () => {
     expect(groupOf(result, 'b')).toBe('g1');
   });
 
+  // No lugar, a solta partia o grupo em duas pílulas iguais na barra.
+  it('tirar a aba do meio não parte o grupo', () => {
+    const tabs = [tab('a', 'g1'), tab('b', 'g1'), tab('c', 'g1'), tab('x')];
+    const result = removeFromGroup(tabs, 'b');
+    expect(ids(result)).toEqual(['a', 'c', 'b', 'x']);
+    expect(groupOf(result, 'b')).toBeUndefined();
+    expect(ids(removeFromGroup(tabs, 'a'))).toEqual(['a', 'b', 'c', 'x']);
+  });
+
   it('desfazer o grupo mantém as abas abertas e na ordem', () => {
     const tabs = [tab('a', 'g1'), tab('b', 'g1'), tab('c')];
     const result = ungroup(tabs, 'g1');
@@ -136,6 +145,15 @@ describe('regroupAfterReorder', () => {
   it('aba na borda do grupo fica de fora', () => {
     const tabs = [tab('a', 'g1'), tab('b', 'g1'), tab('x')];
     expect(groupOf(regroupAfterReorder(tabs, 'x'), 'x')).toBeUndefined();
+  });
+
+  it('reordenar até a ponta do grupo mantém a aba nele', () => {
+    const last = [tab('b', 'g1'), tab('c', 'g1'), tab('a', 'g1'), tab('x')];
+    expect(groupOf(regroupAfterReorder(last, 'a'), 'a')).toBe('g1');
+    const first = [tab('c', 'g1'), tab('a', 'g1'), tab('b', 'g1')];
+    expect(groupOf(regroupAfterReorder(first, 'c'), 'c')).toBe('g1');
+    const pair = [tab('b', 'g1'), tab('a', 'g1')];
+    expect(groupOf(regroupAfterReorder(pair, 'a'), 'a')).toBe('g1');
   });
 
   it('aba arrastada para fora perde o grupo', () => {

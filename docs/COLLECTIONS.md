@@ -22,6 +22,39 @@ Three node types:
   whole tree machinery (rename, duplicate, drag, delete) works on them for
   free, and converts on import/export.
 
+### What is not on GitHub yet
+
+The last column of every row is about sync. An amber dot on a collection means
+it has something to push; inside it, **N** marks an item created since the last
+sync and **M** one that was modified (edited, moved or reordered). A closed
+folder with any of them inside gets a hollow dot. The
+**Changed** chip above the tree shows only those, with the folders leading to
+them; it is there only while something is pending. A collection that was never
+pushed is listed whole.
+
+Folders show how many requests they hold — *found / total* while a filter is on.
+
+### Search and keyboard
+
+The filter ignores case and accents: `cotacao` finds `Cotação`. **Enter** opens
+the first matching request; **↓** moves into the tree.
+
+With the focus on the tree:
+
+- **Alt+↑ / Alt+↓** move the current item among its siblings.
+- **Ctrl+Z** undoes the last tree action: create, import, rename, duplicate,
+  paste, move, number, delete, star, markers or docs. The history covers the last 50 actions of the
+  workspace and lasts until the app closes. A created or pasted item that was
+  edited afterwards is kept, so the edit is not lost.
+- **Ctrl+Shift+Z / Ctrl+Y** redo what was undone, until a new tree action.
+- **Ctrl+D** duplicates the selection, or the current item. The copies end up
+  selected.
+- **Shift+Home / Shift+End / Shift+PageUp / Shift+PageDown** select from the
+  current item up to there.
+
+Dropping a folder on the empty space below the tree moves it to the end, as a
+collection.
+
 ### Context menu
 
 Right-click any node:
@@ -30,7 +63,7 @@ Right-click any node:
 |---|---|
 | Run / Send | Request only |
 | **Load Test** | Request or folder. A folder runs as a flow. |
-| Duplicate | Copies the subtree with fresh ids. Only the top node gets `(Copy)` — children keep their names, because a folder of renamed children is unusable. |
+| Duplicate | Copies the subtree with fresh ids, right below the original. Names stay the same; the copy gets the focus, which tells the two apart. |
 | Move up / Move down | Reorders among siblings. Order is content here: the runner executes in tree order. |
 | Move out of folder | Lifts the node one level up |
 | Rename, Delete, Copy, Paste | |

@@ -37,6 +37,11 @@ vi.stubGlobal('localStorage', {
 });
 
 import {
+  currentRateLimit,
+  noteRateLimit,
+  rateLimitIsLow,
+  resetRateLimitInfo,
+  subscribeRateLimit,
   clearContentCache,
   clearRequestCache,
   GitHubRateLimitError,
@@ -465,6 +470,41 @@ describe('diagnose — "Check setup"', () => {
   it('few requests left is flagged', async () => {
     gh.rateRemaining = 3;
     expect(byId(await client().diagnose('Postman')).rateLimit.ok).toBe(false);
+  });
+});
+
+describe('requests left this hour', () => {
+  const headers = (h: Record<string, string>) => ({ headers: { get: (n: string) => h[n] ?? null } });
+
+  it('every response updates it, and listeners hear about it', async () => {
+    resetRateLimitInfo();
+    const heard = vi.fn();
+    const off = subscribeRateLimit(heard);
+    noteRateLimit(headers({ 'X-RateLimit-Remaining': '4812', 'X-RateLimit-Limit': '5000', 'X-RateLimit-Reset': '1900000000' }));
+    expect(currentRateLimit()).toEqual({ remaining: 4812, limit: 5000, resetAt: 1_900_000_000_000 });
+    expect(heard).toHaveBeenCalledTimes(1);
+    // Mesmo valor: ninguém é avisado de novo.
+    noteRateLimit(headers({ 'X-RateLimit-Remaining': '4812', 'X-RateLimit-Limit': '5000', 'X-RateLimit-Reset': '1900000000' }));
+    expect(heard).toHaveBeenCalledTimes(1);
+    off();
+  });
+
+  it('only the main limit counts (not search or GraphQL), and responses without it change nothing', () => {
+    resetRateLimitInfo();
+    noteRateLimit(headers({ 'X-RateLimit-Remaining': '9', 'X-RateLimit-Limit': '30', 'X-RateLimit-Resource': 'search' }));
+    noteRateLimit(headers({}));
+    expect(currentRateLimit()).toBeNull();
+  });
+
+  it('a request through the client records it', async () => {
+    resetRateLimitInfo();
+    gh.queued.push({
+      match: (m, u) => m === 'GET' && u.includes('/contents/'),
+      response: res(404, {}, { 'X-RateLimit-Remaining': '42', 'X-RateLimit-Limit': '5000', 'X-RateLimit-Reset': '1900000000' }),
+    });
+    await client().getFile('Postman/W/missing.json');
+    expect(currentRateLimit()?.remaining).toBe(42);
+    expect(rateLimitIsLow(currentRateLimit()!)).toBe(true);
   });
 });
 

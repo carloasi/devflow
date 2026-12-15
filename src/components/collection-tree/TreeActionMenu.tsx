@@ -3,7 +3,7 @@
 import {
   ArrowUpToLine,
   Check,
-  ChevronLeft,
+  ChevronRight,
   Download,
   Edit2,
   FilePlus2,
@@ -22,26 +22,44 @@ import {
   Tag,
   Terminal,
   Trash2,
-  X,
-  Radio, FileCode2, ArrowDownUp } from 'lucide-react'
+  Radio, FileCode2, ArrowDownUp, ListChecks } from 'lucide-react'
 import { useSyncDiffStrings } from '@/lib/i18n/syncDiffStrings'
 
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuPortal,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 
 import { CollectionItem } from '@/app/types/CollectionItem'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Marker } from '@/lib/markers'
 import { MAX_MARKER_NAME, pickColor } from '@/lib/markers'
 import { isMacPlatform } from '@/lib/platform'
 import { MarkerGlyph } from './MarkerGlyph'
 import { MarkerPalette } from './MarkerPalette'
 import { shortcutLabel, type TreeShortcut } from './treeShortcuts'
+import {
+  CONFIRM_CANCEL_BTN,
+  CONFIRM_DELETE_BTN,
+  deleteCopy,
+  MENU_DANGER,
+  MENU_HOVER,
+  MENU_ICON,
+  MENU_ITEM,
+  MENU_SEPARATOR,
+  MENU_SURFACE,
+  MenuKbd,
+  MenuDeleteConfirm,
+  MenuLabel,
+  MenuViewHeader,
+} from './menuStyles'
 
 export type ActionMenuView = 'main' | 'markers' | 'description'
 
@@ -59,6 +77,8 @@ interface Props {
   onExportHtml?: () => void
   onRun?: () => void
   onLoadTest?: () => void
+  // Pasta → confere se as variáveis das requests existem no environment.
+  onCheckVariables?: () => void
   // Envia SÓ esta subpasta ou request pro GitHub (a collection inteira é
   // pela Central de Sincronização).
   onPushCollection?: () => void
@@ -83,6 +103,10 @@ interface Props {
   }
   // Grava a descrição do item (ver CollectionItem.description).
   onSaveDescription?: (text: string) => void
+  // "Docs" abre a aba Docs da request ou o diálogo de Docs da pasta (um
+  // editor só pra documentação), em vez da caixinha de texto do menu, e
+  // aparece sempre — não só com o item marcado.
+  onOpenDocs?: () => void
   // Controlado de fora pra que só um menu da árvore fique aberto por vez —
   // este "..." e o de clique direito (TreeContextMenu) são componentes
   // separados, sem nenhum estado em comum, então abrir um não fechava o
@@ -95,16 +119,15 @@ interface Props {
 }
 
 // A tecla do atalho, à direita da ação (a mesma tabela que a árvore usa).
-function Kbd({ shortcut, auto = true }: { shortcut: TreeShortcut; auto?: boolean }) {
-  return (
-    <span className={`${auto ? 'ml-auto ' : ''}shrink-0 pl-4 text-[10.5px] font-normal tracking-wide text-pm-text-muted/80`}>
-      {shortcutLabel(shortcut, isMacPlatform)}
-    </span>
-  )
+function Kbd({ shortcut, auto = true, tone }: { shortcut: TreeShortcut; auto?: boolean; tone?: 'muted' | 'danger' }) {
+  return <MenuKbd label={shortcutLabel(shortcut, isMacPlatform)} auto={auto} tone={tone} />
 }
 
-const iconClass = 'shrink-0 text-pm-text-muted group-hover:text-pm-text'
-const separatorClass = 'bg-pm-border mx-1 my-1.5'
+const iconClass = MENU_ICON
+const separatorClass = MENU_SEPARATOR
+// Campo de texto dentro do menu (busca de marcador, descrição).
+const fieldClass =
+  'w-full rounded-md border border-pm-border bg-pm-bg px-2 text-[12px] text-pm-text outline-none transition-colors placeholder:text-pm-text-muted/70 focus:border-[#f26b3a]/70 focus:ring-2 focus:ring-[#f26b3a]/15'
 
 export function TreeActionMenu({
   item,
@@ -119,6 +142,7 @@ export function TreeActionMenu({
   onExportHtml,
   onRun,
   onLoadTest,
+  onCheckVariables,
   onPushCollection,
   onOpenSync,
   onAddExample,
@@ -128,12 +152,22 @@ export function TreeActionMenu({
   isRoot,
   markers,
   onSaveDescription,
+  onOpenDocs,
   open,
   onOpenChange,
   requestedView,
 }: Props) {
   const syncText = useSyncDiffStrings()
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const cancelDeleteRef = useRef<HTMLDivElement>(null)
+  const deleteRowRef = useRef<HTMLDivElement>(null)
+  const wasConfirmingDelete = useRef(false)
+  // Cancelar nasce com o foco; desistindo, o foco volta pra linha do Delete.
+  useEffect(() => {
+    if (confirmingDelete) cancelDeleteRef.current?.focus()
+    else if (wasConfirmingDelete.current) deleteRowRef.current?.focus()
+    wasConfirmingDelete.current = confirmingDelete
+  }, [confirmingDelete])
   // Mesmo truque do menu de clique direito: troca de conteúdo no lugar em
   // vez de submenu (um submenu do Radix dentro de outro populariza um
   // segundo nível de posicionamento que não ganha nada aqui).
@@ -175,6 +209,12 @@ export function TreeActionMenu({
     if (!open) return
     setDraftDescription(item.description ?? '')
     if (requestedView && requestedView !== 'main') {
+      // Atalho de descrição numa request: vai pra aba Docs.
+      if (requestedView === 'description' && onOpenDocs) {
+        onOpenDocs()
+        onOpenChange?.(false)
+        return
+      }
       if (requestedView === 'description' && !showDescription) return
       setView(requestedView)
     }
@@ -182,14 +222,16 @@ export function TreeActionMenu({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, requestedView])
 
-  const itemClass = `
-  group relative flex items-center gap-2.5 rounded-md px-2.5 py-1.5
-  text-[12.5px] font-medium
-  cursor-pointer select-none outline-none border-none ring-0
-  transition-colors duration-100
-  hover:bg-pm-hover focus:bg-pm-hover
-  data-[highlighted]:bg-pm-hover data-[highlighted]:text-pm-text
-`
+  const itemClass = MENU_ITEM
+
+  // Grava e fecha. Fechar pelo `open` controlado não passa pelo onOpenChange
+  // do Radix (onde mora o resetViews): sem o reset aqui, reabrir o "..."
+  // caía de novo no editor de descrição, não na lista.
+  const saveDescriptionAndClose = () => {
+    onSaveDescription?.(draftDescription)
+    resetViews()
+    onOpenChange?.(false)
+  }
 
   const submitMarkerQuery = () => {
     if (!markers || !query) return
@@ -197,6 +239,30 @@ export function TreeActionMenu({
     else markers.onCreate(query, newColor ?? undefined)
     setMarkerQuery('')
     setNewColor(null)
+  }
+
+  // Ao fechar, o foco vai pra ÁRVORE, não pro botão "…" (o padrão do Radix):
+  // no botão, ↓, Enter e Espaço reabriam o menu — e a árvore, que ouve a
+  // mesma tecla, ainda mudava de linha junto.
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const closedByOutsideRef = useRef(false)
+  // Guardada ao montar: se o menu fecha porque a linha rolou pra fora da
+  // tela, o botão já não existe quando o foco volta.
+  const treeRef = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    treeRef.current = triggerRef.current?.closest<HTMLElement>('[role="tree"]') ?? null
+  }, [])
+  const returnFocusToTree = (e: Event) => {
+    // Clique fora: o foco já é de onde a pessoa clicou; segue o Radix.
+    if (closedByOutsideRef.current) {
+      closedByOutsideRef.current = false
+      return
+    }
+    e.preventDefault()
+    // A ação do menu abriu um campo ou uma janela (Rename, Docs…): é de lá.
+    const active = document.activeElement
+    if (active && active !== document.body && active !== triggerRef.current) return
+    treeRef.current?.focus({ preventScroll: true })
   }
 
   return (
@@ -210,6 +276,7 @@ export function TreeActionMenu({
           // sem isto reabrir cairia direto na vista anterior.
           resetViews()
         } else {
+          closedByOutsideRef.current = false
           // Reabrindo: o rascunho pode estar desatualizado se a descrição
           // mudou por outro caminho (um pull do GitHub) desde o último
           // fechamento.
@@ -220,17 +287,29 @@ export function TreeActionMenu({
     >
       <DropdownMenuTrigger asChild>
         <button
+          ref={triggerRef}
+          tabIndex={-1} // ver os outros botões da linha (TreeNode)
           onClick={(e) => {
             e.stopPropagation()
           }}
           title={`More actions (${shortcutLabel('menu', isMacPlatform)})`}
-          className="h-6 w-6 flex items-center justify-center rounded-md text-pm-text-muted hover:text-pm-text transition-all duration-150"
+          className="h-6 w-6 flex items-center justify-center rounded-md text-pm-text-muted transition-colors duration-100 hover:bg-pm-hover hover:text-pm-text data-[state=open]:bg-pm-hover data-[state=open]:text-pm-text"
         >
           <MoreHorizontal size={14} />
         </button>
       </DropdownMenuTrigger>
 
       <DropdownMenuContent
+        onCloseAutoFocus={returnFocusToTree}
+        // Depois dos outros ouvintes: um clique na barra de rolagem do próprio
+        // menu chega aqui como "fora" e é cancelado em seguida (dropdown-menu).
+        onInteractOutside={e => queueMicrotask(() => { closedByOutsideRef.current = !e.defaultPrevented })}
+        onEscapeKeyDown={e => {
+          if (confirmingDelete) {
+            e.preventDefault()
+            setConfirmingDelete(false)
+          }
+        }}
         align="start"
         sideOffset={6}
         // Distância das bordas da janela: o menu é comprido e, colado no
@@ -239,41 +318,68 @@ export function TreeActionMenu({
         // A margem de cima e de baixo fica na caixa e a rolagem numa área
         // de dentro: com o padding na própria área que rola, ele subia junto
         // com a lista e o item rolado encostava na borda do menu.
-        className="
-          z-50 min-w-[264px] max-w-[320px]
+        className={`
+          z-50 w-auto min-w-[256px] max-w-[320px]
           max-h-(--radix-dropdown-menu-content-available-height)
           flex flex-col overflow-hidden
-          rounded-lg border border-pm-border bg-pm-surface backdrop-blur-2xl
-          px-1.5 py-2
-          text-pm-text-secondary outline-none ring-0
+          ${MENU_SURFACE}
           data-[state=open]:animate-in data-[state=closed]:animate-out
           data-[state=open]:fade-in-0 data-[state=closed]:fade-out-0
           data-[state=open]:zoom-in-95 data-[state=closed]:zoom-out-95
           duration-100
-        "
+        `}
       >
         {/* Área que rola. scroll-py: quando o teclado leva o foco a um item
             fora de vista, ele para um pouco antes da borda, não colado nela. */}
-        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden scroll-py-1.5">
-        {view === 'description' && onSaveDescription ? (
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden scroll-py-1">
+        {confirmingDelete ? (
+          <MenuDeleteConfirm
+            {...deleteCopy(item, 1, item.type === 'folder')}
+            cancel={
+              <DropdownMenuItem
+                ref={cancelDeleteRef}
+                onSelect={e => {
+                  e.preventDefault()
+                  setConfirmingDelete(false)
+                }}
+                className={CONFIRM_CANCEL_BTN}
+              >
+                Cancel
+              </DropdownMenuItem>
+            }
+            confirm={
+              <DropdownMenuItem
+                onSelect={e => {
+                  e.preventDefault()
+                  onDelete()
+                  setConfirmingDelete(false)
+                }}
+                className={CONFIRM_DELETE_BTN}
+              >
+                <Trash2 size={13} />
+                Delete
+              </DropdownMenuItem>
+            }
+          />
+        ) : view === 'description' && onSaveDescription ? (
           <>
             {/* "Voltar", e não um X: dentro do dropdown não há pra onde
                 fechar além de voltar pra lista — fechar o menu inteiro só
                 porque mudou de ideia na descrição seria demais. */}
             <DropdownMenuItem
               onSelect={e => { e.preventDefault(); setView('main') }}
-              className={`${itemClass} text-pm-text-muted`}
+              className={itemClass}
+              title="Back"
             >
-              <ChevronLeft size={14} />
-              <span className="truncate">Description · {item.name}</span>
+              <MenuViewHeader title="Description" meta={<span className="block max-w-[150px] truncate">{item.name}</span>} />
             </DropdownMenuItem>
 
             <DropdownMenuSeparator className={separatorClass} />
 
             {appliedMarkers.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1 px-2.5 pb-1.5">
+              <div className="flex flex-wrap items-center gap-1 px-2 pb-1.5">
                 {appliedMarkers.map(m => (
-                  <span key={m.id} className="inline-flex items-center gap-1 rounded bg-pm-hover px-1.5 py-px text-[10.5px] text-pm-text-secondary">
+                  <span key={m.id} className="inline-flex items-center gap-1 rounded-full bg-pm-hover px-2 py-0.5 text-[10.5px] text-pm-text-secondary">
                     <MarkerGlyph color={m.color} size={8} />
                     {m.name}
                   </span>
@@ -281,7 +387,7 @@ export function TreeActionMenu({
               </div>
             )}
 
-            <div className="px-1.5 pb-1">
+            <div className="px-1 pb-1">
               <textarea
                 autoFocus
                 rows={5}
@@ -289,10 +395,7 @@ export function TreeActionMenu({
                 onChange={e => setDraftDescription(e.target.value)}
                 onKeyDown={e => {
                   // Enter quebra linha (é texto corrido); Ctrl/Cmd+Enter grava.
-                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                    onSaveDescription(draftDescription)
-                    onOpenChange?.(false)
-                  }
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) saveDescriptionAndClose()
                   if (e.key === 'Escape') {
                     e.nativeEvent.stopImmediatePropagation()
                     setView('main')
@@ -300,16 +403,13 @@ export function TreeActionMenu({
                 }}
                 placeholder="What this does, what it depends on…"
                 spellCheck={false}
-                className="w-full resize-none rounded border border-pm-border bg-pm-bg px-1.5 py-1 text-[12px] leading-snug text-pm-text outline-none focus:border-[#f26b3a]/60"
+                className={`${fieldClass} resize-none py-1.5 leading-snug`}
               />
-              <div className="mt-1 flex items-center justify-between gap-2">
-                <span className="text-[10px] text-pm-text-muted">{isMacPlatform ? '⌘' : 'Ctrl'} + Enter</span>
+              <div className="mt-1.5 flex items-center justify-between gap-2">
+                <MenuKbd label={isMacPlatform ? '⌘Enter' : 'Ctrl+Enter'} auto={false} />
                 <button
-                  onClick={() => {
-                    onSaveDescription(draftDescription)
-                    onOpenChange?.(false)
-                  }}
-                  className="rounded px-2 py-0.5 text-[11px] font-medium text-pm-text hover:bg-pm-hover"
+                  onClick={saveDescriptionAndClose}
+                  className="h-6 rounded-md bg-[#f26b3a] px-3 text-[11.5px] font-semibold text-white transition-colors hover:bg-[#e05a2a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f26b3a]/40"
                 >
                   Save
                 </button>
@@ -320,13 +420,10 @@ export function TreeActionMenu({
           <>
             <DropdownMenuItem
               onSelect={e => { e.preventDefault(); setView('main') }}
-              className={`${itemClass} text-pm-text-muted`}
+              className={itemClass}
+              title="Back"
             >
-              <ChevronLeft size={14} />
-              Markers
-              {appliedMarkers.length > 0 && (
-                <span className="ml-auto text-[10.5px] font-normal">{appliedMarkers.length} applied</span>
-              )}
+              <MenuViewHeader title="Markers" meta={appliedMarkers.length > 0 ? `${appliedMarkers.length} applied` : undefined} />
             </DropdownMenuItem>
 
             <DropdownMenuSeparator className={separatorClass} />
@@ -334,8 +431,8 @@ export function TreeActionMenu({
             {/* Buscar e criar no mesmo campo: com muitos marcadores, achar o
                 certo na lista é o gargalo; e ter que abrir outra tela pra
                 criar antes de usar é o caminho que faz ninguém marcar nada. */}
-            <div className="flex items-center gap-1.5 px-1.5 pb-1.5">
-              <Search size={12} className="shrink-0 text-pm-text-muted" />
+            <div className="relative px-1 pb-1.5">
+              <Search size={12} className="pointer-events-none absolute left-3 top-[9px] text-pm-text-muted" />
               <input
                 autoFocus
                 value={markerQuery}
@@ -353,12 +450,12 @@ export function TreeActionMenu({
                 }}
                 placeholder="Find or create a marker…"
                 spellCheck={false}
-                className="min-w-0 flex-1 rounded border border-pm-border bg-pm-bg px-1.5 py-1 text-[12px] text-pm-text outline-none focus:border-[#f26b3a]/60"
+                className={`${fieldClass} h-7 pl-7`}
               />
             </div>
 
             {markers.catalog.length === 0 && !query && (
-              <p className="px-2.5 py-1.5 text-[11px] leading-snug text-pm-text-muted">
+              <p className="px-2 py-1.5 text-[11px] leading-snug text-pm-text-muted">
                 No markers yet. Type a name above and press Enter to create the first one.
               </p>
             )}
@@ -387,7 +484,7 @@ export function TreeActionMenu({
                         onClick={() => markers.onToggle(marker.id)}
                         title={on ? `Remove "${marker.name}"` : `Apply "${marker.name}"`}
                         aria-pressed={on}
-                        className={`${itemClass} min-w-0 flex-1 pr-8`}
+                        className={`${itemClass} ${MENU_HOVER} min-w-0 flex-1 pr-8`}
                       >
                         {/* Caixinha à esquerda: dá pra ver de relance o que
                             está aplicado, sem procurar o ✓ no fim da linha. */}
@@ -426,11 +523,11 @@ export function TreeActionMenu({
               <div className="px-1.5 pt-1">
                 <button
                   onClick={submitMarkerQuery}
-                  className={`${itemClass} w-full text-pm-text`}
+                  className={`${itemClass} ${MENU_HOVER} w-full text-pm-text`}
                 >
                   <Plus size={13} className="shrink-0 text-pm-text-muted" />
                   <span className="truncate">Create “{query}”</span>
-                  <span className="ml-auto shrink-0 pl-4 text-[10.5px] font-normal text-pm-text-muted/80">Enter</span>
+                  <MenuKbd label="Enter" />
                 </button>
                 <div className="px-1 pb-1">
                   <MarkerPalette selected={newColor ?? suggestedColor} onPick={setNewColor} />
@@ -439,7 +536,7 @@ export function TreeActionMenu({
             )}
 
             {/* Descrição junto da marcação: só com o item marcado. */}
-            {showDescription && (
+            {showDescription && !onOpenDocs && (
               <>
                 <DropdownMenuSeparator className={separatorClass} />
                 <DropdownMenuItem
@@ -461,9 +558,9 @@ export function TreeActionMenu({
                 <DropdownMenuSeparator className={separatorClass} />
                 <DropdownMenuItem
                   onClick={() => markers.onManage!()}
-                  className={`${itemClass} text-pm-text-muted`}
+                  className={itemClass}
                 >
-                  <Settings2 size={14} />
+                  <Settings2 size={14} className={iconClass} />
                   Manage markers…
                 </DropdownMenuItem>
               </>
@@ -491,6 +588,7 @@ export function TreeActionMenu({
             {/* GitHub */}
             {(onPushCollection || onOpenSync) && (
               <>
+                <MenuLabel>GitHub</MenuLabel>
                 {/* Receber/enviar/conflitos: a Central, já filtrada. */}
                 {onOpenSync && (
                   <DropdownMenuItem onClick={onOpenSync} className={itemClass} title={syncText.scOpenItemTitle}>
@@ -509,8 +607,9 @@ export function TreeActionMenu({
             )}
 
             {/* Executar */}
-            {(onRun || onLoadTest) && (
+            {(onRun || onLoadTest || onCheckVariables) && (
               <>
+                <MenuLabel>Run</MenuLabel>
                 {onRun && (
                   <DropdownMenuItem onClick={onRun} className={itemClass}>
                     <Play size={14} className={iconClass} />
@@ -524,25 +623,32 @@ export function TreeActionMenu({
                     Load Test
                   </DropdownMenuItem>
                 )}
+                {onCheckVariables && (
+                  <DropdownMenuItem onClick={onCheckVariables} className={itemClass}>
+                    <ListChecks size={14} className={iconClass} />
+                    Check variables
+                  </DropdownMenuItem>
+                )}
                 <DropdownMenuSeparator className={separatorClass} />
               </>
             )}
 
             {/* Criar dentro da pasta */}
+            <MenuLabel>New</MenuLabel>
             <DropdownMenuItem onClick={onAddRequest} className={itemClass}>
               <Plus size={14} className={iconClass} />
-              Add Request
+              Request
               <Kbd shortcut="addRequest" />
             </DropdownMenuItem>
             {onAddGrpcRequest && (
               <DropdownMenuItem onClick={onAddGrpcRequest} className={itemClass}>
                 <Radio size={14} className={iconClass} />
-                Add gRPC Request
+                gRPC Request
               </DropdownMenuItem>
             )}
             <DropdownMenuItem onClick={onAddFolder} className={itemClass}>
               <Folder size={14} className={iconClass} />
-              Add Folder
+              Folder
               <Kbd shortcut="addFolder" />
             </DropdownMenuItem>
             {onImportCurl && (
@@ -559,21 +665,25 @@ export function TreeActionMenu({
         {item.type === 'request' && (onLoadTest || onAddExample || onCopyUrl || onCopyCurl || onPushCollection) && (
           <>
             {onPushCollection && (
-              <DropdownMenuItem onClick={onPushCollection} className={itemClass}>
-                <ArrowUpToLine size={14} className={iconClass} />
-                {syncText.scSendOnlyRequest}
-              </DropdownMenuItem>
+              <>
+                <MenuLabel>GitHub</MenuLabel>
+                <DropdownMenuItem onClick={onPushCollection} className={itemClass}>
+                  <ArrowUpToLine size={14} className={iconClass} />
+                  {syncText.scSendOnlyRequest}
+                </DropdownMenuItem>
+                {(onCopyUrl || onCopyCurl || onLoadTest || onAddExample) && <DropdownMenuSeparator className={separatorClass} />}
+              </>
             )}
             {onCopyUrl && (
               <DropdownMenuItem onClick={onCopyUrl} className={itemClass}>
                 <Link size={14} className={iconClass} />
-                Copy URL
+                {item.protocol === 'grpc' ? 'Copy address' : 'Copy URL'}
               </DropdownMenuItem>
             )}
             {onCopyCurl && (
               <DropdownMenuItem onClick={onCopyCurl} className={itemClass}>
                 <Terminal size={14} className={iconClass} />
-                Copy as cURL
+                {item.protocol === 'grpc' ? 'Copy as grpcurl' : 'Copy as cURL'}
               </DropdownMenuItem>
             )}
             {onLoadTest && (
@@ -625,12 +735,12 @@ export function TreeActionMenu({
               className="ml-auto flex min-w-0 items-center gap-1 pl-3"
             >
               {appliedMarkers.length === 1 ? (
-                <span className="inline-flex min-w-0 max-w-[110px] items-center gap-1 rounded bg-pm-hover px-1.5 py-px text-[10px] font-normal text-pm-text-secondary">
+                <span className="inline-flex min-w-0 max-w-[110px] items-center gap-1 rounded-full bg-pm-hover px-2 py-0.5 text-[10px] font-normal text-pm-text-secondary group-focus:bg-pm-bg/60 group-data-[highlighted]:bg-pm-bg/60">
                   <MarkerGlyph color={appliedMarkers[0].color} size={8} className="shrink-0" />
                   <span className="truncate">{appliedMarkers[0].name}</span>
                 </span>
               ) : appliedMarkers.length > 1 ? (
-                <span className="inline-flex items-center gap-1 rounded bg-pm-hover px-1.5 py-px text-[10px] font-normal text-pm-text-secondary">
+                <span className="inline-flex items-center gap-1 rounded-full bg-pm-hover px-2 py-0.5 text-[10px] font-normal text-pm-text-secondary group-focus:bg-pm-bg/60 group-data-[highlighted]:bg-pm-bg/60">
                   {appliedMarkers.slice(0, 4).map(m => (
                     <MarkerGlyph key={m.id} color={m.color} size={8} className="shrink-0" />
                   ))}
@@ -642,12 +752,21 @@ export function TreeActionMenu({
           </DropdownMenuItem>
         )}
 
+        {/* Docs: aba da request / diálogo da pasta — sempre à mão. */}
+        {onOpenDocs && (
+          <DropdownMenuItem onSelect={() => onOpenDocs()} className={itemClass}>
+            <StickyNote size={14} className={iconClass} />
+            {hasDescription ? 'Edit docs' : 'Add docs'}
+            <Kbd shortcut="description" />
+          </DropdownMenuItem>
+        )}
+
         {/* A descrição acompanha a marcação: só com o item marcado (ou
             se já houver uma). Recuada, pra ler como parte de Markers. */}
-        {showDescription && (
+        {showDescription && !onOpenDocs && (
           <DropdownMenuItem
             onSelect={e => { e.preventDefault(); setView('description') }}
-            className={`${itemClass} pl-8`}
+            className={`${itemClass} pl-7`}
           >
             <StickyNote size={13} className={iconClass} />
             {hasDescription ? 'Edit description' : 'Add description'}
@@ -658,13 +777,36 @@ export function TreeActionMenu({
         {(onExport || onExportHtml) && (
           <>
             <DropdownMenuSeparator className={separatorClass} />
-            {onExport && (
+            {onExport && onExportHtml ? (
+              // As duas saídas num submenu ao lado: são variações do MESMO
+              // gesto, e duas linhas "Export…" seguidas liam como repetição.
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger className={`${itemClass} [&>svg:last-child]:hidden`}>
+                  <Download size={14} className={iconClass} />
+                  Export
+                  <ChevronRight size={14} className={`ml-auto ${iconClass}`} />
+                </DropdownMenuSubTrigger>
+                {/* Portal: dentro da caixa do menu (que rola e corta) o
+                    submenu nasceria recortado. */}
+                <DropdownMenuPortal>
+                  <DropdownMenuSubContent sideOffset={6} alignOffset={-5} collisionPadding={16} className={`min-w-[230px] ${MENU_SURFACE}`}>
+                    <DropdownMenuItem onClick={onExport} className={itemClass}>
+                      <Download size={14} className={iconClass} />
+                      {isRoot ? 'Collection (JSON)' : 'JSON'}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={onExportHtml} className={itemClass}>
+                      <FileCode2 size={14} className={iconClass} />
+                      HTML runner / HAR
+                    </DropdownMenuItem>
+                  </DropdownMenuSubContent>
+                </DropdownMenuPortal>
+              </DropdownMenuSub>
+            ) : onExport ? (
               <DropdownMenuItem onClick={onExport} className={itemClass}>
                 <Download size={14} className={iconClass} />
                 {isRoot ? 'Export Collection' : 'Export'}
               </DropdownMenuItem>
-            )}
-            {onExportHtml && (
+            ) : (
               <DropdownMenuItem onClick={onExportHtml} className={itemClass}>
                 <FileCode2 size={14} className={iconClass} />
                 Export flow (HTML runner / HAR)
@@ -675,46 +817,19 @@ export function TreeActionMenu({
 
         <DropdownMenuSeparator className={separatorClass} />
 
-        {confirmingDelete ? (
-          <>
-            {/* Cancelar vem primeiro para ser a opção focada por padrão */}
-            <DropdownMenuItem
-              onSelect={(e) => {
-                e.preventDefault()
-                setConfirmingDelete(false)
-              }}
-              className={`${itemClass} text-muted-foreground hover:text-foreground`}
-            >
-              <X size={14} />
-              Cancel
-            </DropdownMenuItem>
-
-            {/* Ação destrutiva destacada */}
-            <DropdownMenuItem
-              onSelect={(e) => {
-                e.preventDefault()
-                onDelete()
-                setConfirmingDelete(false)
-              }}
-              className={`${itemClass} font-semibold text-red-500 hover:bg-red-500 hover:text-white data-[highlighted]:bg-red-500 data-[highlighted]:text-white transition-colors`}
-            >
-              <Trash2 size={14} className="shrink-0" />
-              Confirm deletion
-            </DropdownMenuItem>
-          </>
-        ) : (
-          <DropdownMenuItem
-            onSelect={(e) => {
-              e.preventDefault()
-              setConfirmingDelete(true)
-            }}
-            className={`${itemClass} text-red-500 hover:bg-red-500/10 data-[highlighted]:bg-red-500/10 data-[highlighted]:text-red-600`}
-          >
-            <Trash2 size={14} className="shrink-0" />
-            Delete
-            <Kbd shortcut="delete" />
-          </DropdownMenuItem>
-        )}
+        {/* Clicar troca o menu pelo cartão de confirmação (no topo). */}
+        <DropdownMenuItem
+          ref={deleteRowRef}
+          onSelect={(e) => {
+            e.preventDefault()
+            setConfirmingDelete(true)
+          }}
+          className={`${itemClass} ${MENU_DANGER}`}
+        >
+          <Trash2 size={14} className="shrink-0" />
+          Delete
+          <Kbd shortcut="delete" tone="danger" />
+        </DropdownMenuItem>
         </>
         )}
         </div>

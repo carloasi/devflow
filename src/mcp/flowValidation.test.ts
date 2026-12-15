@@ -90,3 +90,15 @@ describe('validateFlow', () => {
     expect(r.ok).toBe(true);
   });
 });
+
+describe('variáveis dinâmicas no validate_flow', () => {
+  it('as que o envio resolve passam; desconhecida conta como faltando', async () => {
+    const { validateFlow } = await import('./flowValidation');
+    const step = {
+      id: 'r', name: 'Order', type: 'request', method: 'POST',
+      request: { url: 'http://x/{{$guid}}', urlexport: { host: [], path: [], raw: '' }, headers: [], body: '{"n":"{{$randomFirstName}}","t":"{{$timestamp}}"}', bodyType: 'raw', scripts: { preRequest: '', postResponse: '' } },
+    } as any;
+    const report = validateFlow([step], []);
+    expect(report.steps[0].consumes).toEqual(['$randomFirstName']);
+  });
+});

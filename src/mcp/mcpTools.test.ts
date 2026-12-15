@@ -299,3 +299,19 @@ describe('fase 5: receitas, edição, movimento, exclusão e anotações', () =>
     }
   });
 });
+
+describe('run_request com o corpo cortado', () => {
+  it('não manda pedir de novo com maxBytes: avisa que reenviar cria o dado de novo', async () => {
+    const { runCollectionRequest } = await import('@/components/CollectionRunner/runCollectionRequest');
+    (runCollectionRequest as any).mockImplementationOnce(async (item: any, env: Record<string, string>) => ({
+      itemId: item.id, status: 'success', httpStatus: 201, responseTime: 1, tests: [], envAfter: env, logs: [], variablesSet: [],
+      fullResponseBody: 'x'.repeat(1200), responseBodySnippet: 'x',
+    }));
+    const out: any = await executeMcpTool('run_request', { requestId: 'search', maxBodyBytes: 600 }, context([search]));
+    expect(out.truncated).toBe(true);
+    // Antes: "Ask again with a larger maxBytes" — parâmetro errado, e pedir de novo reenvia a request.
+    expect(out.note).toMatch(/Do NOT call run_request again just to read the rest/);
+    expect(out.note).toContain('maxBodyBytes');
+    expect(out.note).not.toMatch(/larger maxBytes/);
+  });
+});

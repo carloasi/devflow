@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { hasFailureReason, failureReason, isExpectedErrorStatus } from './runVerdict';
+import { hasFailureReason, failureReason, isExpectedErrorStatus, outcomeFailed } from './runVerdict';
 import type { RunEntry } from './runCollectionRequest';
 import type { RunItemOutcome } from './runCollectionRequest';
 
@@ -135,5 +135,51 @@ describe('failureReason', () => {
 
   it('devolve vazio quando não rodou', () => {
     expect(failureReason(entry())).toBe('');
+  });
+});
+
+describe('testes do Pre-request não decidem o status HTTP', () => {
+  const entryOf = (httpStatus: number, tests: { name: string; passed: boolean; phase?: 'pre-request' | 'post-response' }[]) =>
+    ({
+      id: 'e', itemId: 'i', iteration: 1, name: 'Payments', state: 'success',
+      outcome: { status: 'success', httpStatus, responseTime: 1, tests: tests.map(t => ({ message: '', ...t })), logs: [], variablesSet: [] },
+    }) as any;
+
+  it('500 com teste só no Pre-request (passando) é falha', () => {
+    const e = entryOf(500, [{ name: 'localizador existe', passed: true, phase: 'pre-request' }]);
+    expect(hasFailureReason(e)).toBe(true);
+    expect(isExpectedErrorStatus(e)).toBe(false);
+    expect(outcomeFailed(e.outcome)).toBe(true);
+  });
+
+  it('400 esperado por teste do Post-response continua passando', () => {
+    const e = entryOf(400, [
+      { name: 'localizador existe', passed: true, phase: 'pre-request' },
+      { name: 'bloqueado', passed: true, phase: 'post-response' },
+    ]);
+    expect(hasFailureReason(e)).toBe(false);
+    expect(isExpectedErrorStatus(e)).toBe(true);
+  });
+
+  it('teste do Pre-request que falha reprova mesmo com o Post-response verde', () => {
+    const e = entryOf(201, [
+      { name: 'localizador existe', passed: false, phase: 'pre-request' },
+      { name: 'ok', passed: true, phase: 'post-response' },
+    ]);
+    expect(hasFailureReason(e)).toBe(true);
+  });
+
+  it('resultado antigo, sem origem, conta como Post-response (como antes)', () => {
+    expect(hasFailureReason(entryOf(400, [{ name: 'bloqueado', passed: true }]))).toBe(false);
+  });
+});
+
+describe('failureReason: o 400 esperado não abre o motivo', () => {
+  it('teste que falhou primeiro; a resposta depois, como contexto', () => {
+    const e = { id: 'x', itemId: 'x', iteration: 1, name: 'Book', state: 'success', outcome: { itemId: 'x', status: 'success', httpStatus: 400, responseBodySnippet: '{"code":"INVALID_PASSPORT"}', responseTime: 1, logs: [], envAfter: {}, variablesSet: [],
+      tests: [{ name: 'Status is 400', passed: true }, { name: 'error code is INVALID_PASSPORT', passed: false, message: 'expected X' }] } } as unknown as RunEntry;
+    expect(failureReason(e).split('\n')).toEqual(['✗ error code is INVALID_PASSPORT: expected X', '', 'Response: HTTP 400', '{"code":"INVALID_PASSPORT"}']);
+    // Sem teste de resposta, o status continua sendo o motivo.
+    expect(failureReason({ ...e, outcome: { ...e.outcome!, tests: [] } }).split('\n')[0]).toBe('HTTP 400');
   });
 });

@@ -24,7 +24,7 @@ export interface ConflictDecision {
 
 const MAX_ENTRIES = 300;
 const KEY = 'entries';
-const store = new LazyStore('conflict-history.json', { autoSave: 300 });
+const store = new LazyStore('conflict-history.devflow', { autoSave: 300 });
 
 /** Mais recentes primeiro, já cortado no limite. Pura — exportada pros testes. */
 export function appendDecisions(current: ConflictDecision[], added: ConflictDecision[]): ConflictDecision[] {

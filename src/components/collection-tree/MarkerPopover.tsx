@@ -141,7 +141,8 @@ export function MarkerPopover({
           >
             <Trash2 size={13} />
             {/* Dizer que a nota vai junto é o ponto: ela só existe neste
-                par (item, marcador) e não volta de lugar nenhum. */}
+                par (item, marcador), e só o Ctrl+Z da árvore a traz de
+                volta. */}
             {note.trim() ? 'Remove, and the note' : 'Confirm removal'}
           </button>
         </div>

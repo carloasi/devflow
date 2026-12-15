@@ -67,6 +67,11 @@ describe('copyVariablesInto', () => {
     const { values } = copyVariablesInto(existing, [value({ value: 'valor-da-origem', description: '' })]);
     expect(values[0].value).toBe('valor-da-origem');
   });
+
+  it('variável desabilitada na origem chega desabilitada no destino (não força enabled: true)', () => {
+    const { values } = copyVariablesInto(target([]), [value({ enabled: false })]);
+    expect(values[0].enabled).toBe(false);
+  });
 });
 
 describe('findTargetIndex', () => {

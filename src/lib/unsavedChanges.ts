@@ -19,12 +19,14 @@ const FIELD_LABELS: Record<string, string> = {
   name: 'Name',
   method: 'Method',
   url: 'URL',
+  disabledQueryParams: 'Params',
   headers: 'Headers',
   body: 'Body',
   auth: 'Auth',
   preRequestScript: 'Pre-request script',
   postResponseScript: 'Post-response script',
   example: 'Example',
+  description: 'Docs',
   order: 'Order',
 };
 

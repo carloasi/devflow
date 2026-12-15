@@ -164,7 +164,7 @@ describe('árvore: caminho da aba aberta', () => {
       root.render(React.createElement(CollectionTree, { items, onUpdateItems, activeRequestId: 'd1' }));
     });
     const nav = container.querySelector('nav[aria-label="Open item location"]');
-    expect([...nav!.querySelectorAll('button')].map(b => b.textContent)).toEqual(['ColA', 'Sub', 'd1']);
+    expect([...nav!.querySelectorAll('button')].map(b => b.textContent)).toEqual(['ColA', 'Sub', 'GETd1']);
   });
 });
 
@@ -198,5 +198,233 @@ describe('árvore: bugs das melhorias', () => {
     const calls = onUpdateItems.mock.calls.length;
     key('v', { ctrlKey: true });
     expect(onUpdateItems.mock.calls.length).toBe(calls);
+  });
+});
+
+describe('dica (tooltip) de um item documentado', () => {
+  it('mostra a primeira frase da doc, não o Markdown inteiro', () => {
+    items = [folder('ColA', [{ ...request('a1'), description: '## Para que serve\nCria a order.\n\n| Campo | Tipo |\n| --- | --- |' } as CollectionItem])];
+    render();
+    const title = nameButton('a1').title;
+    expect(title).toContain('Cria a order.');
+    expect(title).not.toContain('##');
+    expect(title).not.toContain('| Campo');
+  });
+});
+
+describe('árvore: menu "..." da linha', () => {
+  const openMenu = (id: string) => {
+    const trigger = row(id)!.querySelector<HTMLButtonElement>('button[title^="More actions"]')!;
+    act(() => {
+      trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
+    });
+  };
+  const treeItem = (id: string) => row(id)!.querySelector<HTMLElement>('[role="treeitem"]') ?? row(id)!;
+
+  it('abrir o "..." faz da linha o item atual e a pinta como selecionada', () => {
+    click('a1');
+    openMenu('a3');
+    expect(treeItem('a3').style.backgroundColor).toBe('rgba(9, 123, 237, 0.22)');
+    expect(treeItem('a1').style.backgroundColor).not.toBe('rgba(9, 123, 237, 0.22)');
+    focusTree();
+    expect(treeEl().getAttribute('aria-activedescendant')).toBe('tree-row-a3');
+  });
+
+  // O Radix devolve o foco num setTimeout(0), depois de desmontar o menu.
+  const settle = () => act(async () => { await new Promise(r => setTimeout(r, 20)); });
+  const menu = () => document.querySelector('[role="menu"]');
+  const press = (el: Element, k: string) =>
+    act(() => { el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })); });
+
+  it('Esc fecha e devolve o foco à árvore: ↓ anda uma linha e não reabre o menu', async () => {
+    openMenu('a1');
+    await settle();
+    press(menu()!, 'Escape');
+    await settle();
+    expect(menu()).toBeNull();
+    expect(document.activeElement).toBe(treeEl());
+    press(document.activeElement!, 'ArrowDown');
+    await settle();
+    expect(menu()).toBeNull();
+    expect(treeEl().getAttribute('aria-activedescendant')).toBe('tree-row-a2');
+  });
+
+  it('Rename pelo menu: o campo fica com o foco, a árvore não o toma', async () => {
+    openMenu('a1');
+    await settle();
+    const rename = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent?.startsWith('Rename'))!;
+    act(() => rename.click());
+    await settle();
+    expect(menu()).toBeNull();
+    expect(row('a1')!.querySelector('input')).not.toBeNull();
+    expect(document.activeElement).toBe(row('a1')!.querySelector('input'));
+  });
+
+  it('numa linha da seleção, a seleção fica (o menu age nas N linhas)', () => {
+    click('a1', { ctrlKey: true });
+    click('a2', { ctrlKey: true });
+    openMenu('a2');
+    expect(selected()).toEqual(['a1', 'a2']);
+  });
+
+  it('numa linha fora da seleção, a seleção é desfeita', () => {
+    click('a1', { ctrlKey: true });
+    click('a2', { ctrlKey: true });
+    openMenu('b1');
+    expect(selected()).toEqual([]);
+  });
+});
+
+describe('árvore: ids repetidos nos dados', () => {
+  it('trocar os itens não deixa linhas antigas presas na tela', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    items = [folder('ColA', [request('a1'), request('a2'), request('a1'), request('a2'), request('a1')])];
+    render();
+    items = [folder('ColB', [request('b1')])];
+    render();
+    const shown = [...container.querySelectorAll('[data-tree-row]')].map(el => el.getAttribute('data-tree-row'));
+    error.mockRestore();
+    // A ColB volta fechada: o que conta é não sobrar linha da ColA.
+    expect(shown).toEqual(['ColB']);
+  });
+});
+
+describe('árvore: indicadores da linha', () => {
+  const renderPending = (pending = ['ColA']) =>
+    act(() => {
+      root.render(
+        React.createElement(CollectionTree, {
+          items,
+          onUpdateItems,
+          pendingPushIds: new Set(pending),
+          pendingChanges: new Map([
+            ['ColA', { count: 2, changed: new Set(['a2', 'd1']), created: new Set(['d1']) }],
+          ]),
+        })
+      );
+    });
+  const shown = () => [...container.querySelectorAll('[data-tree-row]')].map(el => el.getAttribute('data-tree-row'));
+  const chip = () => container.querySelector<HTMLButtonElement>('button[aria-pressed]');
+  const toggle = () => act(() => chip()!.click());
+
+  it('o M/N dos itens é a última coluna, reservada em toda linha; a bolinha da collection fica no nome', () => {
+    renderPending();
+    const slots = ['ColA', 'a1', 'a2', 'd1', 'Sub', 'ColB'].map(id => {
+      const slot = row(id)!.querySelector<HTMLElement>('[data-tree-sync-slot]')!;
+      expect(slot.parentElement!.lastElementChild).toBe(slot);
+      const mark = slot.querySelector('[title]');
+      return mark ? `${mark.textContent}|${mark.getAttribute('title')}` : null;
+    });
+    expect(row('ColA')!.querySelector('[data-tree-collection-dot]')!.getAttribute('title')).toBe('2 changes not pushed to GitHub yet');
+    expect(slots).toEqual([
+      null,
+      null,
+      'M|Modified since the last sync',
+      'N|New — not on GitHub yet',
+      null,
+      null,
+    ]);
+  });
+
+  it('"Changed" mostra só os alterados e o caminho até eles; de novo, volta tudo', () => {
+    renderPending();
+    expect(chip()!.textContent).toBe('Changed2');
+    toggle();
+    expect(chip()!.getAttribute('aria-pressed')).toBe('true');
+    expect(shown()).toEqual(['ColA', 'a2', 'Sub', 'd1']);
+    toggle();
+    expect(shown()).toContain('a1');
+  });
+
+  it('sem nada pendente não há chip, e o filtro não volta sozinho na próxima edição', () => {
+    renderPending();
+    toggle();
+    renderPending([]);
+    expect(chip()).toBeNull();
+    expect(shown()).toContain('ColB');
+    renderPending();
+    expect(chip()!.getAttribute('aria-pressed')).toBe('false');
+    expect(shown()).toContain('a1');
+  });
+
+  it('pasta e subpasta contam as requests; no filtro, achadas / total', () => {
+    renderPending();
+    const count = (id: string) => row(id)!.querySelector('[title*="request"]')?.textContent;
+    expect([count('ColA'), count('Sub')]).toEqual(['4', '1']);
+    toggle();
+    expect([count('ColA'), count('Sub')]).toEqual(['2 / 4', '1']);
+  });
+
+  it('as ações do hover não reservam largura, mas seguem no DOM (o foco volta pro "…")', () => {
+    renderPending();
+    const actions = row('a1')!.querySelector<HTMLElement>('[data-tree-actions]')!;
+    expect(actions.className.split(' ')).toContain('w-0');
+    expect(actions.className).not.toMatch(/(^| )hidden( |$)/);
+    expect(actions.querySelector('button[title^="More actions"]')).not.toBeNull();
+  });
+});
+
+describe('árvore: clique numa pasta', () => {
+  const press = (id: string, type: string, detail: number) =>
+    act(() => { nameButton(id).dispatchEvent(new MouseEvent(type, { bubbles: true, detail })); });
+
+  it('abre e fecha na hora, sem esperar um segundo clique', () => {
+    press('ColA', 'click', 1);
+    expect(row('a1')).toBeNull();
+    press('ColA', 'click', 1);
+    expect(row('a1')).not.toBeNull();
+  });
+
+  it('duplo clique renomeia e deixa a pasta como estava', () => {
+    press('ColA', 'click', 1);
+    press('ColA', 'click', 2);
+    press('ColA', 'dblclick', 2);
+    expect(row('ColA')!.querySelector('input')).not.toBeNull();
+    expect(row('a1')).not.toBeNull();
+  });
+});
+
+describe('árvore: pasta fechada e Tab', () => {
+  it('pasta fechada com alteração dentro ganha a marca; aberta, quem mostra é o item', () => {
+    const draw = () =>
+      act(() => {
+        root.render(
+          React.createElement(CollectionTree, {
+            items,
+            onUpdateItems,
+            pendingPushIds: new Set(['ColA']),
+            pendingChanges: new Map([['ColA', { count: 1, changed: new Set(['d1']), created: new Set<string>() }]]),
+          })
+        );
+      });
+    const mark = () => row('Sub')!.querySelector('[data-tree-sync-slot] [title]')?.getAttribute('title');
+    draw();
+    expect(mark()).toBeUndefined();
+    act(() => row('Sub')!.querySelector('button')!.click());
+    expect(mark()).toBe('1 change inside not pushed to GitHub yet');
+  });
+
+  it('o Tab não para em botão nenhum das linhas', () => {
+    items = [folder('ColA', [{ ...request('a1'), starred: true }])];
+    render();
+    const stops = [...container.querySelectorAll('[data-tree-row] button')].filter(b => (b as HTMLElement).tabIndex >= 0);
+    expect(stops).toEqual([]);
+    expect(treeEl().tabIndex).toBe(0);
+  });
+
+  it('gRPC aparece como gRPC nos Favoritos, e a busca "grpc" acha', () => {
+    items = [folder('ColA', [{ ...request('g'), method: undefined, protocol: 'grpc', starred: true } as CollectionItem, request('a1')])];
+    render();
+    // Os favoritos ficam num menu, aberto pelo chip "★ N".
+    act(() => container.querySelector<HTMLButtonElement>('button[title="Favorites"]')!.click());
+    const favorite = [...container.querySelectorAll('button')].find(b => b.title === 'ColA / g')!;
+    expect(favorite.textContent).toContain('gRPC');
+    const input = container.querySelector('input')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'grpc');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(row('g')).not.toBeNull();
+    expect(row('a1')).toBeNull();
   });
 });

@@ -75,7 +75,7 @@
       "preRequestScript": "var moment = require(\"moment\");\n// Rota e passageiros das respostas do usuário (<<…>> = resposta; o create_flow_from_recipe troca sozinho):\npm.environment.set(\"flowOrigin\", \"<<route.origin>>\");\npm.environment.set(\"flowDestination\", \"<<route.destination>>\");\npm.environment.set(\"flowPaxCount\", \"<<pax.number>>\");\n// Data única por execução: evita o 409 Validate.Unblocked.Quote (cotação aberta na mesma rota+data).\npm.environment.set(\"flowQuoteDeparture\", moment().add(60 + (Math.floor(moment().valueOf() / 1000) % 240), \"days\").format(\"YYYY-MM-DD\"));\n// Começa vazio: se o POST falhar, os passos seguintes não usam a cotação de outra execução.\npm.environment.set(\"quoteNumber\", \"\");\npm.environment.set(\"quoteToken\", \"\");",
       "body": "{\n  \"eventName\": \"Comemoração Centenária\",\n  \"tripType\": \"RoundTrip\",\n  \"tripPurpose\": \"Event\",\n  \"contact\": {\n    \"name\": {\n      \"first\": \"Teste\",\n      \"middle\": \"Grupos\",\n      \"last\": \"Sintetico\"\n    },\n    \"phones\": [\n      {\n        \"type\": \"Mobile\",\n        \"number\": \"(11)99999-0001\"\n      },\n      {\n        \"type\": \"Home\",\n        \"number\": \"(11)3333-0001\"\n      }\n    ],\n    \"email\": \"teste.grupos@example.com\"\n  },\n  \"journeys\": [\n    {\n      \"departure\": \"{{flowQuoteDeparture}}\",\n      \"origin\": \"{{flowOrigin}}\",\n      \"destination\": \"{{flowDestination}}\"\n    }\n  ],\n  \"paxCount\": {{flowPaxCount}}\n}",
       "bodyType": "raw",
-      "postResponseScript": "var data = pm.response.json().data;\npm.environment.set(\"quoteNumber\", data.number);\npm.environment.set(\"quoteToken\", data.token);",
+      "postResponseScript": "// Resposta de erro (4xx/5xx) não tem \"data\": não grava nada e o passo falha pelo\n// status HTTP — sem isto o script quebrava e escondia o erro real.\n(function () {\n  if (pm.response.code >= 400) { console.log(\"HTTP \" + pm.response.code + \": nada gravado.\"); return; }\n  var data = pm.response.json().data;\n  pm.environment.set(\"quoteNumber\", data.number);\n  pm.environment.set(\"quoteToken\", data.token);\n})();",
       "status": "confirmado",
       "notes": "POST {{urlGroupsQuoteApi}}/api/v1/quote. Body completo com contact (telefone Mobile obrigatório); eventName só letras e espaço. Content-Type: application/json."
     },
@@ -103,7 +103,7 @@
       "body": "{\n  \"passengers\": { \"type\": \"ADT\", \"count\": {{flowPaxCount}} },\n  \"journey\": {\n    \"origin\": \"{{flowOrigin}}\",\n    \"destination\": \"{{flowDestination}}\",\n    \"departure\": \"{{flowQuoteDeparture}}\"\n  }\n}",
       "bodyType": "raw",
       "preRequestScript": "pm.environment.set(\"quoteId\", \"\");",
-      "postResponseScript": "// 1ª tarifa do 1º voo da oferta (mesma rota/data/pax da cotação).\nvar data = pm.response.json().data;\npm.environment.set(\"quoteId\", data.offer.journeysAvailableByMarket[0].journeys[0].fares[0].quoteId);",
+      "postResponseScript": "// Resposta de erro (4xx/5xx) não tem \"data\": não grava nada e o passo falha pelo\n// status HTTP — sem isto o script quebrava e escondia o erro real.\n(function () {\n  if (pm.response.code >= 400) { console.log(\"HTTP \" + pm.response.code + \": nada gravado.\"); return; }\n  var data = pm.response.json().data;\n  // 1ª tarifa do 1º voo da oferta (mesma rota/data/pax da cotação).\n  pm.environment.set(\"quoteId\", data.offer.journeysAvailableByMarket[0].journeys[0].fares[0].quoteId);\n})();",
       "status": "confirmado",
       "notes": "POST {{urlGroupsShoppingApi}}/api/v1/airSearch. Exige header JwtQuoteToken: {{quoteToken}} (confira que veio da origem; se não, inclua). Rota, data e pax iguais aos da cotação."
     },
@@ -129,7 +129,7 @@
       "body": "{\n  \"quotes\": [{ \"quoteId\": \"{{quoteId}}\", \"includeBaggage\": false }],\n  \"Number\": {{quoteNumber}}\n}",
       "bodyType": "raw",
       "preRequestScript": "pm.environment.set(\"checkoutToken\", \"\");",
-      "postResponseScript": "var data = pm.response.json().data;\npm.environment.set(\"checkoutToken\", data.token);",
+      "postResponseScript": "// Resposta de erro (4xx/5xx) não tem \"data\": não grava nada e o passo falha pelo\n// status HTTP — sem isto o script quebrava e escondia o erro real.\n(function () {\n  if (pm.response.code >= 400) { console.log(\"HTTP \" + pm.response.code + \": nada gravado.\"); return; }\n  var data = pm.response.json().data;\n  pm.environment.set(\"checkoutToken\", data.token);\n})();",
       "status": "confirmado",
       "notes": "POST /api/v1/order na URL base da resposta \"orderUrl\" (troque {{urlOrderGroupsApi}} por {{urlOrderGroups}} se o usuário confirmou — o \"replace\" do passo faz isso no create_flow_from_recipe). Header JwtQuoteToken: {{quoteToken}}. Devolve só data.token; o recordLocator vem no Checkout.",
       "replace": [
@@ -159,7 +159,7 @@
       ],
       "body": "{\n  \"notifyContacts\": \"all\",\n  \"comments\": [\"teste qa\"]\n}",
       "bodyType": "raw",
-      "postResponseScript": "var data = pm.response.json().data;\npm.environment.set(\"recordLocator\", data.recordLocator);",
+      "postResponseScript": "// Resposta de erro (4xx/5xx) não tem \"data\": não grava nada e o passo falha pelo\n// status HTTP — sem isto o script quebrava e escondia o erro real.\n(function () {\n  if (pm.response.code >= 400) { console.log(\"HTTP \" + pm.response.code + \": nada gravado.\"); return; }\n  var data = pm.response.json().data;\n  pm.environment.set(\"recordLocator\", data.recordLocator);\n})();",
       "status": "confirmado",
       "notes": "POST /api/v1/groups/order/checkout (pedido NOVO, sem recordLocator na URL — não confundir com Order Checkout nem Groups Order Checkout). Header jwtOrderCheckout: {{checkoutToken}}. Montado no Flow 07; a resposta do Checkout ainda não foi verificada numa execução.",
       "replace": [

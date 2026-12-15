@@ -11,7 +11,19 @@
 //     novo (pega variáveis novas e valores alterados);
 //   • o script mexeu               → fica a versão do script, só com os
 //     {{...}} que sobraram resolvidos (respeita o que ele escreveu).
+//
+// Nos headers a decisão é por HEADER: adicionar um X-Sign não pode congelar o
+// Authorization com o token que o mesmo script acabou de renovar.
+//
+// Variáveis dinâmicas ({{$guid}}, {{$timestamp}}…) geram outro valor a cada
+// montagem. A parte que não depende de nenhuma variável alterada fica a que o
+// script VIU: um script que assina o body assinava um $guid e ia outro.
+//
+// O Load Test (load_test.rs) e o HTML do flow (flow-runner.js) repetem estas
+// regras.
 // ─────────────────────────────────────────────────────────────────────────
+
+import { DYNAMIC_VARIABLES } from './resolveVariables';
 
 export interface RequestParts {
   url: string;
@@ -19,10 +31,52 @@ export interface RequestParts {
   body: string;
 }
 
-function sameHeaders(a: Record<string, string>, b: Record<string, string>): boolean {
-  const ka = Object.keys(a);
-  const kb = Object.keys(b);
-  return ka.length === kb.length && ka.every(k => b[k] === a[k]);
+function mergeHeaders(
+  before: Record<string, string>,
+  after: Record<string, string>,
+  fresh: Record<string, string>,
+  resolveText: (text: string) => string
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  // O que o script escreveu (novo ou com outro valor).
+  const written = Object.entries(after).filter(([key, value]) => before[key] !== value);
+  const writtenNames = new Set(written.map(([key]) => key.toLowerCase()));
+  // O que ele apagou não volta.
+  const removed = (key: string) => key in before && !(key in after);
+
+  for (const [key, value] of Object.entries(fresh)) {
+    if (!removed(key) && !writtenNames.has(key.toLowerCase())) result[key] = value;
+  }
+  for (const [key, value] of written) result[resolveText(key)] = resolveText(String(value ?? ''));
+  return result;
+}
+
+/** O env com as dinâmicas paradas: duas montagens só diferem pelas variáveis. */
+function withFixedDynamics(env: Record<string, string>): Record<string, string> {
+  // "0" também serve onde o JSON espera um número.
+  return { ...Object.fromEntries([...DYNAMIC_VARIABLES].map(name => [name, '0'])), ...env };
+}
+
+/** As partes com o env novo; o que nenhuma variável alterada tocou fica igual a `before`. */
+function rebuildKeepingSeen(
+  before: RequestParts,
+  rebuild: (env: Record<string, string>) => RequestParts,
+  envBefore: Record<string, string>,
+  env: Record<string, string>
+): RequestParts {
+  const rebuilt = rebuild(env);
+  const old = rebuild(withFixedDynamics(envBefore));
+  const now = rebuild(withFixedDynamics(env));
+  return {
+    url: old.url === now.url ? before.url : rebuilt.url,
+    headers: Object.fromEntries(
+      Object.entries(rebuilt.headers).map(([key, value]) => [
+        key,
+        key in before.headers && old.headers[key] === now.headers[key] ? before.headers[key] : value,
+      ])
+    ),
+    body: old.body === now.body ? before.body : rebuilt.body,
+  };
 }
 
 export function resolveAfterPreRequest(options: {
@@ -33,6 +87,8 @@ export function resolveAfterPreRequest(options: {
   // Recalcula as partes a partir dos templates da request com um env.
   rebuild: (env: Record<string, string>) => RequestParts;
   env: Record<string, string>;
+  // O env com que `before` foi montado.
+  envBefore: Record<string, string>;
   resolve: (text: string, env: Record<string, string>) => string;
 }): RequestParts {
   const { before, after, env, resolve } = options;
@@ -41,7 +97,7 @@ export function resolveAfterPreRequest(options: {
   const fresh = () => {
     if (!rebuilt) {
       try {
-        rebuilt = options.rebuild(env);
+        rebuilt = rebuildKeepingSeen(before, options.rebuild, options.envBefore, env);
       } catch {
         // Ex.: variables do GraphQL viraram JSON inválido com o env novo —
         // fica o que já tinha sido montado antes do script.
@@ -53,12 +109,9 @@ export function resolveAfterPreRequest(options: {
 
   const url = after?.url && after.url !== before.url ? resolve(after.url, env) : fresh().url;
 
-  const headers =
-    after?.headers && !sameHeaders(after.headers, before.headers)
-      ? Object.fromEntries(
-          Object.entries(after.headers).map(([key, value]) => [resolve(key, env), resolve(String(value ?? ''), env)])
-        )
-      : fresh().headers;
+  const headers = after?.headers
+    ? mergeHeaders(before.headers, after.headers, fresh().headers, text => resolve(text, env))
+    : fresh().headers;
 
   const body = after?.body !== undefined && after.body !== before.body ? resolve(after.body, env) : fresh().body;
 

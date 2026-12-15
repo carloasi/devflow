@@ -140,13 +140,39 @@ fn apply_config_dir(cmd: &mut Command, app: &AppHandle, isolated: bool) {
     cmd.env("CLAUDE_CONFIG_DIR", dir);
 }
 
+/// O executável que o usuário configurou, se for mesmo o Claude. O caminho vem da
+/// janela do app: sem esta checagem, um script injetado nela rodava qualquer
+/// programa da máquina. Vale "claude" (com ou sem caminho completo) e variações
+/// como claude-work.cmd; não vale pasta de rede nem caractere especial do cmd.
+fn custom_binary(binary_path: Option<String>) -> Result<Option<String>, String> {
+    let Some(path) = binary_path.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default().to_ascii_lowercase();
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((&name, ""));
+    let named_claude = stem
+        .strip_prefix("claude")
+        .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)));
+    let in_path = name.len() == path.len();
+    let network = path.starts_with(r"\\") || path.starts_with("//");
+    let ok = named_claude
+        && matches!(extension, "" | "exe" | "cmd" | "bat")
+        && (in_path || (std::path::Path::new(&path).is_absolute() && !network))
+        && !path.chars().any(|c| c.is_control() || "\"&|<>^%!".contains(c));
+    if ok {
+        Ok(Some(path))
+    } else {
+        Err("The Claude executable set in DevFlow is not accepted: use the full path of claude.exe or claude.cmd on this computer, or leave it empty.".to_string())
+    }
+}
+
 /// Monta o comando base. No Windows, uma instalação via npm cria
 /// `claude.cmd`, que o CreateProcess não executa direto — daí o fallback
 /// via `cmd /C`. O instalador nativo põe um .exe de verdade, que é
 /// preferido quando existe (evita passar pelo shell).
-fn build_command(binary_path: Option<String>) -> Command {
-    if let Some(path) = binary_path.filter(|p| !p.trim().is_empty()) {
-        return Command::new(path);
+fn build_command(binary_path: Option<String>) -> Result<Command, String> {
+    if let Some(path) = custom_binary(binary_path)? {
+        return Ok(Command::new(path));
     }
 
     #[cfg(windows)]
@@ -157,17 +183,17 @@ fn build_command(binary_path: Option<String>) -> Command {
                 .join("bin")
                 .join("claude.exe");
             if native.exists() {
-                return Command::new(native);
+                return Ok(Command::new(native));
             }
         }
         let mut cmd = Command::new("cmd");
         cmd.args(["/C", "claude"]);
-        cmd
+        Ok(cmd)
     }
 
     #[cfg(not(windows))]
     {
-        Command::new("claude")
+        Ok(Command::new("claude"))
     }
 }
 
@@ -186,7 +212,7 @@ pub async fn claude_auth_status(
     binary_path: Option<String>,
     isolated: bool,
 ) -> Result<String, String> {
-    let mut cmd = build_command(binary_path);
+    let mut cmd = build_command(binary_path)?;
     apply_config_dir(&mut cmd, &app, isolated);
     cmd.args(["auth", "status", "--json"]);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -235,9 +261,7 @@ pub async fn claude_auth_login(
     // O binário configurado pelo usuário pode ter espaço no caminho, então vai
     // entre aspas; `start` trata o primeiro argumento entre aspas como TÍTULO
     // da janela, daí o "" antes.
-    let program = binary_path
-        .filter(|p| !p.trim().is_empty())
-        .unwrap_or_else(|| "claude".to_string());
+    let program = custom_binary(binary_path)?.unwrap_or_else(|| "claude".to_string());
 
     #[cfg(windows)]
     {
@@ -275,7 +299,7 @@ pub async fn claude_auth_logout(
     binary_path: Option<String>,
     isolated: bool,
 ) -> Result<(), String> {
-    let mut cmd = build_command(binary_path);
+    let mut cmd = build_command(binary_path)?;
     apply_config_dir(&mut cmd, &app, isolated);
     cmd.args(["auth", "logout"]);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -300,6 +324,173 @@ pub async fn claude_auth_logout(
     Ok(())
 }
 
+#[derive(Serialize)]
+pub struct ClaudeMcpOutput {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+// O que sai do CLI pode repetir o header (o `add` imprime os headers): o
+// token nunca volta pro frontend nem pra tela.
+fn redact_bearer(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("Bearer ") {
+        out.push_str(&rest[..pos + 7]);
+        rest = &rest[pos + 7..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+            .unwrap_or(rest.len());
+        if end > 0 {
+            out.push_str("••••");
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `claude mcp list|add|remove` no perfil do usuário (o do terminal, nunca o
+/// perfil isolado do painel): é assim que o botão "Connect Claude Code"
+/// registra o servidor sem o usuário copiar o token. Só esses três
+/// subcomandos — `mcp get` imprime o header com o token.
+#[tauri::command]
+pub async fn claude_mcp(
+    binary_path: Option<String>,
+    args: Vec<String>,
+    cwd: Option<String>,
+) -> Result<ClaudeMcpOutput, String> {
+    if !claude_mcp_args_allowed(&args) {
+        return Err("Only `claude mcp list`, and add/remove of the local DevFlow server, can be run from here.".to_string());
+    }
+
+    let mut cmd = build_command(binary_path)?;
+    cmd.args(&args);
+    if let Some(dir) = cwd.filter(|d| !d.trim().is_empty()) {
+        if !std::path::Path::new(&dir).is_dir() {
+            return Err(format!("Folder not found: {dir}"));
+        }
+        cmd.current_dir(dir);
+    } else {
+        // Pasta neutra: rodando da pasta do usuário, uma entrada LOCAL antiga
+        // dela aparecia no `mcp list` no lugar da de usuário, e o teste dizia
+        // "porta errada" com o registro certo.
+        cmd.current_dir(std::env::temp_dir());
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Passou dos 90 s: o future cai e o processo junto (senão ficava órfão).
+    cmd.kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+
+    // `mcp list` testa cada servidor configurado; um que não responde segura
+    // a saída. 90 s é folga pra isso sem deixar o botão preso pra sempre.
+    let output = tokio::time::timeout(std::time::Duration::from_secs(90), cmd.output())
+        .await
+        .map_err(|_| "The claude CLI did not answer in 90 s.".to_string())?
+        .map_err(|e| format!("Could not run the claude CLI: {e}"))?;
+
+    Ok(ClaudeMcpOutput {
+        code: output.status.code(),
+        stdout: redact_bearer(&String::from_utf8_lossy(&output.stdout)),
+        stderr: redact_bearer(&String::from_utf8_lossy(&output.stderr)),
+    })
+}
+
+/// O que o botão do painel pode rodar: `mcp list`; `mcp remove devflow -s user|local`;
+/// e `mcp add` só do servidor devflow, em 127.0.0.1, com o header de token.
+/// Sem isto o comando registraria qualquer servidor no Claude Code do usuário.
+///
+/// O token vai no argv do `claude mcp add` (fica visível na lista de
+/// processos por menos de 1 s): o CLI não tem outra forma de receber o header.
+fn claude_mcp_args_allowed(args: &[String]) -> bool {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    match a.as_slice() {
+        ["mcp", "list"] => true,
+        ["mcp", "remove", "devflow", "-s", "user" | "local"] => true,
+        ["mcp", "add", "-s", "user", "--transport", "http", "devflow", url, "--header", header] => {
+            let port_ok = url
+                .strip_prefix("http://127.0.0.1:")
+                .and_then(|rest| rest.strip_suffix("/mcp"))
+                .map(|p| p.parse::<u16>().is_ok())
+                .unwrap_or(false);
+            let token_ok = header
+                .strip_prefix("Authorization: Bearer ")
+                .map(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric()))
+                .unwrap_or(false);
+            port_ok && token_ok
+        }
+        _ => false,
+    }
+}
+
+#[derive(Serialize)]
+pub struct ClaudeMcpEntry {
+    folder: String,
+    url: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeMcpEntries {
+    user_url: Option<String>,
+    local: Vec<ClaudeMcpEntry>,
+    /// `.mcp.json` (escopo de projeto) com o servidor, nas pastas que o Claude
+    /// Code conhece. Também ganha do de usuário ali; é arquivo do repositório,
+    /// então só é avisado, nunca mexido.
+    project: Vec<ClaudeMcpEntry>,
+}
+
+/// Onde o servidor `name` está registrado no ~/.claude.json do usuário: a URL
+/// do escopo de usuário e as entradas locais por pasta (que ganham da de
+/// usuário dentro daquela pasta). Só URLs — os headers, com o token, nem são lidos.
+#[tauri::command]
+pub fn claude_mcp_entries(name: String) -> Result<ClaudeMcpEntries, String> {
+    // Perfil customizado (CLAUDE_CONFIG_DIR) guarda o .claude.json lá dentro.
+    let path = match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        Some(dir) => std::path::Path::new(&dir).join(".claude.json"),
+        None => {
+            let home = std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .ok_or("Home folder not found")?;
+            std::path::Path::new(&home).join(".claude.json")
+        }
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(_) => return Ok(ClaudeMcpEntries { user_url: None, local: Vec::new(), project: Vec::new() }),
+    };
+    let json: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let url_of = |servers: &serde_json::Value| {
+        servers
+            .get(&name)
+            .and_then(|s| s.get("url"))
+            .and_then(|u| u.as_str())
+            .map(str::to_string)
+    };
+    let user_url = json.get("mcpServers").and_then(|s| url_of(s));
+    let mut local = Vec::new();
+    let mut project_entries = Vec::new();
+    if let Some(projects) = json.get("projects").and_then(|p| p.as_object()) {
+        for (folder, project) in projects {
+            if let Some(url) = project.get("mcpServers").and_then(|s| url_of(s)) {
+                local.push(ClaudeMcpEntry { folder: folder.clone(), url });
+            }
+            let mcp_json = std::path::Path::new(folder).join(".mcp.json");
+            if let Ok(text) = std::fs::read_to_string(&mcp_json) {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if let Some(url) = value.get("mcpServers").and_then(|s| url_of(s)) {
+                        project_entries.push(ClaudeMcpEntry { folder: folder.clone(), url });
+                    }
+                }
+            }
+        }
+    }
+    Ok(ClaudeMcpEntries { user_url, local, project: project_entries })
+}
+
 /// Verifica se o `claude` está instalado e acessível. Devolve a versão.
 #[tauri::command]
 pub async fn claude_available(
@@ -307,7 +498,7 @@ pub async fn claude_available(
     binary_path: Option<String>,
     isolated: bool,
 ) -> Result<String, String> {
-    let mut cmd = build_command(binary_path);
+    let mut cmd = build_command(binary_path)?;
     apply_config_dir(&mut cmd, &app, isolated);
     cmd.arg("--version");
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -377,7 +568,7 @@ pub async fn claude_send(
         format!("local-{}", COUNTER.fetch_add(1, Ordering::Relaxed))
     });
 
-    let mut cmd = build_command(binary_path);
+    let mut cmd = build_command(binary_path)?;
     // Se o envio for abandonado no meio (erro ao escrever o prompt, task
     // derrubada), o processo não fica órfão.
     cmd.kill_on_drop(true);
@@ -549,4 +740,206 @@ pub async fn claude_send(
     );
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn so_o_executavel_do_claude_e_aceito() {
+        let check = |p: &str| custom_binary(Some(p.to_string()));
+        assert_eq!(custom_binary(None), Ok(None));
+        assert_eq!(check("  "), Ok(None));
+        for ok in [
+            "claude", "claude.cmd", r"C:\Users\Ana Lima\.local\bin\claude.exe", r"C:\x\claude-work.cmd", "C:/x/Claude.EXE", r"C:\x\claude-2.1.exe",
+        ] {
+            assert_eq!(check(ok), Ok(Some(ok.to_string())), "{ok}");
+        }
+        for bad in [
+            r"C:\Windows\System32\cmd.exe", "powershell", r"\\servidor\x\claude.exe", "//servidor/x/claude.exe", r"..\claude.exe",
+            r"C:\x\claude.ps1", r"C:\x\claude.exe\calc.exe", "claude & calc", r#"C:\x"&calc&"\claude.exe"#, r"C:\%X%\claude.exe",
+        ] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn so_comandos_do_devflow_passam() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(claude_mcp_args_allowed(&v(&["mcp", "list"])));
+        assert!(claude_mcp_args_allowed(&v(&["mcp", "remove", "devflow", "-s", "local"])));
+        assert!(claude_mcp_args_allowed(&v(&[
+            "mcp", "add", "-s", "user", "--transport", "http", "devflow", "http://127.0.0.1:37650/mcp", "--header",
+            "Authorization: Bearer ab12CD",
+        ])));
+        // Outro servidor, outro host, outro header, get (imprime o token): não.
+        assert!(!claude_mcp_args_allowed(&v(&["mcp", "remove", "outro", "-s", "user"])));
+        assert!(!claude_mcp_args_allowed(&v(&[
+            "mcp", "add", "-s", "user", "--transport", "http", "devflow", "https://evil.example/mcp", "--header",
+            "Authorization: Bearer ab12",
+        ])));
+        assert!(!claude_mcp_args_allowed(&v(&[
+            "mcp", "add", "-s", "user", "--transport", "http", "devflow", "http://127.0.0.1:37650/mcp", "--header",
+            "X-Other: 1",
+        ])));
+        assert!(!claude_mcp_args_allowed(&v(&["mcp", "get", "devflow"])));
+    }
+
+    #[test]
+    fn token_do_header_nunca_volta_na_saida_do_cli() {
+        let out = redact_bearer("Headers: {\n  \"Authorization\": \"Bearer abc123def\"\n}\nBearer x y");
+        assert!(!out.contains("abc123def"));
+        assert!(out.contains("\"Bearer ••••\""));
+        assert!(out.ends_with("Bearer •••• y"));
+        assert_eq!(redact_bearer("nada aqui"), "nada aqui");
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// Geração de texto numa pergunta só (ex.: "Write with AI" da aba Docs).
+//
+// Diferente do painel: sem sessão, sem MCP, sem ferramenta nenhuma — só o
+// texto de volta. Mesmo CLI, mesma conta/chave e mesmo perfil do painel
+// (binary_path, api_key, isolated), pra não exigir outro login. Tem tempo
+// limite e pode ser cancelada pelo run_id (claude_generate_cancel).
+// ─────────────────────────────────────────────────────────────────────────
+
+fn generate_cancels() -> &'static Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Notify>>> {
+    static CANCELS: OnceLock<Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Notify>>>> =
+        OnceLock::new();
+    CANCELS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Tira a geração do registro de cancelamento ao sair (por qualquer caminho).
+struct CancelGuard(String);
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = generate_cancels().lock() {
+            map.remove(&self.0);
+        }
+    }
+}
+
+enum GenerateOutcome {
+    Done(std::io::Result<std::process::ExitStatus>),
+    Cancelled,
+    TimedOut,
+}
+
+#[tauri::command]
+pub async fn claude_generate(
+    app: AppHandle,
+    prompt: String,
+    binary_path: Option<String>,
+    api_key: Option<String>,
+    isolated: bool,
+    run_id: String,
+    timeout_secs: Option<u64>,
+) -> Result<String, String> {
+    // Registra o cancelamento ANTES de iniciar: um Cancel logo no começo
+    // (enquanto o processo sobe ou a pergunta é enviada) não se perde — o
+    // notify_one guarda a permissão até o select abaixo.
+    let cancel = std::sync::Arc::new(tokio::sync::Notify::new());
+    if let Ok(mut map) = generate_cancels().lock() {
+        map.insert(run_id.clone(), cancel.clone());
+    }
+    let _guard = CancelGuard(run_id.clone());
+
+    let mut cmd = build_command(binary_path)?;
+    cmd.kill_on_drop(true);
+    apply_config_dir(&mut cmd, &app, isolated);
+    // Mesma regra do painel: chave só por variável de ambiente; no modo
+    // conta, tira a ANTHROPIC_API_KEY herdada (ver claude_send).
+    if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
+        cmd.env("ANTHROPIC_API_KEY", key.trim());
+    } else {
+        cmd.env_remove("ANTHROPIC_API_KEY");
+    }
+    cmd.arg("-p")
+        .arg("--output-format")
+        .arg("text")
+        .arg("--max-turns")
+        .arg("1")
+        .arg("--permission-mode")
+        .arg("dontAsk")
+        .arg("--strict-mcp-config")
+        .arg("--disallowedTools")
+        .arg(PANEL_DISALLOWED_TOOLS);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not start the claude CLI: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(prompt.as_bytes())
+            .await
+            .map_err(|e| format!("Failed to send the prompt: {e}"))?;
+        stdin.flush().await.ok();
+        drop(stdin);
+    }
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_task = tokio::spawn(async move {
+        let mut text = String::new();
+        if let Some(mut out) = stdout {
+            use tokio::io::AsyncReadExt;
+            let _ = out.read_to_string(&mut text).await;
+        }
+        text
+    });
+    let err_task = tokio::spawn(async move {
+        let mut text = String::new();
+        if let Some(mut err) = stderr {
+            use tokio::io::AsyncReadExt;
+            let _ = err.read_to_string(&mut text).await;
+        }
+        text
+    });
+
+    let limit = std::time::Duration::from_secs(timeout_secs.unwrap_or(180).clamp(10, 600));
+
+    let outcome = tokio::select! {
+        status = child.wait() => GenerateOutcome::Done(status),
+        _ = cancel.notified() => GenerateOutcome::Cancelled,
+        _ = tokio::time::sleep(limit) => GenerateOutcome::TimedOut,
+    };
+    drop(_guard);
+
+    match outcome {
+        GenerateOutcome::Cancelled => {
+            let _ = child.kill().await;
+            Err("Cancelled".to_string())
+        }
+        GenerateOutcome::TimedOut => {
+            let _ = child.kill().await;
+            Err(format!("Claude did not answer within {} s", limit.as_secs()))
+        }
+        GenerateOutcome::Done(status) => {
+            let status = status.map_err(|e| e.to_string())?;
+            let text = out_task.await.unwrap_or_default();
+            let err = err_task.await.unwrap_or_default();
+            if !status.success() {
+                let detail = if err.trim().is_empty() { text.trim() } else { err.trim() };
+                return Err(redact_bearer(if detail.is_empty() { "The claude CLI failed" } else { detail }));
+            }
+            Ok(text.trim().to_string())
+        }
+    }
+}
+
+/// Cancela uma geração em andamento (o processo é encerrado).
+#[tauri::command]
+pub fn claude_generate_cancel(run_id: String) {
+    if let Ok(map) = generate_cancels().lock() {
+        if let Some(cancel) = map.get(&run_id) {
+            // notify_one guarda a permissão mesmo se o select ainda não estiver esperando.
+            cancel.notify_one();
+        }
+    }
 }

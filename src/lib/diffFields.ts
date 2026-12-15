@@ -12,8 +12,12 @@ import type { CollectionItem } from '@/app/types/CollectionItem';
 // editado de volta no nó.
 // ─────────────────────────────────────────────────────────────────────────
 
-/** Campos cujo valor é texto puro — editados como estão. */
-const TEXT_FIELDS = new Set(['name', 'method', 'url', 'body', 'preRequestScript', 'postResponseScript']);
+/**
+ * Campos cujo valor é texto puro — editados como estão. A doc (aba Docs)
+ * também: sem ela aqui, um conflito na doc só deixava escolher um lado, e
+ * qualquer diferença nela travava o Merge e a edição do resto do item.
+ */
+const TEXT_FIELDS = new Set(['name', 'method', 'url', 'body', 'preRequestScript', 'postResponseScript', 'description']);
 
 /** Campos estruturados — editados como JSON e validados antes de aplicar. */
 const JSON_FIELDS = new Set(['headers', 'auth', 'example', 'markers', 'markerNotes']);

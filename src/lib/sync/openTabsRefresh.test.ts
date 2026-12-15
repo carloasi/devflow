@@ -19,6 +19,25 @@ const build = (item: CollectionItem): Tab =>
 const tab = (id: string, body: string, extra: Partial<Tab> = {}): Tab =>
   ({ ...build(req(id, body)), ...extra }) as Tab;
 
+describe('tabsAfterSync — documentação (aba Docs)', () => {
+  const docBuild = (item: CollectionItem): Tab => ({ ...build(item), description: item.description ?? '' }) as Tab;
+  const withDoc = (id: string, description?: string): CollectionItem => ({ ...req(id, 'b'), ...(description ? { description } : {}) });
+
+  it('doc nova do colega recarrega a aba aberta (na sub-aba Docs)', () => {
+    const tabs = [{ ...docBuild(withDoc('pay', 'velha')), activeRequestTab: 'docs' } as Tab];
+    const result = tabsAfterSync(tabs, tree(withDoc('pay', 'velha')), tree(withDoc('pay', 'doc do colega')), docBuild);
+    expect(result.reloaded.map(t => t.id)).toEqual(['pay']);
+    expect(result.tabs[0]).toMatchObject({ description: 'doc do colega', activeRequestTab: 'docs', isDirty: false });
+  });
+
+  it('com edição não salva, a aba fica como está e é avisada (o Save junta pelo merge)', () => {
+    const tabs = [{ ...docBuild(withDoc('pay')), isDirty: true } as Tab];
+    const result = tabsAfterSync(tabs, tree(withDoc('pay')), tree(withDoc('pay', 'doc do colega')), docBuild);
+    expect(result.reloaded).toEqual([]);
+    expect(result.dirty.map(t => t.id)).toEqual(['pay']);
+  });
+});
+
 describe('tabsAfterSync', () => {
   it('reloads an open tab whose item the merge changed, keeping its response', () => {
     const response = { status: 200 } as Tab['response'];

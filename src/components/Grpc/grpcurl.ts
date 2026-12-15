@@ -11,8 +11,11 @@ function quote(text: string): string {
 export function buildGrpcurlCommand(grpc: GrpcRequestData, resolve: (text: string) => string): string {
   const parts: string[] = ['grpcurl'];
 
-  const target = resolve(grpc.target).trim().replace(/^https?:\/\//, '');
-  if (!grpc.useTls && !/^https:\/\//.test(grpc.target.trim())) parts.push('-plaintext');
+  // Como na chamada: o esquema do endereço JÁ RESOLVIDO vence o botão TLS.
+  const address = resolve(grpc.target).trim();
+  const target = address.replace(/^https?:\/\//, '');
+  const tls = address.startsWith('https://') || (grpc.useTls && !address.startsWith('http://'));
+  if (!tls) parts.push('-plaintext');
   else if (grpc.insecureTls) parts.push('-insecure');
 
   for (const entry of grpc.metadata) {

@@ -8,6 +8,9 @@ export interface RequestDetails {
   headers: Array<{ key: string; value: string; enabled: boolean }>;
   // Headers automáticos que esta request desligou (ver lib/defaultHeaders.ts).
   disabledDefaultHeaders?: string[];
+  // Parâmetros de query desmarcados na tabela de Params. Não aparecem na URL,
+  // então sem isto o Save os perdia. Ausente quando não há nenhum.
+  disabledQueryParams?: Array<{ key: string; value: string }>;
   body?: string;
   // Mesmo tipo usado pela Tab (editor aberto) — antes esse campo declarava só
   // {type, token, oauth2}, então Basic Auth (username/password) e API Key
@@ -45,7 +48,7 @@ export interface CollectionItem {
   id: string;
   name: string;
   type: 'folder' | 'request' | 'example';
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'; // Apenas para requests
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'HEAD' | 'OPTIONS'; // Apenas para requests
   request?: RequestDetails;                      // Requests E examples (snapshot da request original)
   item?: CollectionItem[];
   variable?: Array<{ key: string; value: string; enabled?: boolean }>; // ← novo

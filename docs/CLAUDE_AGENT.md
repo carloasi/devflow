@@ -144,7 +144,9 @@ The tools are the same in both modes.
 `get_last_run` returns the result of the last Collection Runner run — status,
 assertions and the **response body** of each request. It is what stops the
 agent asking you to re-run a flow that just ran: a request executed by the
-Runner does not open a tab, so `get_response` cannot find it.
+Runner does not open a tab, so `get_response` cannot find it. With
+`comparison: true` it returns only what differs between the two environments of
+the last comparison (see [Collection Runner](COLLECTION_RUNNER.md)).
 
 **Write**
 `create_folder` · `create_request` · `duplicate_request` · `rename_item` ·

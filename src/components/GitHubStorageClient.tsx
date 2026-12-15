@@ -1,12 +1,13 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef, forwardRef, useImperativeHandle } from "react";
+import { useState, useEffect, useCallback, useRef, forwardRef, useImperativeHandle, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { saveSecret, getSecret, deleteSecret } from '@/lib/secureStorage'
 import { AlertTriangle, ArrowDown, ArrowUp, Check, FolderGit2 } from "lucide-react";
 import { useSyncDiffStrings } from "@/lib/i18n/syncDiffStrings";
 import { isCapturingSyncStatus, openSyncCenter, reportSyncStatus, setRemoteBehind, throwIfSyncCancelled, useKnownConflicts } from "@/lib/sync/syncCenterStore";
 import { storeGet, storeSet } from "@/lib/tauriStore";
+import { clickLandsInside } from "@/lib/clickOutside";
 import { toast } from "sonner";
 import { withoutSessionTokens } from "@/lib/jwt";
 import { RemoteChangeToast, type RemoteCommitInfo } from "@/components/SyncDiff/RemoteChangeToast";
@@ -50,6 +51,10 @@ import {
   type GitHubConfig,
   type RepoItem,
   type SyncCheck,
+  currentRateLimit,
+  rateLimitIsLow,
+  subscribeRateLimit,
+  type RateLimitInfo,
 } from "@/lib/sync/githubStorage";
 // Os erros e o commit do histórico continuam saindo daqui pra quem já importava.
 export { GitHubConflictError, GitHubRateLimitError };
@@ -188,6 +193,14 @@ export interface GitHubSyncHandle {
   // sincronizado (ver lib/remoteVersions). Sem isso o contador "mudou no
   // GitHub" continuaria apontando o que a pessoa acabou de ver e decidir.
   markReviewed: (workspaceName: string, scope: ReviewScope) => Promise<void>;
+  /**
+   * Mesma ideia do markReviewed, mas pro descarte: o daqui virou igual ao
+   * `fetched` que quem chama acabou de prévia — não dá pra reaproveitar a
+   * última leitura "de verdade" (fetchWorkspace com peek nunca entra nela,
+   * de propósito — ver markReviewed/getFile) porque pode não haver nenhuma,
+   * ou ser de outra versão do remoto.
+   */
+  markDiscardedSynced: (scope: ReviewScope, fetched: FetchedVersions) => Promise<void>;
   // Último commit no GitHub do arquivo que contém esta collection raiz (ou
   // environment) — pra revisão dizer quem mexeu e quando. `null` = o arquivo
   // não está na última leitura, ou o GitHub não respondeu.
@@ -310,6 +323,14 @@ const GH_PASSPHRASE_KEY = 'gh_sync_passphrase'
 
 
 const WORKSPACES_ROOT = "Postman";
+
+/** "4,812 of 5,000 GitHub requests left · resets at 14:30" */
+function rateLimitText(info: RateLimitInfo): string {
+  const resetAt = info.resetAt
+    ? new Date(info.resetAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : null;
+  return `${info.remaining.toLocaleString()} of ${info.limit.toLocaleString()} GitHub requests left${resetAt ? ` · resets at ${resetAt}` : ""}`;
+}
 
 const SETUP_CHECK_LABELS: Record<SyncCheck["id"], string> = {
   token: "Token",
@@ -448,7 +469,7 @@ async function downloadWorkspaceFilesData(
 // "sincronizado" com a versão que foi COMPARADA — não com a de agora, que
 // pode já ser outra. É aqui que essa versão fica, até a revisão ser aplicada
 // (ver markReviewed).
-interface FetchedVersions {
+export interface FetchedVersions {
   wsRemotePath: string;
   shas: FileShas;
   idsByPath: Record<string, string[]>;
@@ -773,6 +794,13 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
   // painel no meio do envio).
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
+  // Mesma ideia do isOpenRef: `commitPush` e `pullWorkspaceAtCommit` são
+  // chamadas assíncronas longas (um commit/download no GitHub), e comparar
+  // com o `workspace` fechado no closure da chamada (o de quando ela
+  // começou) ignora quem trocou de workspace no meio — gravando os paths
+  // do workspace ERRADO no painel. `workspaceRef.current` é sempre o atual.
+  const workspaceRef = useRef(workspace);
+  workspaceRef.current = workspace;
   const [loading, setLoading] = useState(false);
   // Separado de `loading` de propósito: `loading` aciona o overlay
   // fullscreen (isBlocking) usado pelas operações de workspace inteiro
@@ -805,13 +833,22 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
   // significa que o usuário ainda não definiu uma: dá pra LER repositórios no
   // formato antigo, mas não dá pra gravar.
   const [passphrase, setPassphrase] = useState('');
+  // O campo de senha abaixo é não-controlado (defaultValue) — lê isto só na
+  // hora de montar. Sem isto, abrir as configurações antes do getSecret
+  // responder (plausível logo após abrir o app) montava o campo com
+  // `passphrase` ainda vazio, mostrando "sem senha" quando havia uma salva;
+  // digitar algo e sair do campo gravava por cima da senha do time, sem
+  // aviso. O `key` abaixo força remontar (e reler defaultValue) quando isto
+  // vira true.
+  const [passphraseLoaded, setPassphraseLoaded] = useState(false);
   const [showPassphrase, setShowPassphrase] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     getSecret(GH_PASSPHRASE_KEY)
       .then(value => setPassphrase(value ?? ''))
-      .catch(() => setPassphrase(''));
+      .catch(() => setPassphrase(''))
+      .finally(() => setPassphraseLoaded(true));
   }, []);
 
   const remotePath = workspace ? `${WORKSPACES_ROOT}/${workspace}` : "";
@@ -1018,6 +1055,9 @@ const verifyPassphrase = (value: string) => {
 
 // "Check setup": token, repositório, branch, senha e limite numa conferida só.
 const [setupChecks, setSetupChecks] = useState<SyncCheck[] | null>(null);
+// Quantas requisições ainda restam (lido de cada resposta do GitHub).
+const rateLimit = useSyncExternalStore(subscribeRateLimit, currentRateLimit, () => null);
+const rateLimitLow = !!rateLimit && rateLimitIsLow(rateLimit);
 const [checkingSetup, setCheckingSetup] = useState(false);
 const handleCheckSetup = useCallback(async () => {
   setCheckingSetup(true);
@@ -1386,27 +1426,51 @@ useEffect(() => {
     onConflictPreview,
   ]);
 
+  // Compartilhada por markReviewed (revisão de verdade, versão de
+  // lastFetched) e markDiscardedSynced (descartar, versão da prévia que a
+  // Central acabou de ler) — a lógica de escopo é a mesma, só a origem do
+  // `fetched` muda.
+  const recordScopeAsSynced = useCallback(
+    async (repoKey: string, fetched: FetchedVersions, scope: ReviewScope) => {
+      const { wsRemotePath, shas, idsByPath } = fetched;
+      const inScope = (path: string) => {
+        if (!isTrackedPath(wsRemotePath, path)) return false;
+        const env = isEnvironmentPath(wsRemotePath, path);
+        if (scope === "environments") return env;
+        if (env) return false;
+        if (scope === "collections") return true;
+        return (idsByPath[path] ?? []).some((id) => scope.rootIds.includes(id));
+      };
+      const seen = Object.fromEntries(Object.entries(shas).filter(([path]) => inScope(path)));
+      // Arquivo que sumiu só conta como visto numa revisão do escopo INTEIRO:
+      // na de uma collection, a ausência de outro arquivo não diz nada.
+      const changes = scope === "collections" || scope === "environments"
+        ? workspaceShaChanges(seen, await loadSyncedShas(repoKey), inScope)
+        : seen;
+      await recordSyncedShas(repoKey, changes);
+    },
+    []
+  );
+
   const markReviewed = useCallback(async (workspaceName: string, scope: ReviewScope) => {
     const storage = client();
     const fetched = lastFetched.get(`${storage.repoKey}|${workspaceName}`);
     if (!fetched) return;
-    const { wsRemotePath, shas, idsByPath } = fetched;
-    const inScope = (path: string) => {
-      if (!isTrackedPath(wsRemotePath, path)) return false;
-      const env = isEnvironmentPath(wsRemotePath, path);
-      if (scope === "environments") return env;
-      if (env) return false;
-      if (scope === "collections") return true;
-      return (idsByPath[path] ?? []).some((id) => scope.rootIds.includes(id));
-    };
-    const seen = Object.fromEntries(Object.entries(shas).filter(([path]) => inScope(path)));
-    // Arquivo que sumiu só conta como visto numa revisão do escopo INTEIRO:
-    // na de uma collection, a ausência de outro arquivo não diz nada.
-    const changes = scope === "collections" || scope === "environments"
-      ? workspaceShaChanges(seen, await loadSyncedShas(storage.repoKey), inScope)
-      : seen;
-    await recordSyncedShas(storage.repoKey, changes);
-  }, [client]);
+    await recordScopeAsSynced(storage.repoKey, fetched, scope);
+  }, [client, recordScopeAsSynced]);
+
+  // Descartar troca o daqui pelo do GitHub que a Central (ou o aviso) acabou
+  // de PRÉVIAR — não entra em lastFetched (ver fetchRemoteWorkspace: prévia
+  // não conta como versão lida), por isso recebe a prévia de quem chamou em
+  // vez de ler lastFetched como markReviewed. Sem isto o "↓N mudou no
+  // GitHub" ficava apontando pro que o descarte já igualou.
+  const markDiscardedSynced = useCallback(
+    async (scope: ReviewScope, fetched: FetchedVersions) => {
+      const storage = client();
+      await recordScopeAsSynced(storage.repoKey, fetched, scope);
+    },
+    [client, recordScopeAsSynced]
+  );
 
   const performPull = useCallback(
     async (cPaths: string[], ePaths: string[]) => {
@@ -1712,7 +1776,12 @@ useEffect(() => {
       // paths daquele commit podem nem existir mais hoje, então só atualiza
       // quando é o workspace ativo, e mesmo assim o próximo push vai
       // recalcular tudo a partir do que está local agora.
-      if (workspaceName === workspace) {
+      // `workspaceRef.current` (não `workspace`): esta função é assíncrona e
+      // pode levar segundos — comparar com o `workspace` fechado no closure
+      // de quando a chamada começou ignora quem trocou de workspace no meio,
+      // e os paths do workspace aberto quando a função COMEÇOU sobrescreviam
+      // os do que está aberto agora.
+      if (workspaceName === workspaceRef.current) {
         setCollectionPaths(cPaths);
         setEnvPaths(ePaths);
       }
@@ -1846,8 +1915,12 @@ useEffect(() => {
       // marcas da árvore), pelo mesmo merge do pull.
       if (markers && markers.remapped.size > 0) await onPullMarkers?.(input.workspaceName, markers.send);
 
-      // O painel guarda os paths do workspace aberto.
-      if (input.workspaceName === workspace) {
+      // O painel guarda os paths do workspace aberto. `workspaceRef.current`
+      // (não `workspace`): o push é assíncrono e pode levar segundos — o
+      // `workspace` fechado no closure é o de quando o push COMEÇOU, e quem
+      // trocasse de workspace no meio via a pessoa ver os paths do push
+      // sobrescreverem os do workspace agora aberto.
+      if (input.workspaceName === workspaceRef.current) {
         const isEnv = (path: string) => path.startsWith(`${wsRemotePath}/environments/`);
         const written = plan.files.filter((f) => f.kind !== "markers").map((f) => f.path);
         if (scope.kind === "workspace") {
@@ -2003,9 +2076,9 @@ useEffect(() => {
       if (e.key === "Escape" && isOpen) setIsOpen(false);
     };
     const handleClickOutside = (e: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
-        setIsOpen(false);
-      }
+      const el = popoverRef.current;
+      if (!el || el.contains(e.target as Node) || clickLandsInside(el, e)) return;
+      setIsOpen(false);
     };
     if (isOpen) {
       window.addEventListener("keydown", handleKeyDown);
@@ -2109,7 +2182,6 @@ useEffect(() => {
 
           pulledCollections += collections.length;
           pulledEnvironments += environments.length;
-          if (failedPaths.length > 0) failedWorkspaces.push(folder.name);
 
           // Se for o workspace ativo no app agora, mantém o painel atual coerente.
           if (folder.name === workspace) {
@@ -2166,6 +2238,7 @@ useImperativeHandle(ref, () => ({
   renameWorkspace: (oldName: string, newName: string) => renameRemoteWorkspace(oldName, newName),
   openCommitHistory: (workspaceName: string) => openCommitHistory(workspaceName),
   markReviewed: (workspaceName: string, scope: ReviewScope) => markReviewed(workspaceName, scope),
+  markDiscardedSynced: (scope: ReviewScope, fetched: FetchedVersions) => markDiscardedSynced(scope, fetched),
   lastChangeOf: (workspaceName: string, rootId: string) => lastChangeOf(workspaceName, rootId),
   syncedVersionOf: (workspaceName: string, rootId: string) => syncedVersionOf(workspaceName, rootId),
   snapshotSynced: async (workspaceName: string) => {
@@ -2539,6 +2612,7 @@ useImperativeHandle(ref, () => ({
               "GitHub Sync",
               hasPendingPush ? "local changes waiting to be pushed" : null,
               behindCount ? `${behindCount} file(s) changed on GitHub` : null,
+              rateLimit ? rateLimitText(rateLimit) : null,
             ].filter(Boolean).join(" — ")
           }
         >
@@ -2548,7 +2622,7 @@ useImperativeHandle(ref, () => ({
         </button>
 
         {isOpen && (
-          <div className="absolute top-[calc(100%+8px)] left-0 w-[336px] bg-pm-surface border border-pm-border rounded-lg shadow-2xl z-[9999] flex flex-col overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150">
+          <div data-no-window-drag className="absolute top-[calc(100%+8px)] left-0 w-[336px] bg-pm-surface border border-pm-border rounded-lg shadow-2xl z-[9999] flex flex-col overflow-hidden animate-in fade-in slide-in-from-top-1 duration-150">
             <div className="flex items-center justify-between p-3.5 border-b border-pm-border">
               <div className="flex items-center gap-2">
                 <span className="w-[22px] h-[22px] rounded-md bg-[#1a8ad4]/15 text-[#007acc] flex items-center justify-center">
@@ -2566,6 +2640,18 @@ useImperativeHandle(ref, () => ({
               </button>
             </div>
 
+            {rateLimit && (
+              <div
+                data-testid="rate-limit"
+                data-low={String(rateLimitLow)}
+                className={`px-3.5 py-1.5 border-b border-pm-border text-[10.5px] ${rateLimitLow ? "text-amber-300 bg-amber-500/10" : "text-pm-text-muted"}`}
+                title="Every GitHub call counts against this hourly limit. Checks that find nothing new do not."
+              >
+                {rateLimitLow ? "⚠ " : ""}
+                {rateLimitText(rateLimit)}
+                {rateLimitLow ? " — pushes and pulls may pause until then." : ""}
+              </div>
+            )}
             <div className="p-3.5 flex flex-col gap-3 max-h-[60vh] overflow-y-auto">
               <span className="text-[10px] font-bold text-pm-text-muted uppercase tracking-wider -mb-1">
                 connection
@@ -2600,9 +2686,11 @@ useImperativeHandle(ref, () => ({
                 </label>
                 <div className="relative flex items-center">
                   <input
+                    key={passphraseLoaded ? "loaded" : "loading"}
                     type={showPassphrase ? "text" : "password"}
-                    className="w-full bg-pm-hover border border-pm-border text-pm-text pr-8 pl-2 py-1.5 rounded-md text-xs outline-none focus:border-[#007acc] transition-colors"
-                    placeholder="Required to encrypt what goes to GitHub"
+                    className="w-full bg-pm-hover border border-pm-border text-pm-text pr-8 pl-2 py-1.5 rounded-md text-xs outline-none focus:border-[#007acc] transition-colors disabled:opacity-60"
+                    placeholder={passphraseLoaded ? "Required to encrypt what goes to GitHub" : "Loading..."}
+                    disabled={!passphraseLoaded}
                     defaultValue={passphrase}
                     onBlur={(e) => {
                       const value = e.target.value;

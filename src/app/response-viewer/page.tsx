@@ -4,12 +4,14 @@ import { Suspense, useEffect, useRef, useState, useCallback } from 'react';
 import { useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import type { OnMount, Monaco } from '@monaco-editor/react';
+import '@/lib/monacoLoader';
 import {
   Copy, Check, ChevronsDownUp, ChevronsUpDown, GitCompare, X, WrapText, ClipboardPaste, Pin, PinOff,
 } from 'lucide-react';
 import { TitleBar } from '@/components/TitleBar';
 import { useAppZoom } from '@/lib/useAppZoom';
 import { useTheme } from '@/components/ThemeContext';
+import { prettyJsonText } from '@/lib/prettyJson';
 import { getMonacoThemeName, registerDevflowMonacoThemes } from '@/lib/monacoThemes';
 
 const Editor = dynamic(() => import('@monaco-editor/react'), { ssr: false });
@@ -18,14 +20,8 @@ const DiffEditor = dynamic(
   { ssr: false }
 );
 
-function tryFormatJson(text: string): string {
-  if (!text.trim()) return text;
-  try {
-    return JSON.stringify(JSON.parse(text), null, 2);
-  } catch {
-    return text;
-  }
-}
+const LANGUAGES = ['json', 'javascript', 'html', 'xml', 'plaintext'] as const;
+type ViewerLanguage = (typeof LANGUAGES)[number];
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -52,9 +48,8 @@ function ResponseViewerContent() {
   }, []);
   const [content, setContent] = useState('');
   const [title, setTitle] = useState('Response');
-  // 'javascript' quando a janela é aberta a partir de um script (Collection
-  // Runner) — o padrão continua 'json', o caso de sempre.
-  const [lang, setLang] = useState<'json' | 'javascript'>('json');
+  // Quem abre a janela diz a linguagem (script do Runner, resposta HTML/XML…).
+  const [lang, setLang] = useState<ViewerLanguage>('json');
   const [wordWrap, setWordWrap] = useState<'on' | 'off'>('on');
   const [copied, setCopied] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
@@ -71,11 +66,15 @@ function ResponseViewerContent() {
     const titleParam = searchParams.get('title');
     const langParam = searchParams.get('lang');
     if (titleParam) setTitle(titleParam);
-    if (langParam === 'javascript') setLang('javascript');
+    const known = LANGUAGES.find(l => l === langParam);
+    if (known) setLang(known);
     if (key) {
       const stored = localStorage.getItem(key);
       setContent(stored ?? '');
-      localStorage.removeItem(key);
+      // Só depois: em desenvolvimento o StrictMode roda este efeito duas vezes,
+      // e apagar na primeira deixava a janela vazia.
+      const cleanup = setTimeout(() => localStorage.removeItem(key), 0);
+      return () => clearTimeout(cleanup);
     }
   }, [searchParams]);
 
@@ -115,7 +114,7 @@ function ResponseViewerContent() {
   const handlePasteIntoCompare = useCallback(async () => {
     try {
       const clip = await navigator.clipboard.readText();
-      setCompareDraft(tryFormatJson(clip));
+      setCompareDraft(prettyJsonText(clip));
     } catch (e) {
       console.error('Clipboard read error:', e);
     }
@@ -130,7 +129,9 @@ function ResponseViewerContent() {
   }, []);
 
   const handleApplyCompare = useCallback(() => {
-    setCompareValue(tryFormatJson(compareDraft));
+    // Só reindenta: o JSON.parse arredondava id grande e 99.90, e a comparação
+    // acusava diferença onde não havia.
+    setCompareValue(prettyJsonText(compareDraft));
     setCompareOpen(true);
     setComparePanelOpen(false);
   }, [compareDraft]);
@@ -238,7 +239,7 @@ function ResponseViewerContent() {
         ) : (
           <DiffEditor
             height="100%"
-            language="json"
+            language={lang}
             theme={monacoTheme}
             beforeMount={handleBeforeMount}
             original={content}

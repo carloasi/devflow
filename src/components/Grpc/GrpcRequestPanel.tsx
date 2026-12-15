@@ -1,9 +1,11 @@
 'use client';
 
 import { DevFlowSpinner } from '@/components/helper/DevFlowLoader';
+import { RequestDocs } from '@/components/RequestDocs';
 import { useEffect, useMemo, useState } from 'react';
 import dynamic from 'next/dynamic';
 import type { Monaco } from '@monaco-editor/react';
+import '@/lib/monacoLoader';
 import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import {
@@ -20,6 +22,7 @@ import {
   Send,
   Square,
   ShieldOff,
+  AlignLeft,
 } from 'lucide-react';
 import {
   GrpcMethodInfo,
@@ -54,7 +57,10 @@ const Editor = dynamic(() => import('@monaco-editor/react'), {
 
 interface Props {
   grpc: GrpcRequestData;
-  onChange: (next: GrpcRequestData) => void;
+  /** Cada aba tem o seu editor: o undo do Monaco mora nele. */
+  tabId: string;
+  /** A função recebe o grpc de agora da aba (para respostas que chegam depois). */
+  onChange: (next: GrpcRequestData | ((prev: GrpcRequestData) => GrpcRequestData)) => void;
   // Unário: chama o método. Streaming: abre o stream (server stream já
   // manda a mensagem do editor e fecha o envio).
   onRun: (kind: GrpcMethodKind) => void;
@@ -67,12 +73,26 @@ interface Props {
   stream: GrpcStreamState | null | undefined;
   // Resolve {{variáveis}} com o environment ativo.
   resolve: (text: string) => string;
+  // Aba Docs (documentação da request): o texto vem da aba, e "aberta" é o
+  // activeRequestTab dela — o "Docs" do menu da árvore abre aqui também.
+  docs?: {
+    id: string;
+    value: string;
+    onChange: (value: string) => void;
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+    /** A aba ainda tem alteração por salvar (rodapé do editor). */
+    unsaved?: boolean;
+    aiPrompt?: () => string;
+    onOpenAiPanel?: (prompt: string) => void;
+  };
 }
 
 type SubTab = 'message' | 'metadata' | 'settings';
 
 export function GrpcRequestPanel({
   grpc,
+  tabId,
   onChange,
   onRun,
   onSend,
@@ -81,6 +101,7 @@ export function GrpcRequestPanel({
   isInvoking,
   stream,
   resolve,
+  docs,
 }: Props) {
   const { effectiveThemeId } = useTheme();
   const [subTab, setSubTab] = useState<SubTab>('message');
@@ -91,8 +112,13 @@ export function GrpcRequestPanel({
     () => (grpc.descriptorSet && described?.descriptorSet === grpc.descriptorSet ? described.services : []),
     [described, grpc.descriptorSet]
   );
-  const [schemaError, setSchemaError] = useState<string | null>(null);
-  const [loadingSchema, setLoadingSchema] = useState<null | 'reflection' | 'proto'>(null);
+  // O painel é um só para todas as abas: erro e carregamento guardam de qual são.
+  const [schemaErrorOf, setSchemaErrorOf] = useState<{ tabId: string; text: string } | null>(null);
+  const [loadingOf, setLoadingOf] = useState<{ tabId: string; source: 'reflection' | 'proto' } | null>(null);
+  const schemaError = schemaErrorOf?.tabId === tabId ? schemaErrorOf.text : null;
+  const loadingSchema = loadingOf?.tabId === tabId ? loadingOf.source : null;
+  const clearSchemaError = () => setSchemaErrorOf(prev => (prev?.tabId === tabId ? null : prev));
+  const clearLoading = () => setLoadingOf(prev => (prev?.tabId === tabId ? null : prev));
 
   const set = (patch: Partial<GrpcRequestData>) => onChange({ ...grpc, ...patch });
 
@@ -106,17 +132,17 @@ export function GrpcRequestPanel({
       .then(schema => {
         if (cancelled) return;
         setDescribed({ descriptorSet, services: schema.services });
-        setSchemaError(null);
+        setSchemaErrorOf(prev => (prev?.tabId === tabId ? null : prev));
       })
       .catch(e => {
         if (cancelled) return;
         setDescribed({ descriptorSet, services: [] });
-        setSchemaError(String(e));
+        setSchemaErrorOf({ tabId, text: String(e) });
       });
     return () => {
       cancelled = true;
     };
-  }, [grpc.descriptorSet]);
+  }, [grpc.descriptorSet, tabId]);
 
   const selectedMethod: GrpcMethodInfo | undefined = useMemo(() => {
     for (const service of services) {
@@ -132,24 +158,28 @@ export function GrpcRequestPanel({
   // primeiro método unário. Mensagem vazia ganha o modelo do método.
   const applySchema = (schema: GrpcSchema, patch: Partial<GrpcRequestData>) => {
     const all = schema.services.flatMap(s => s.methods);
-    const keep = all.find(m => m.fullName === grpc.method);
-    const method = keep ?? all[0];
-    const messageIsEmpty = !grpc.message.trim() || grpc.message.trim() === '{}';
-    onChange({
-      ...grpc,
-      ...patch,
-      descriptorSet: schema.descriptorSet,
-      method: method?.fullName ?? '',
-      methodKind: method ? methodKindOf(method) : undefined,
-      message: method && (messageIsEmpty || !keep) ? templateText(method) : grpc.message,
+    // Sobre o grpc de agora: com o do clique, o que foi editado durante o
+    // carregamento voltava ao que era.
+    onChange(prev => {
+      const keep = all.find(m => m.fullName === prev.method);
+      const method = keep ?? all[0];
+      const messageIsEmpty = !prev.message.trim() || prev.message.trim() === '{}';
+      return {
+        ...prev,
+        ...patch,
+        descriptorSet: schema.descriptorSet,
+        method: method?.fullName ?? '',
+        methodKind: method ? methodKindOf(method) : undefined,
+        message: method && (messageIsEmpty || !keep) ? templateText(method) : prev.message,
+      };
     });
-    setSchemaError(null);
+    clearSchemaError();
     const count = schema.services.reduce((n, s) => n + s.methods.length, 0);
     toast.success(`Schema loaded — ${schema.services.length} service(s), ${count} method(s).`);
   };
 
   const loadFromServer = async () => {
-    setLoadingSchema('reflection');
+    setLoadingOf({ tabId, source: 'reflection' });
     try {
       const schema = await invoke<GrpcSchema>('grpc_reflect', {
         target: resolve(grpc.target),
@@ -161,9 +191,9 @@ export function GrpcRequestPanel({
       });
       applySchema(schema, { schemaSource: 'reflection', protoFiles: undefined });
     } catch (e) {
-      setSchemaError(String(e));
+      setSchemaErrorOf({ tabId, text: String(e) });
     } finally {
-      setLoadingSchema(null);
+      clearLoading();
     }
   };
 
@@ -177,14 +207,14 @@ export function GrpcRequestPanel({
     const files = Array.isArray(picked) ? picked : picked ? [picked] : [];
     if (files.length === 0) return;
 
-    setLoadingSchema('proto');
+    setLoadingOf({ tabId, source: 'proto' });
     try {
       const schema = await invoke<GrpcSchema>('grpc_compile_protos', { files, includeDirs: [] });
       applySchema(schema, { schemaSource: 'proto', protoFiles: files });
     } catch (e) {
-      setSchemaError(String(e));
+      setSchemaErrorOf({ tabId, text: String(e) });
     } finally {
-      setLoadingSchema(null);
+      clearLoading();
     }
   };
 
@@ -238,6 +268,7 @@ export function GrpcRequestPanel({
             </span>
             <div className="mr-2 h-8 w-px shrink-0 bg-pm-hover" />
             <UrlInputWithVariables
+              key={tabId}
               value={grpc.target}
               onChange={target => set({ target })}
               placeholder="host:port — e.g. localhost:50051 or {{grpcHost}}"
@@ -367,13 +398,29 @@ export function GrpcRequestPanel({
       {/* Sub-abas */}
       <div className="flex shrink-0 items-center justify-between px-4">
         <div className="flex h-9 items-center gap-1">
+          {docs && (
+            <button
+              type="button"
+              onClick={() => docs.onOpenChange(true)}
+              className={`flex h-6 cursor-pointer items-center gap-1.5 rounded-sm px-1.5 text-[12px] font-medium transition-colors ${
+                docs.open ? 'bg-pm-hover text-pm-text' : 'text-pm-text-muted hover:text-pm-text-secondary'
+              }`}
+            >
+              <AlignLeft size={13} className="shrink-0" />
+              Docs
+              {docs.value.trim() && <span className="h-[5px] w-[5px] rounded-full bg-[#10b981]" />}
+            </button>
+          )}
           {(['message', 'metadata', 'settings'] as const).map(tab => (
             <button
               key={tab}
               type="button"
-              onClick={() => setSubTab(tab)}
+              onClick={() => {
+                setSubTab(tab);
+                if (docs?.open) docs.onOpenChange(false);
+              }}
               className={`h-6 cursor-pointer rounded-sm px-1.5 text-[12px] font-medium capitalize transition-colors ${
-                subTab === tab ? 'bg-pm-hover text-pm-text' : 'text-pm-text-muted hover:text-pm-text-secondary'
+                subTab === tab && !docs?.open ? 'bg-pm-hover text-pm-text' : 'text-pm-text-muted hover:text-pm-text-secondary'
               }`}
             >
               {tab}
@@ -407,7 +454,7 @@ export function GrpcRequestPanel({
               <div className="mx-1 h-4 w-px bg-pm-hover" />
             </>
           )}
-          {subTab === 'message' && selectedMethod && (
+          {subTab === 'message' && !docs?.open && selectedMethod && (
             <button
               type="button"
               onClick={() => set({ message: templateText(selectedMethod) })}
@@ -431,9 +478,22 @@ export function GrpcRequestPanel({
         </div>
       </div>
 
+      {docs?.open ? (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <RequestDocs
+            key={docs.id}
+            value={docs.value}
+            onChange={docs.onChange}
+            aiPrompt={docs.aiPrompt}
+            onOpenAiPanel={docs.onOpenAiPanel}
+            unsaved={docs.unsaved}
+          />
+        </div>
+      ) : (
       <div className="min-h-0 flex-1 overflow-hidden px-2 pb-2">
         {subTab === 'message' && (
           <Editor
+            key={tabId}
             height="100%"
             language="json"
             theme={getMonacoThemeName(effectiveThemeId)}
@@ -523,6 +583,7 @@ export function GrpcRequestPanel({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

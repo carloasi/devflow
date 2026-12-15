@@ -186,6 +186,56 @@ function cachedResponse(entry: { body: unknown; headers: [string, string][] }): 
   };
 }
 
+// ─── Quantas requisições ainda restam nesta hora ─────────────────────────
+//
+// Toda resposta da API traz o limite (X-RateLimit-*). Guardado aqui, o painel
+// mostra "4.812 de 5.000 · volta às 14:30" — ninguém é pego de surpresa pelo
+// limite no meio de um push. Só o limite principal ("core"): a busca e o
+// GraphQL têm os deles.
+export interface RateLimitInfo {
+  remaining: number;
+  limit: number;
+  /** Quando o limite volta (ms desde a época). */
+  resetAt: number;
+}
+
+let rateLimitInfo: RateLimitInfo | null = null;
+const rateLimitListeners = new Set<() => void>();
+
+export function noteRateLimit(res: { headers: { get(name: string): string | null } }) {
+  const remaining = Number(res.headers.get("X-RateLimit-Remaining"));
+  const limit = Number(res.headers.get("X-RateLimit-Limit"));
+  const reset = Number(res.headers.get("X-RateLimit-Reset"));
+  const resource = res.headers.get("X-RateLimit-Resource");
+  if (!res.headers.get("X-RateLimit-Limit") || !Number.isFinite(remaining) || !Number.isFinite(limit) || limit <= 0) return;
+  if (resource && resource !== "core") return;
+  const next = { remaining, limit, resetAt: Number.isFinite(reset) ? reset * 1000 : 0 };
+  if (rateLimitInfo && rateLimitInfo.remaining === next.remaining && rateLimitInfo.limit === next.limit && rateLimitInfo.resetAt === next.resetAt) return;
+  rateLimitInfo = next;
+  for (const listener of rateLimitListeners) listener();
+}
+
+/** O último limite visto (`null` = nenhuma resposta ainda). */
+export function currentRateLimit(): RateLimitInfo | null {
+  return rateLimitInfo;
+}
+
+/** Pro useSyncExternalStore do painel. */
+export function subscribeRateLimit(listener: () => void): () => void {
+  rateLimitListeners.add(listener);
+  return () => void rateLimitListeners.delete(listener);
+}
+
+/** Pros testes. */
+export function resetRateLimitInfo() {
+  rateLimitInfo = null;
+}
+
+/** Pouco sobrando: o painel destaca (menos de 5%, ou de 100). */
+export function rateLimitIsLow(info: RateLimitInfo): boolean {
+  return info.remaining <= Math.min(100, info.limit * 0.05);
+}
+
 export async function githubRequest(
   url: string,
   init: { method?: string; headers: Record<string, string>; body?: string }
@@ -197,6 +247,7 @@ export async function githubRequest(
     const cached = isRead ? etagCache.get(cacheKey) : undefined;
     const headers = cached ? { ...init.headers, "If-None-Match": cached.etag } : init.headers;
     const res = await tauriFetch(url, { ...init, method, headers });
+    noteRateLimit(res);
 
     if (res.status === 304 && cached) {
       // Volta pro fim (mais recente) da fila do cache.
@@ -355,6 +406,16 @@ export interface SyncCheck {
   detail: string;
 }
 
+// Árvores por sha (imutáveis): poucas, porque uma árvore de repositório
+// grande pesa. Ver repoTree.
+const TREE_CACHE_MAX = 4;
+const treeBySha = new Map<string, TreeEntry[]>();
+
+/** Pros testes. */
+export function clearTreeCache() {
+  treeBySha.clear();
+}
+
 /** Uma entrada da árvore do repositório (git/trees). */
 export interface TreeEntry {
   path: string;
@@ -457,6 +518,15 @@ export class GitHubStorageClient {
       }
       target = head.data.object.sha;
     }
+    // A árvore de um sha (commit ou árvore) nunca muda: lida uma vez, fica.
+    // A da branch pelo nome vai sempre ao GitHub — com "mudou desde a última
+    // vez?" (ETag), e um 304 não conta no limite nem traz corpo.
+    const immutable = /^[0-9a-f]{40}$/i.test(target);
+    const cacheKey = `${this.repoKey}|${target}`;
+    if (immutable) {
+      const known = treeBySha.get(cacheKey);
+      if (known) return known;
+    }
     const res = await githubRequest(this.gitUrl(`/trees/${encodeURIComponent(target)}?recursive=1`), {
       method: "GET",
       headers: this.headers(),
@@ -466,6 +536,11 @@ export class GitHubStorageClient {
     if (!res.ok) throw rateLimitErrorFrom(res) ?? new Error(`HTTP ${res.status} while listing the repository on GitHub`);
     const data = (await res.json()) as { tree?: TreeEntry[]; truncated?: boolean };
     if (data.truncated || !Array.isArray(data.tree)) return null;
+    if (immutable) {
+      treeBySha.delete(cacheKey);
+      treeBySha.set(cacheKey, data.tree);
+      while (treeBySha.size > TREE_CACHE_MAX) treeBySha.delete(treeBySha.keys().next().value as string);
+    }
     return data.tree;
   }
 

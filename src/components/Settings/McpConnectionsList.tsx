@@ -1,15 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import {
-  McpConnections,
-  McpSession,
-  formatAgo,
-  formatDuration,
-  sessionStatus,
-  connectedSessions,
-  canEndSession,
-} from '@/mcp/mcpConnections';
+import { McpConnections, McpSession, sessionStatus, connectedSessions, canEndSession } from '@/mcp/mcpConnections';
+import { useMcpStrings, type McpStrings } from '@/lib/i18n/mcpStrings';
 
 // Lista de quem está usando o servidor MCP: uma linha por sessão (cliente),
 // com o que está rodando agora e a última ferramenta. Embaixo, as chamadas
@@ -32,21 +25,31 @@ const DOT: Record<ReturnType<typeof sessionStatus>, string> = {
   closed: 'border border-pm-text-muted/60',
 };
 
-function statusText(session: McpSession, now: number): string {
+function statusText(session: McpSession, now: number, t: McpStrings): string {
   const status = sessionStatus(session, now);
   if (status === 'running') {
     const run = session.running[0];
-    const more = session.running.length > 1 ? ` (+${session.running.length - 1})` : '';
-    return `running ${run.tool}${more} · ${formatDuration(now - run.since)}`;
+    return t.statusRunning(run.tool, session.running.length - 1, t.duration(now - run.since));
   }
   if (status === 'closed') {
-    return `${session.endedHere ? 'ended here' : 'disconnected'} · ${formatAgo(now - (session.closedAt ?? now))}`;
+    const ago = t.ago(now - (session.closedAt ?? now));
+    return session.endedHere ? t.statusEndedHere(ago) : t.statusDisconnected(ago);
   }
-  if (status === 'active') return `connected · last call ${formatAgo(now - session.lastSeenAt)}`;
-  return `idle · last call ${formatAgo(now - session.lastSeenAt)}`;
+  if (status === 'active') return t.statusConnected(t.ago(now - session.lastSeenAt));
+  return t.statusIdle(t.ago(now - session.lastSeenAt));
 }
 
-function SessionRow({ session, now, onEnd }: { session: McpSession; now: number; onEnd?: (sessionId: string) => void }) {
+function SessionRow({
+  session,
+  now,
+  t,
+  onEnd,
+}: {
+  session: McpSession;
+  now: number;
+  t: McpStrings;
+  onEnd?: (sessionId: string) => void;
+}) {
   const status = sessionStatus(session, now);
   const last = session.lastTool;
   return (
@@ -57,18 +60,16 @@ function SessionRow({ session, now, onEnd }: { session: McpSession; now: number;
           <span className={`text-xs font-medium ${status === 'closed' ? 'text-pm-text-muted' : 'text-pm-text'}`}>
             {session.clientName}
           </span>
-          {session.clientVersion && (
-            <span className="text-[10px] text-pm-text-muted font-mono">{session.clientVersion}</span>
-          )}
-          <span className="text-[11px] text-pm-text-muted truncate">· {statusText(session, now)}</span>
+          {session.clientVersion && <span className="text-[10px] text-pm-text-muted font-mono">{session.clientVersion}</span>}
+          <span className="text-[11px] text-pm-text-muted truncate">· {statusText(session, now, t)}</span>
         </div>
         <div className="text-[10.5px] text-pm-text-muted/80">
-          {session.calls} tool call{session.calls === 1 ? '' : 's'} · since {formatAgo(now - session.startedAt)}
+          {t.toolCalls(session.calls)} · {t.since(t.ago(now - session.startedAt))}
           {last && (
             <>
-              {' '}· last: <span className="font-mono">{last.name}</span>{' '}
+              {' '}· {t.lastTool} <span className="font-mono">{last.name}</span>{' '}
               <span className={last.ok ? 'text-emerald-400/90' : 'text-rose-400/90'}>{last.ok ? '✓' : '✗'}</span>{' '}
-              {formatDuration(last.ms)}
+              {t.duration(last.ms)}
             </>
           )}
         </div>
@@ -77,14 +78,10 @@ function SessionRow({ session, now, onEnd }: { session: McpSession; now: number;
         <button
           type="button"
           onClick={() => onEnd(session.key)}
-          title={
-            session.running.length > 0
-              ? 'End this session. The tool already running finishes in DevFlow, but its result no longer reaches the client.'
-              : 'End this session: its next call is refused and the client has to reconnect (in Claude Code: /mcp → devflow → Reconnect).'
-          }
+          title={session.running.length > 0 ? t.disconnectRunning : t.disconnectIdle}
           className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] text-pm-text-muted transition-colors hover:bg-rose-500/15 hover:text-rose-300 cursor-pointer"
         >
-          Disconnect
+          {t.disconnect}
         </button>
       )}
     </li>
@@ -94,48 +91,52 @@ function SessionRow({ session, now, onEnd }: { session: McpSession; now: number;
 export function McpConnectionsList({
   connections,
   onEndSession,
+  previousTokenUntil,
 }: {
   connections: McpConnections;
   onEndSession?: (sessionId: string) => void;
+  previousTokenUntil?: number | null;
 }) {
+  const t = useMcpStrings();
   const now = useNow();
   const connected = connectedSessions(connections, now);
   const lastRejection = connections.rejections[0];
+  const onOldToken = connected.filter(s => s.usesOldToken);
+  const clients = onOldToken.map(s => s.clientName).join(', ');
 
   return (
     <div className="rounded-md border border-pm-border px-3 py-2">
       <p className="text-[11px] font-semibold text-pm-text-secondary">
-        Connections{' '}
-        <span className="font-normal text-pm-text-muted">
-          · {connected.length === 0 ? 'none active' : `${connected.length} active`}
-        </span>
+        {t.connections}{' '}
+        <span className="font-normal text-pm-text-muted">· {connected.length === 0 ? t.noneActive : t.active(connected.length)}</span>
       </p>
 
       {connections.sessions.length === 0 ? (
-        <p className="mt-1 text-[11px] text-pm-text-muted max-w-[60ch]">
-          No client has called the server since it started. After adding it, start a new Claude Code
-          session — the server shows up under <span className="font-mono">/mcp</span> and here, on its
-          first call.
-        </p>
+        <p className="mt-1 text-[11px] text-pm-text-muted max-w-[60ch]">{t.noSessions}</p>
       ) : (
         <ul className="mt-0.5 divide-y divide-pm-border/50">
           {connections.sessions.map(session => (
-            <SessionRow key={session.key} session={session} now={now} onEnd={onEndSession} />
+            <SessionRow key={session.key} session={session} now={now} t={t} onEnd={onEndSession} />
           ))}
         </ul>
       )}
 
+      {onOldToken.length > 0 && (
+        <p className="mt-2 rounded border border-amber-500/40 bg-amber-500/5 px-2 py-1.5 text-[11px] text-amber-300 max-w-[60ch]">
+          {previousTokenUntil && now < previousTokenUntil
+            ? t.oldTokenAccepted(onOldToken.length, clients, new Date(previousTokenUntil).toLocaleString())
+            : t.oldTokenExpired(onOldToken.length, clients)}
+        </p>
+      )}
+
       {lastRejection && (
         <p className="mt-2 text-[11px] text-amber-400/90 max-w-[60ch]">
-          Refused {connections.rejections.length === 5 ? '5+' : connections.rejections.length} call
-          {connections.rejections.length === 1 ? '' : 's'} with a{' '}
-          {lastRejection.reason === 'missing' ? 'missing' : 'wrong'} token — last {formatAgo(now - lastRejection.at)}
-          {lastRejection.userAgent && (
-            <>
-              {' '}(<span className="font-mono">{lastRejection.userAgent}</span>)
-            </>
+          {t.refused(
+            connections.rejections.length === 5 ? '5+' : String(connections.rejections.length),
+            t.rejectionReason[lastRejection.reason] ?? lastRejection.reason,
+            t.ago(now - lastRejection.at),
+            lastRejection.userAgent
           )}
-          . That client still has an old token: remove and add the server again with the commands above.
         </p>
       )}
     </div>

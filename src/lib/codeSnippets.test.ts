@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { generateSnippet, SNIPPET_LANGUAGES, type SnippetRequest } from './codeSnippets';
+import { parseCurl } from './curlParser';
 
 // Request hostil de propósito: aspas simples e duplas, quebra de linha, barra
 // invertida, acento e cifrão (que o PowerShell interpolaria). É onde
@@ -129,5 +130,47 @@ describe('generateSnippet', () => {
     it.each(SNIPPET_LANGUAGES.map(l => l.id))('%s não inventa corpo', id => {
       expect(generateSnippet(simple, id)).not.toMatch(/--data-raw|body:|payload|StringContent|-Body/);
     });
+  });
+});
+
+describe('o snippet faz a mesma chamada', () => {
+  const body = '{"a":1}';
+
+  it('cURL: GET com body diz o método (senão o curl manda POST)', () => {
+    expect(generateSnippet({ ...simple, body }, 'curl')).toContain('--request GET');
+    expect(generateSnippet(simple, 'curl')).not.toContain('--request');
+  });
+
+  it('cURL: HEAD usa --head (com --request HEAD o curl espera um body que não vem)', () => {
+    const curl = generateSnippet({ ...simple, method: 'HEAD' }, 'curl');
+    expect(curl).toContain('--head');
+    expect(curl).not.toContain('--request');
+  });
+
+  it('PowerShell: sem o header Connection, que o 5.1 recusa', () => {
+    const ps = generateSnippet({ ...simple, headers: { Connection: 'keep-alive', Accept: '*/*' } }, 'powershell');
+    expect(ps).not.toContain('Connection');
+    expect(ps).toContain("'Accept' = '*/*'");
+    expect(generateSnippet({ ...simple, headers: { connection: 'keep-alive' } }, 'powershell')).not.toContain('$headers');
+  });
+
+  // O PowerShell 5.1 manda a string em Latin-1: "São" chegava quebrado.
+  it('PowerShell: o body vai em UTF-8', () => {
+    expect(generateSnippet({ method: 'POST', url: 'https://x', headers: {}, body }, 'powershell'))
+      .toContain('-Body ([System.Text.Encoding]::UTF8.GetBytes($body))');
+  });
+
+  // "X-Empty:" manda o curl TIRAR o header; vazio se escreve com ";".
+  it('cURL: header vazio continua indo', () => {
+    const curl = generateSnippet({ method: 'GET', url: 'https://x', headers: { 'X-Empty': '', 'X-A': '1' } }, 'curl');
+    expect(curl).toContain("--header 'X-Empty;'");
+    expect(curl).toContain("--header 'X-A: 1'");
+    expect(parseCurl(curl).headers.map(h => [h.key, h.value])).toEqual([['X-Empty', ''], ['X-A', '1']]);
+  });
+
+  it('C#: o Content-Type vai inteiro', () => {
+    const cs = (type: string) => generateSnippet({ method: 'POST', url: 'https://x', headers: { 'Content-Type': type }, body }, 'csharp');
+    expect(cs('application/xml; charset=iso-8859-1')).toContain('MediaTypeHeaderValue.Parse("application/xml; charset=iso-8859-1")');
+    expect(cs('application/json')).not.toContain('MediaTypeHeaderValue');
   });
 });

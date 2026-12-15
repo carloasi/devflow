@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import dynamic from 'next/dynamic';
 import type { Monaco } from '@monaco-editor/react';
+import '@/lib/monacoLoader';
 import { useTheme } from './ThemeContext';
 import { getMonacoThemeName, registerDevflowMonacoThemes } from '@/lib/monacoThemes';
 
@@ -23,10 +24,13 @@ interface Props {
   subtitle?: string;
   before: string | null;
   after: string | null;
+  /** Nome de cada lado. Padrão: Before / After. */
+  beforeLabel?: string;
+  afterLabel?: string;
   onClose: () => void;
 }
 
-export function SideBySideDiff({ title, subtitle, before, after, onClose }: Props) {
+export function SideBySideDiff({ title, subtitle, before, after, beforeLabel = 'Before', afterLabel = 'After', onClose }: Props) {
   const { effectiveThemeId } = useTheme();
   // Em telas estreitas, inline (uma coluna) lê melhor que duas colunas
   // espremidas; o botão deixa trocar.
@@ -79,10 +83,10 @@ export function SideBySideDiff({ title, subtitle, before, after, onClose }: Prop
           ) : (
             <>
               <div className="flex-1 border-b border-r border-pm-border px-4 py-1.5 text-rose-400">
-                Before{before === null ? ' — file did not exist' : ''}
+                {beforeLabel}{before === null ? ' — file did not exist' : ''}
               </div>
               <div className="flex-1 border-b border-pm-border px-4 py-1.5 text-emerald-400">
-                After{after === null ? ' — file was deleted' : ''}
+                {afterLabel}{after === null ? ' — file was deleted' : ''}
               </div>
             </>
           )}

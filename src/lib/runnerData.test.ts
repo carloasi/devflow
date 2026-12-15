@@ -6,6 +6,9 @@ import {
   parseDataFile,
   parseJsonRows,
   rowLabel,
+  sameRowLabel,
+  describeMissingCells,
+  fullColumns,
 } from './runnerData';
 
 const ok = (r: ReturnType<typeof parseCsv>) => {
@@ -201,5 +204,100 @@ describe('envForRow', () => {
     const base = { a: '1' };
     envForRow(base, { a: '2' });
     expect(base.a).toBe('1');
+  });
+});
+
+
+describe('arquivo de dados: casos que deslocavam colunas ou falhavam', () => {
+  it('aspa no meio de um campo é caractere comum (antes engolia o resto do arquivo)', () => {
+    const out = parseCsv('nome;altura;cpf\nO"Brien;5;111\nAna;6"";222\n');
+    expect(out.ok).toBe(true);
+    if (!out.ok) return;
+    expect(out.data.rows).toEqual([
+      { nome: 'O"Brien', altura: '5', cpf: '111' },
+      { nome: 'Ana', altura: '6""', cpf: '222' },
+    ]);
+  });
+
+  it('campo entre aspas continua aceitando separador, quebra e aspas dobradas', () => {
+    const out = parseCsv('a,b\n"x, y","diz ""oi"""\n');
+    expect(out.ok && out.data.rows[0]).toEqual({ a: 'x, y', b: 'diz "oi"' });
+  });
+
+  it('coluna repetida é recusada, dizendo qual', () => {
+    expect(parseCsv('cpf,nome,cpf\n1,a,2\n')).toEqual({
+      ok: false,
+      error: 'Column "cpf" appears twice in the header. Rename one of them.',
+    });
+  });
+
+  it('JSON com BOM (Bloco de Notas/Excel) é aceito', () => {
+    const out = parseDataFile('\uFEFF[{"cpf":"111"}]', 'dados.json');
+    expect(out.ok && out.data.rows).toEqual([{ cpf: '111' }]);
+  });
+});
+
+describe('linha com valores a mais', () => {
+  it('vírgula sem aspas dentro de um valor é recusada, em vez de deslocar as colunas', () => {
+    const out = parseCsv('nome,cpf\nSilva, João,12345678900\nMaria,98765432100');
+    expect(out.ok).toBe(false);
+    expect(!out.ok && out.error).toMatch(/Line 2 of the file has 3 values for 2 columns/);
+  });
+
+  it('a linha do erro é a do arquivo, com linha em branco e célula de várias linhas antes', () => {
+    const out = parseCsv('nome,obs\r\nAna,"linha 1\nlinha 2"\r\n\r\nSilva, João,x\r\n');
+    expect(!out.ok && out.error).toMatch(/^Line 5 of the file has 3 values/);
+  });
+
+  it('separador sobrando no fim (célula vazia) continua aceito, e entre aspas a vírgula vale', () => {
+    expect(ok(parseCsv('nome,cpf\nMaria,987,\n'))).toMatchObject({ rows: [{ nome: 'Maria', cpf: '987' }] });
+    expect(ok(parseCsv('nome,cpf\n"Silva, João",123'))).toMatchObject({ rows: [{ nome: 'Silva, João', cpf: '123' }] });
+  });
+});
+
+describe('parseJsonRows: o valor sai como está escrito no arquivo', () => {
+  it('número grande, cartão de 16 dígitos e decimal não mudam (antes: …540000, …112, 10.5)', () => {
+    const row = ok(parseJsonRows('[{"bookingId": 98765432109876543210, "card": 9111111111111111, "valor": 10.50, "exp": 1e3}]')).rows[0];
+    expect(row).toEqual({ bookingId: '98765432109876543210', card: '9111111111111111', valor: '10.50', exp: '1e3' });
+  });
+
+  it('dentro de objeto também; o objeto vem compacto, com a string intacta', () => {
+    const row = ok(parseJsonRows('[ { "pax" : { "doc" : 12345678901234567891 , "nome": "Ana  { , } \\"x\\"" }, "lista": [ 1.10, 2 ] } ]')).rows[0];
+    expect(row.pax).toBe('{"doc":12345678901234567891,"nome":"Ana  { , } \\"x\\""}');
+    expect(row.lista).toBe('[1.10,2]');
+  });
+
+  it('string com escape, true/false, null e chave repetida (a última vale)', () => {
+    const bs = String.fromCharCode(92); // barra invertida, sem depender de escape
+    const bom = String.fromCharCode(0xfeff);
+    const data = ok(parseJsonRows(bom + '[{"a":"l' + bs + 'u00e9 ' + bs + 'n x","b":true,"c":null,"a2":false,"d":1,"d":2},{"z":"2"}]'));
+    expect(data.rows[0]).toEqual({ a: 'lé \n x', b: 'true', c: '', a2: 'false', d: '2' });
+    expect(data.rows[1]).toEqual({ z: '2' });
+    expect(data.columns).toEqual(['a', 'b', 'c', 'a2', 'd', 'z']);
+  });
+});
+
+describe('rowLabel com a primeira coluna repetida', () => {
+  it('os repetidos ganham o número da linha; os únicos ficam como estão; o rótulo antigo ainda vale', () => {
+    const cols = ['cenario', 'cpf'];
+    const rows = [{ cenario: 'negativo', cpf: '1' }, { cenario: 'positivo', cpf: '2' }, { cenario: 'negativo', cpf: '3' }];
+    expect(rows.map((r, i) => rowLabel(r, cols, i, rows))).toEqual(['negativo (row 1)', 'positivo', 'negativo (row 3)']);
+    expect(sameRowLabel('negativo', rows[2], cols, 2, rows)).toBe(true);
+    expect(sameRowLabel('negativo (row 3)', rows[2], cols, 2, rows)).toBe(true);
+    expect(sameRowLabel('positivo', rows[2], cols, 2, rows)).toBe(false);
+  });
+});
+
+describe('JSON em que uma linha não traz todas as colunas', () => {
+  const data = ok(parseJsonRows('[{"caso":"c1","valor":10},{"caso":"c2"},{"caso":"c3","valor":null}]'));
+  it('a coluna só conta quando todas as linhas escolhidas a têm (null é valor vazio)', () => {
+    expect(fullColumns(data)).toEqual(['caso']);
+    expect(fullColumns(data, i => i !== 1)).toEqual(['caso', 'valor']);
+  });
+  it('o aviso diz a linha e a coluna; CSV nunca tem', () => {
+    expect(describeMissingCells(data)).toBe('Row 2 has no "valor".');
+    expect(describeMissingCells(ok(parseCsv('a,b\n1\n2,3')))).toBeNull();
+    const many = { columns: ['a'], rows: Array.from({ length: 5 }, () => ({})) };
+    expect(describeMissingCells(many)).toBe('Row 1 has no "a". Row 2 has no "a". Row 3 has no "a" — and 2 more rows.');
   });
 });

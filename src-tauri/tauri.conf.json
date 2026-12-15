@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "DevFlow",
-  "version": "1.5.1",
+  "version": "1.5.4",
   "identifier": "com.DevFlow.dev",
   "build": {
     "frontendDist": "../out",
@@ -24,8 +24,20 @@
       }
     ],
     "security": {
-   
-      "csp": null
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self' https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/",
+        "style-src": "'self' 'unsafe-inline' https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/",
+        "font-src": "'self' data: https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/",
+        "img-src": "'self' data: blob: https:",
+        "connect-src": "'self' ipc: http://ipc.localhost",
+        "worker-src": "'self' blob: data:",
+        "frame-src": "'self' devflow-ext: http://devflow-ext.localhost",
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "form-action": "'self'"
+      },
+      "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
   "bundle": {

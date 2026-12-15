@@ -113,6 +113,74 @@ function context(collections: CollectionItem[]): McpContext {
 
 const created = (ctx: McpContext) => (ctx.addCollectionItem as any).mock.calls[0][1] as CollectionItem;
 
+describe('create_flow: numeração dos passos', () => {
+  const flow01 = 'Sprints / Sprint 121 / User Story 1345299: [Sales.B2B.Api] Migrar os Métodos de Change e Cancel para V4 / Flow 01 - Fluxo Cancelamento com Reembolso';
+
+  it('passo copiado de outro flow leva o número da posição, não o da origem (antes: 05, 07, 03)', async () => {
+    const ctx = context(b2bTree());
+    const out: any = await executeMcpTool(
+      'create_flow',
+      {
+        name: 'Flow 02',
+        steps: [
+          { duplicateFrom: `${flow01} / 05 - Order v1` },
+          { copyFrom: `${flow01} / 07 - Checkout v1` },
+          { duplicateFrom: `${flow01} / 03 - 2FA`, name: '03 - Novo passo' },
+        ],
+      },
+      ctx
+    );
+    expect(out.steps.map((s: any) => s.name)).toEqual(['01 - Order v1', '02 - Checkout v1', '03 - Novo passo']);
+  });
+
+  it('setNextRequest copiado aponta para o nome novo do passo (antes: next-request-target)', async () => {
+    const jump = 'pm.execution.setNextRequest("07 - Checkout v1");\npostman.setNextRequest(\'05 - Order v1\');';
+    const tree = b2bTree();
+    // O 05 da referência ganha um salto para o 07 (e para si mesmo, com aspas simples).
+    const flow = (function find(items: CollectionItem[]): CollectionItem | undefined {
+      for (const i of items) {
+        if (i.name === 'Flow 01 - Fluxo Cancelamento com Reembolso') return i;
+        const inner = i.item && find(i.item);
+        if (inner) return inner;
+      }
+    })(tree)!;
+    const source = flow.item!.find(i => i.name === '05 - Order v1')!;
+    source.request!.scripts!.postResponse = jump;
+    const ctx = context(tree);
+    const out: any = await executeMcpTool(
+      'create_flow',
+      { name: 'Flow 02', steps: [{ duplicateFrom: `${flow01} / 05 - Order v1` }, { copyFrom: `${flow01} / 07 - Checkout v1` }] },
+      ctx
+    );
+    const post = created(ctx).item![0].request!.scripts!.postResponse;
+    expect(post).toContain('pm.execution.setNextRequest("02 - Checkout v1")');
+    expect(post).toContain("postman.setNextRequest('01 - Order v1')");
+    expect(out.check.steps[0].problems.map((p: any) => p.code)).not.toContain('next-request-target');
+  });
+
+  it('salto para passo que não foi copiado fica como está (o check acusa)', async () => {
+    const tree = b2bTree();
+    const ctx = context(tree);
+    const out: any = await executeMcpTool(
+      'create_flow',
+      { name: 'Flow 02', steps: [{ copyFrom: `${flow01} / 05 - Order v1`, postResponseScript: 'pm.execution.setNextRequest("07 - Checkout v1");' }] },
+      ctx
+    );
+    expect(created(ctx).item![0].request!.scripts!.postResponse).toContain('"07 - Checkout v1"');
+    expect(out.check.steps[0].problems.map((p: any) => p.code)).toContain('next-request-target');
+  });
+
+  it('numberSteps: false mantém os nomes como vieram', async () => {
+    const ctx = context(b2bTree());
+    const out: any = await executeMcpTool(
+      'create_flow',
+      { name: 'Flow 02', numberSteps: false, steps: [{ duplicateFrom: `${flow01} / 05 - Order v1` }] },
+      ctx
+    );
+    expect(out.steps[0].name).toBe('05 - Order v1');
+  });
+});
+
 describe('create_flow com copyFrom / scriptsFrom', () => {
   it('copia a origem pelo caminho, sem os scripts nem os examples dela, e aplica o que vier por cima', async () => {
     const ctx = context(b2bTree());
@@ -294,6 +362,29 @@ describe('create_flow_from_recipe — Grupos', () => {
     const order = steps.find(s => /Post Order/.test(s.name))!;
     expect(order.request!.url).toBe('{{urlOrderGroups}}/api/v1/order');
   });
+
+  it('pular um passo do bloco de autenticação renumera tudo pela posição (antes: dois "03" e nenhum "02")', async () => {
+    const ctx = context(gruposTree());
+    const out: any = await executeMcpTool(
+      'create_flow_from_recipe',
+      {
+        id: 'grupos-cotacao-pedido',
+        answers: { auth: 'msal', route: 'SDU → GRU', pax: '12', orderUrl: 'Sim' },
+        overrides: { '02 - Token Groups v1 (AzulCorp)': { skip: true }, 'POST Quote': { name: '09 - Criar cotação' } },
+        parentFolderId: 'Method Flows Grupos - Claude',
+        dryRun: true,
+      },
+      ctx
+    );
+    expect(out.plan.map((p: any) => p.name)).toEqual([
+      '01 - Gerar token MSAL',
+      '02 - Authenticate Groups v1 (AzulCorp)',
+      '03 - Criar cotação',
+      '04 - AirSearch (AzulCorp)',
+      '05 - Post Order',
+      '06 - Checkout',
+    ]);
+  });
 });
 
 describe('regras da receita', () => {
@@ -308,5 +399,28 @@ describe('regras da receita', () => {
   it('Flow NN = próximo número livre', () => {
     expect(numberedFlowName('Flow NN - Reserva', ['Flow 01 - A', 'Flow 07 - B', 'Outra'])).toBe('Flow 08 - Reserva');
     expect(numberedFlowName('Flow NN - Reserva', [])).toBe('Flow 01 - Reserva');
+  });
+});
+
+describe('create_flow_from_recipe: environment', () => {
+  const answers = { payment: 'hold', route: 'VCP → SDU', pax: '1', minHours: '2' };
+
+  it('environment da receita fora do workspace: confere com o selecionado e avisa (antes: sem env, "crie" tudo)', async () => {
+    const ctx = context(b2bTree());
+    ctx.environments = [{ ...(ctx.environments[0] as any), name: 'dev' }];
+    ctx.activeEnvironmentName = 'dev';
+    const out: any = await executeMcpTool('create_flow_from_recipe', { id: 'b2b-reserva-partida-24h', answers }, ctx);
+    expect(out.environment).toBe('dev');
+    expect(out.environmentNote).toMatch(/recipe environment "5by5" is not in this workspace; checked against "dev"/);
+    // As variáveis existem no "dev": nada a criar por falta de environment.
+    expect(out.variablesToCreate ?? []).not.toContain('urlUser');
+  });
+
+  it('environment pedido que não existe é recusado, como nas outras ferramentas', async () => {
+    const ctx = context(b2bTree());
+    await expect(executeMcpTool('create_flow_from_recipe', { id: 'b2b-reserva-partida-24h', answers, environment: 'nao-existe' }, ctx)).rejects.toThrow(
+      /Environment "nao-existe" not found/
+    );
+    expect(ctx.addCollectionItem).not.toHaveBeenCalled();
   });
 });

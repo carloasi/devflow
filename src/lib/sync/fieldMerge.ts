@@ -45,6 +45,7 @@ export const MERGE_FIELDS = [
 export const REST_DIFF_FIELDS: ReadonlySet<string> = new Set([
   'bodyType',
   'disabledDefaultHeaders',
+  'disabledQueryParams',
   'protocol',
   'grpc',
   'variable',

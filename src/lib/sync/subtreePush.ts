@@ -68,6 +68,45 @@ export function withSubtreeFrom(
   const theirs = locate(out, itemId);
   if (theirs?.parent) theirs.parent.item!.splice(theirs.index, 1);
 
+  // E o que foi movido daqui de fora pra DENTRO dele: continuava também na
+  // pasta antiga de lá, e o GitHub ficava com o mesmo item duas vezes.
+  const inside = (node: CollectionItem): void => {
+    for (const child of node.item ?? []) {
+      const old = locate(out, child.id);
+      if (old?.parent) old.parent.item!.splice(old.index, 1);
+      inside(child);
+    }
+  };
+  inside(mine.node);
+
+  place(out, mergedRoot, mine, structuredClone(mine.node));
+
+  // O que saiu de lá com as remoções acima mas aqui só mudou de pasta: vai
+  // pro lugar novo, com o conteúdo de lá (a edição dele não foi escolhida).
+  // Sem isto o envio apagava do GitHub um item que continua existindo aqui.
+  const restoreMoved = (node: CollectionItem): void => {
+    for (const child of node.item ?? []) {
+      const there = findNode([remoteRoot], child.id);
+      if (there && !findNode([out], child.id)) {
+        place(out, mergedRoot, locate(mergedRoot, child.id)!, structuredClone(there.item ? { ...there, item: [] } : there));
+      }
+      restoreMoved(child);
+    }
+  };
+  restoreMoved(mergedRoot);
+  return out;
+}
+
+/**
+ * Põe `node` em `out` no lugar que ele tem em `mergedRoot` (`mine`), criando
+ * vazias as pastas do caminho que ainda não existem em `out`.
+ */
+function place(
+  out: CollectionItem,
+  mergedRoot: CollectionItem,
+  mine: { parent: CollectionItem | null; index: number },
+  node: CollectionItem
+): void {
   // Cadeia de pastas, da raiz até o pai do item, do lado daqui.
   const chain: CollectionItem[] = [];
   for (let at = mine.parent; at && at.id !== mergedRoot.id; at = locate(mergedRoot, at.id)?.parent ?? null) {
@@ -90,6 +129,64 @@ export function withSubtreeFrom(
   }
 
   const siblings = (parent.item ??= []);
-  siblings.splice(Math.min(mine.index, siblings.length), 0, structuredClone(mine.node));
+  siblings.splice(Math.min(mine.index, siblings.length), 0, node);
+}
+
+/** Cada id e a collection (raiz) em que ele está. */
+function rootsById(tree: CollectionItem[]): Map<string, CollectionItem> {
+  const out = new Map<string, CollectionItem>();
+  const walk = (node: CollectionItem, root: CollectionItem) => {
+    out.set(node.id, root);
+    node.item?.forEach(child => walk(child, root));
+  };
+  tree.forEach(root => walk(root, root));
   return out;
+}
+
+/** Ids das collections entre as quais algo mudou de lugar, de `a` pra `b`, a partir de `rootId` (incluída). */
+export function linkedRoots(a: CollectionItem[], b: CollectionItem[], rootId: string): Set<string> {
+  const inB = rootsById(b);
+  const pairs = [...rootsById(a)]
+    .map(([id, root]) => [root.id, inB.get(id)?.id] as const)
+    .filter((pair): pair is readonly [string, string] => !!pair[1] && pair[0] !== pair[1]);
+  const out = new Set([rootId]);
+  for (let size = 0; size !== out.size; ) {
+    size = out.size;
+    for (const [x, y] of pairs) if (out.has(x) || out.has(y)) out.add(x).add(y);
+  }
+  return out;
+}
+
+/**
+ * Algo do item `itemId` (uma collection, pasta ou request) está em OUTRA
+ * collection no outro lado? Devolve o nome do primeiro, ou null.
+ *
+ * Cada collection é um arquivo no GitHub: passar só um dos dois deixava o
+ * item nos dois arquivos, ou em nenhum. Quem sincroniza só um pedaço tem que
+ * recusar — só o workspace inteiro leva os dois juntos.
+ */
+export function movedAcrossCollections(a: CollectionItem[], b: CollectionItem[], itemId: string): string | null {
+  const inA = rootsById(a);
+  const inB = rootsById(b);
+  const crossed = (node: CollectionItem) => {
+    const [x, y] = [inA.get(node.id), inB.get(node.id)];
+    return !!x && !!y && x.id !== y.id;
+  };
+  const search = (node: CollectionItem): string | null => {
+    if (crossed(node)) return node.name;
+    for (const child of node.item ?? []) {
+      const found = search(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  for (const root of [inA.get(itemId), inB.get(itemId)]) {
+    const at = root && locate(root, itemId);
+    if (!at) continue;
+    const found = search(at.node);
+    if (found) return found;
+    // As pastas acima também: o item vai junto com elas.
+    for (let up = at.parent; up; up = locate(root, up.id)?.parent ?? null) if (crossed(up)) return up.name;
+  }
+  return null;
 }

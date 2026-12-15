@@ -1,16 +1,15 @@
 import { Tab } from '@/app/types/Tab'
+import { secureLocal } from './secureLocal'
 
-// Rascunhos locais de abas com alteração não salva — usado quando uma aba
-// dirty precisa ser fechada sem exibir o modal de confirmação "Unsaved
-// changes" (ex: ao trocar de pasta favorita). Em vez de descartar a edição
-// ou forçar um save/push pro GitHub, o conteúdo é guardado aqui e restaurado
-// (ainda marcado como dirty) na próxima vez que o mesmo request for aberto —
-// o usuário decide, naquele momento, se quer salvar ou não.
+// Rascunhos de abas com alteração não salva, deixados por versões antigas: a
+// edição volta (ainda marcada como dirty) na próxima vez que a mesma request
+// for aberta. Nada grava rascunho novo — as abas abertas, com as edições, já
+// ficam no tabsStore. Cifrado (ver secureLocal): pode ter token num header.
 const STORAGE_KEY = 'devflow_tab_drafts'
 
 function readAll(): Record<string, Tab> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = secureLocal.getItem(STORAGE_KEY)
     if (!raw) return {}
     const parsed = JSON.parse(raw)
     return parsed && typeof parsed === 'object' ? parsed : {}
@@ -22,16 +21,10 @@ function readAll(): Record<string, Tab> {
 
 function writeAll(drafts: Record<string, Tab>): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(drafts))
+    secureLocal.setItem(STORAGE_KEY, JSON.stringify(drafts))
   } catch (e) {
     console.error('Erro ao salvar rascunhos de abas:', e)
   }
-}
-
-export function saveTabDraft(tab: Tab): void {
-  const drafts = readAll()
-  drafts[tab.id] = { ...tab, isDirty: true }
-  writeAll(drafts)
 }
 
 export function getTabDraft(id: string): Tab | null {

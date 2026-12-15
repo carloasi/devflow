@@ -32,9 +32,16 @@ interface Props {
   ) => Promise<void> | void;
   /** Clique na linha: fecha Settings e abre o item na árvore (AppLayout). */
   onJumpToItem?: (requestId: string) => void;
+  /**
+   * Variáveis do environment ativo, onde as extraídas vão parar. `null` =
+   * nenhum environment ativo: extrair apagaria a credencial da request sem
+   * guardá-la em lugar nenhum, então o botão fica desligado.
+   */
+  environmentVariables?: { key: string; value: string }[] | null;
 }
 
-export function SecretScanPanel({ collections, onApply, onJumpToItem }: Props) {
+export function SecretScanPanel({ collections, onApply, onJumpToItem, environmentVariables }: Props) {
+  const noEnvironment = environmentVariables === null;
   const [findings, setFindings] = useState<SecretFinding[] | null>(null);
   // Cópia de trabalho da árvore, tirada na varredura.
   //
@@ -65,18 +72,18 @@ export function SecretScanPanel({ collections, onApply, onJumpToItem }: Props) {
 
   const apply = async (
     decisions: Parameters<typeof applySecretActions>[1],
-    message: string
+    message: string | ((result: ReturnType<typeof applySecretActions>) => string)
   ) => {
     if (decisions.length === 0) return;
     setApplying(true);
     try {
-      const result = applySecretActions(working ?? collections, decisions);
+      const result = applySecretActions(working ?? collections, decisions, environmentVariables ?? []);
       await onApply(result.roots, result.variables);
       setWorking(result.roots);
       // Varre de novo em vez de remover da lista na mão: o que sobrou é o que
       // a árvore nova diz, e não o que esta tela acha que sobrou.
       setFindings(scanTree(result.roots));
-      setDone(message);
+      setDone(typeof message === 'string' ? message : message(result));
     } finally {
       setApplying(false);
     }
@@ -93,7 +100,8 @@ export function SecretScanPanel({ collections, onApply, onJumpToItem }: Props) {
   const extract = (finding: SecretFinding) =>
     apply(
       [{ finding, action: { type: 'extract', variable: finding.suggestedVariable } }],
-      `Moved to {{${finding.suggestedVariable}}}.`
+      // O nome usado de fato: pode ter ganhado sufixo (ver pickVariableName).
+      result => `Moved to {{${result.assigned[0]?.variable ?? finding.suggestedVariable}}}.`
     );
 
   const busy = scanning || applying;
@@ -179,6 +187,7 @@ export function SecretScanPanel({ collections, onApply, onJumpToItem }: Props) {
                       </div>
                       <div className="mt-0.5 flex items-center gap-1.5 flex-wrap">
                         <span className="text-[10px] font-mono text-pm-text-secondary">
+                          {f.inExampleRequest ? 'example request · ' : ''}
                           {f.location.type === 'header'
                             ? f.location.key
                             : f.location.type === 'exampleHeader'
@@ -198,8 +207,10 @@ export function SecretScanPanel({ collections, onApply, onJumpToItem }: Props) {
 
                     <button
                       onClick={e => { e.stopPropagation(); extract(f) }}
-                      disabled={busy}
-                      title={`Move the value into {{${f.suggestedVariable}}} and reference it here`}
+                      disabled={busy || noEnvironment}
+                      title={noEnvironment
+                        ? 'Select an environment first — the value needs somewhere to go'
+                        : `Move the value into {{${f.suggestedVariable}}} and reference it here`}
                       className="shrink-0 flex items-center gap-1 h-6 px-2 rounded text-[10px] border border-pm-border text-pm-text-secondary hover:text-pm-text hover:bg-pm-hover transition-colors cursor-pointer disabled:opacity-50"
                     >
                       <Variable size={10} />

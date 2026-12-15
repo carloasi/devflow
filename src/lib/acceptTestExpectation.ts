@@ -92,8 +92,11 @@ function readStringLiteral(source: string, quoteIndex: number): { value: string;
   }
 }
 
-/** Limites (índices em `script`) do pm.test(...) cujo nome bate com `testName`. */
-function findPmTestBlock(script: string, testName: string): { start: number; end: number } | null {
+/**
+ * Limites (índices em `script`) do pm.test(...) cujo nome bate com `testName`,
+ * e onde termina a string do nome (logo após a aspa de fechamento).
+ */
+function findPmTestBlock(script: string, testName: string): { start: number; end: number; nameEnd: number } | null {
   const callRegex = /pm\.test\s*\(/g;
   let match: RegExpExecArray | null;
   while ((match = callRegex.exec(script))) {
@@ -106,7 +109,7 @@ function findPmTestBlock(script: string, testName: string): { start: number; end
 
     const closeIndex = matchingParenIndex(script, openParenIndex);
     if (closeIndex === -1) return null;
-    return { start: match.index, end: closeIndex + 1 };
+    return { start: match.index, end: closeIndex + 1, nameEnd: literal.end };
   }
   return null;
 }
@@ -132,21 +135,22 @@ export function acceptTestExpectation(script: string, testName: string, failureM
   if (!block) return null;
 
   const method = equalKind === 'equal' ? 'equal' : 'eql';
-  const blockText = script.slice(block.start, block.end);
+  // `pm.test("nome"` e o corpo, separados: a asserção só é procurada no corpo,
+  // e o "(200)" só é trocado no nome.
+  const head = script.slice(block.start, block.nameEnd);
+  const body = script.slice(block.nameEnd, block.end);
   const assertionPattern = new RegExp(`\\.${method}\\(\\s*${escapeRegExp(expectedLiteral)}\\s*\\)`, 'g');
-  const occurrences = blockText.match(assertionPattern);
+  const occurrences = body.match(assertionPattern);
   if (!occurrences || occurrences.length !== 1) return null;
 
-  const updatedBlock = blockText.replace(assertionPattern, `.${method}(${actualLiteral})`);
+  const updatedBody = body.replace(assertionPattern, `.${method}(${actualLiteral})`);
 
-  // Convenção vista no nome do teste ("... (200)"): se o número esperado
-  // ainda aparece entre parênteses (só pode ser no nome — a asserção já foi
-  // trocada acima), atualiza junto, senão o nome mentiria sobre o que a
-  // asserção passa a checar.
+  // Convenção vista no nome do teste ("... (200)"): atualiza junto, senão o
+  // nome mentiria sobre o que a asserção passa a checar. SÓ no nome: antes a
+  // troca valia pro bloco inteiro, e um pm.response.to.have.status(200) ao
+  // lado virava status(3) ao aceitar o tamanho de uma lista.
   const nameSuffixPattern = new RegExp(`\\(${escapeRegExp(expectedLiteral)}\\)`, 'g');
-  const withUpdatedName = nameSuffixPattern.test(updatedBlock)
-    ? updatedBlock.replace(nameSuffixPattern, `(${actualLiteral})`)
-    : updatedBlock;
+  const updatedHead = head.replace(nameSuffixPattern, `(${actualLiteral})`);
 
-  return script.slice(0, block.start) + withUpdatedName + script.slice(block.end);
+  return script.slice(0, block.start) + updatedHead + updatedBody + script.slice(block.end);
 }

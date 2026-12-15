@@ -18,11 +18,9 @@ export function DataSettingsSection() {
   const handleClearAll = async () => {
     setClearing(true);
     try {
-      // Response history (localStorage) nunca lança, mas load test history
-      // passa pelo backend Rust — se ela falhar, ainda queremos ter limpo o
-      // que já foi possível.
-      clearAllResponseHistory();
-      await clearAllLoadTestHistory();
+      // Os dois, mesmo que um falhe.
+      const results = await Promise.allSettled([clearAllResponseHistory(), clearAllLoadTestHistory()]);
+      for (const r of results) if (r.status === 'rejected') throw r.reason;
       setDone(true);
       setTimeout(() => setDone(false), 2000);
     } catch (err) {

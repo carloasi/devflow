@@ -176,7 +176,7 @@ export function findReferenceStep(collections: CollectionItem[], ref: ScriptsRef
 }
 
 const PATCH_KEYS: (keyof RequestPatch)[] = [
-  'method', 'url', 'pathParams', 'headers', 'body', 'bodyType', 'auth', 'preRequestScript', 'postResponseScript',
+  'method', 'url', 'pathParams', 'headers', 'body', 'bodyType', 'auth', 'preRequestScript', 'postResponseScript', 'description',
 ];
 
 function patchOf(spec: Record<string, unknown>): RequestPatch {
@@ -193,6 +193,12 @@ export interface BuiltStep {
   source?: string;
   /** De onde vieram os scripts, quando houve scriptsFrom. */
   scriptsSource?: string;
+  /** Id da request de origem num duplicateFrom (cópia fiel): leva as marcas do Runner. */
+  duplicatedFromId?: string;
+  /** Nome da request de origem e do passo de referência (scriptsFrom): os setNextRequest
+   *  copiados apontam para eles e são trocados pelo nome novo do passo. */
+  sourceName?: string;
+  scriptsSourceName?: string;
   warnings: string[];
 }
 
@@ -224,9 +230,13 @@ export function buildFlowStep(
   const fields = { ...spec };
 
   let scriptsSource: string | undefined;
+  let scriptsSourceName: string | undefined;
+  let sourceName: string | undefined;
+  let duplicatedFromId: string | undefined;
   if (spec.scriptsFrom) {
     const reference = findReferenceStep(collections, spec.scriptsFrom as ScriptsRef | string);
     scriptsSource = reference.path;
+    scriptsSourceName = reference.item.name;
     const scripts = reference.item.request?.scripts ?? { preRequest: '', postResponse: '' };
     const referencePre = scripts.preRequest ?? '';
     const referencePost = scripts.postResponse ?? '';
@@ -246,8 +256,10 @@ export function buildFlowStep(
   if (copyRef) {
     const found = findSourceRequest(collections, copyRef);
     source = found.path;
+    sourceName = found.item.name;
     const base = String(spec.name ?? '').trim() || found.item.name;
     node = cloneRequestNode(found.item, name(base));
+    if (spec.duplicateFrom) duplicatedFromId = found.item.id;
     if (!spec.duplicateFrom) {
       // copyFrom: a request, não os testes nem os examples da origem.
       delete node.item;
@@ -300,5 +312,5 @@ export function buildFlowStep(
     };
   }
 
-  return { node, source, scriptsSource, warnings };
+  return { node, source, scriptsSource, sourceName, scriptsSourceName, warnings, ...(duplicatedFromId ? { duplicatedFromId } : {}) };
 }

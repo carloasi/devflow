@@ -47,6 +47,7 @@ let props: {
   lastChangeOf: ReturnType<typeof vi.fn>;
   runAction: ReturnType<typeof vi.fn>;
   discard: ReturnType<typeof vi.fn>;
+  discardAll: ReturnType<typeof vi.fn>;
   openItem: ReturnType<typeof vi.fn>;
 };
 
@@ -87,6 +88,7 @@ beforeEach(() => {
     lastChangeOf: vi.fn(async () => ({ authorName: 'Bia', date: new Date().toISOString() })),
     runAction: vi.fn(async () => done),
     discard: vi.fn(async () => done),
+    discardAll: vi.fn(async () => done),
     openItem: vi.fn(),
   };
 });
@@ -140,11 +142,65 @@ describe('Sync Center', () => {
     await flush();
   });
 
+  it('"Discard all" asks first, says what is lost, and only then discards', async () => {
+    const all = 'Discard every unsent change: the whole workspace becomes like GitHub — nothing is sent';
+    const dialogButton = (label: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find(b => b.textContent?.trim() === label)!;
+    props.loadOverview = vi.fn(async () =>
+      overview({ outgoing: [item('b', ['API', 'Checkout']), item('n', ['API', 'New'], { change: 'new', kind: 'folder', insideRequests: 3 })] })
+    );
+    await mount('outgoing');
+    await click(byTitle(all)[0]);
+    expect(text()).toContain('3 item(s) created here will be deleted');
+    expect(text()).toContain('1 change(s) waiting to be received come in too');
+    await click(dialogButton('Cancel'));
+    expect(props.discardAll).not.toHaveBeenCalled();
+    await click(byTitle(all)[0]);
+    await click(dialogButton('Discard all'));
+    expect(props.discardAll).toHaveBeenCalledTimes(1);
+    expect(props.runAction).not.toHaveBeenCalled();
+  });
+
+  it('"Discard all" is off with nothing of yours to discard', async () => {
+    props.loadOverview = vi.fn(async () => overview({ outgoing: [] }));
+    await mount('incoming');
+    expect(byTitle('Discard every unsent change: the whole workspace becomes like GitHub — nothing is sent')[0].disabled).toBe(true);
+  });
+
   it('a failed read shows the error instead of "nothing to do"', async () => {
     props.loadOverview = vi.fn(async () => {
       throw new Error('Could not read GitHub.');
     });
     await mount();
     expect(text()).toContain('Could not read GitHub.');
+  });
+});
+
+describe('Sync Center: "Undo" na visão lado a lado', () => {
+  it('um item apagado aqui volta: Undo confirma e descarta a mudança daquele item', async () => {
+    props.loadOverview = vi.fn(async () =>
+      overview({
+        incoming: [],
+        outgoing: [
+          item('d', ['API', '05- Exemplo erro'], {
+            change: 'deleted',
+            existsHere: false,
+            fields: [{ field: 'content', before: 'GET {{base}}/x', after: '', base: null } as never],
+          }),
+        ],
+      })
+    );
+    await mount('outgoing');
+    // A Central abre direto na visão lado a lado.
+    const [undo] = byTitle(
+      'Undo this change here: the item goes back to the GitHub version (a deleted item comes back) — nothing is sent'
+    );
+    expect(undo).toBeTruthy();
+    expect(undo.textContent).toContain('Undo');
+    await click(undo);
+    expect(text()).toContain('"05- Exemplo erro" comes back, with the GitHub content.');
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Discard')!;
+    await click(confirm);
+    expect(props.discard).toHaveBeenCalledWith({ itemId: 'd', label: '05- Exemplo erro' });
   });
 });

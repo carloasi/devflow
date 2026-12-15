@@ -137,10 +137,31 @@ describe('run_collection com detail: "failures"', () => {
     },
   ] as unknown as CollectionItem[];
 
-  it('com stopOnFailure, os casos que não rodaram entram na matriz como "não executado"', async () => {
-    const out: any = await executeMcpTool('run_collection', { folderId: 'suite', detail: 'failures', stopOnFailure: true }, context(suite));
-    expect(out.completed).toBe(3);
-    expect(out.matrix.find((r: any) => r.case === 'C-03')).toMatchObject({ result: 'não executado', group: 'B - Formato' });
+  it('avisa o progresso de cada passo', async () => {
+    const notes: string[] = [];
+    const ctx = { ...context(suite), reportProgress: (p: number, total: number, msg: string) => notes.push(`${p}/${total} ${msg}`) };
+    await executeMcpTool('run_collection', { folderId: 'suite' }, ctx);
+    expect(notes[0]).toBe('0/5 step 1/5: 01 - Token');
+    expect(notes).toContain('3/5 step 3/5: 03 - C-02 - Ausente → 400 (failed)');
+    expect(notes[notes.length - 1]).toMatch(/^5\/5 /);
+  });
+
+  it('com stopOnFailure, os casos que não rodaram entram na matriz como "não executado" — e o grupo seguinte roda', async () => {
+    // Um caso depois do C-02 (que falha) no mesmo grupo: é ele que não roda.
+    // Os grupos são independentes, como na tela do Runner: o B roda inteiro.
+    const withAfter = [
+      {
+        ...suite[0],
+        item: [
+          { ...suite[0].item![0], item: [...suite[0].item![0].item!, req('a3', '04 - C-04 - Nulo')] },
+          suite[0].item![1],
+        ],
+      },
+    ] as unknown as CollectionItem[];
+    const out: any = await executeMcpTool('run_collection', { folderId: 'suite', detail: 'failures', stopOnFailure: true }, context(withAfter));
+    expect(out.completed).toBe(5);
+    expect(out.matrix.find((r: any) => r.case === 'C-04')).toMatchObject({ result: 'não executado', group: 'A - Obrigatórios' });
+    expect(out.matrix.find((r: any) => r.case === 'C-03')).toMatchObject({ result: 'passou', group: 'B - Formato' });
   });
 
   it('suíte inteira numa chamada: detalhe só das falhas, resumo por grupo e matriz por caso', async () => {

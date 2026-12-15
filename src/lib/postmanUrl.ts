@@ -20,6 +20,8 @@
 export interface PostmanQueryParam {
   key: string;
   value: string;
+  /** Desmarcado na tabela de Params: não vai na request. */
+  disabled?: true;
 }
 
 export interface PostmanUrlAuth {

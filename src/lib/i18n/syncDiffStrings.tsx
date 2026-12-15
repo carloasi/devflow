@@ -59,11 +59,18 @@ const en = {
   undoAfterPush: 'The pull can no longer be undone — something was pushed to GitHub after it.',
   tabsReloaded: (n: number, name: string) =>
     n === 1 ? `"${name}" was open and got the merged version` : `${n} open tabs got the merged version`,
-  tabsDirtyChanged: (n: number, name: string) =>
-    n === 1
-      ? `"${name}" changed in the merge, but the tab has unsaved edits — it still shows your version. Saving joins your edits with what came in (and asks if you both changed the same part).`
-      : `${n} open tabs changed in the merge, but have unsaved edits — they still show your version. Saving joins your edits with what came in (and asks if you both changed the same part).`,
-  tabsReload: 'Reload (discard edits)',
+  // Aviso de aba com edição não salva cujo item mudou no pull/merge.
+  tabsDirty: (n: number, name: string) => ({
+    title: n === 1 ? `A new version of “${name}” came in` : `New versions of ${n} open tabs came in`,
+    why:
+      n === 1
+        ? 'It came from GitHub in the last sync, but this tab has unsaved edits of yours. So you don’t lose them, the tab keeps showing your version.'
+        : 'They came from GitHub in the last sync, but these tabs have unsaved edits of yours. So you don’t lose them, they keep showing your version.',
+    next: 'When you save, your edits are joined with the new version. If you both changed the same part, the app asks which one stays.',
+    keep: 'Keep my edits',
+    reload: n === 1 ? 'Discard and load the new one' : 'Discard and load the new ones',
+    close: 'Close (keeps your edits)',
+  }),
   undoLosesEdits: 'You edited things after the pull. Undoing goes back to before the pull and discards those edits too.',
   undoAnyway: 'Undo anyway',
   historyButton: 'History',
@@ -172,6 +179,8 @@ const en = {
   mvManualNote: 'Edited by hand — the checkboxes no longer apply. Undecided conflicts are marked between <<<<<<< and >>>>>>>: keep the right text and delete the markers.',
   mvShowLines: (n: number) => `Show ${n} unchanged line(s)`,
   mvResolveFirst: (n: number) => `Resolve ${n} conflict(s) in the merge first`,
+  decideFirst: (n: number) => (n === 1 ? 'Decide 1 conflict first' : `Decide ${n} conflicts first`),
+  decideFirstTitle: 'Show the conflicts that still need a choice: Mine, GitHub or Merge',
 
   // Aviso "alguém mudou no GitHub"
   rcTitle: 'Changes on GitHub',
@@ -262,6 +271,7 @@ const en = {
   scBehindOnly: (n: number) =>
     `${n} file(s) changed on GitHub but already match what you have here — Receive marks them as read.`,
   scResultDismiss: 'Dismiss',
+  scResultMore: (n: number) => `+${n} more`,
   scAllSynced: 'Everything is in sync with GitHub',
   scContent: 'Content',
   scInsideRequests: (n: number) => `Requests inside (${n})`,
@@ -283,6 +293,8 @@ const en = {
     'This does not just leave it out of the push (the commit): the item itself changes on this computer, and your changes to it are lost. "Undo" is available right after.',
   scSendWithoutHint: 'To push without it, use "Push" only on the items you want to send.',
   scDiscardTitle: 'Make it like the GitHub version — nothing is sent',
+  scUndo: 'Undo',
+  scUndoTitle: 'Undo this change here: the item goes back to the GitHub version (a deleted item comes back) — nothing is sent',
   // `inside`: quantas requests há dentro da pasta (na versão que será
   // apagada, restaurada ou trocada). Cada caso diz o que de fato acontece —
   // pasta nova é APAGADA com tudo dentro, não "volta".
@@ -311,6 +323,21 @@ const en = {
   scDiscarded: (label: string) => `"${label}" now matches GitHub. Nothing was sent.`,
   scDiscardNothing: (label: string) => `"${label}" already matches GitHub — nothing to discard.`,
   scDiscardStale: 'Refresh Sync and try again.',
+  scDiscardEverythingHint: 'Discard every unsent change: the whole workspace becomes like GitHub — nothing is sent',
+  scDiscardEverythingTitle: (workspace: string) => `Discard everything not sent in "${workspace}"?`,
+  scDiscardEverythingWarning:
+    'The whole workspace on this computer becomes like GitHub, and your unsent changes are lost. "Undo" is available right after.',
+  scDiscardEverythingConfirm: (n: { created: number; changed: number; conflicts: number; envs: number; incoming: number }) =>
+    [
+      n.created && `${n.created} item(s) created here will be deleted (they are not on GitHub).`,
+      n.changed && `${n.changed} changed, moved or deleted item(s) go back to the GitHub version.`,
+      n.conflicts && `${n.conflicts} conflict(s) take the GitHub version.`,
+      n.envs && `${n.envs} environment change(s) go back to GitHub; environments and variables created here are deleted.`,
+      n.incoming && `${n.incoming} change(s) waiting to be received come in too.`,
+      'Nothing is sent.',
+    ].filter(Boolean).join(' '),
+  scDiscardedEverything: 'Everything was discarded: the workspace now matches GitHub. Nothing was sent.',
+  scDiscardEverythingEmpty: 'This workspace has no collections on GitHub yet. Discarding would delete everything, so nothing was changed.',
   scMovedFromTo: (from: string, to: string) => `Moved: ${from} → ${to}`,
   scBadgeHint: (change: string, tab: string): string => {
     if (change === 'conflict' || tab === 'conflicts') return 'Changed here and on GitHub — needs your decision.'
@@ -419,6 +446,7 @@ const en = {
   nowGithub: '(Now: GitHub.)',
   nowMerged: '(Now: Merge.)',
   nowMine: '(Now: Mine.)',
+  nowUndecided: '(Not decided yet: choose a side.)',
 
   // Rodapé
   footerSummary: (fromGithub: number, mine: number) => `${fromGithub} from GitHub · ${mine} mine`,
@@ -542,11 +570,17 @@ const ptBR: SyncDiffStrings = {
   undoAfterPush: 'Não dá mais para desfazer o pull — algo foi enviado ao GitHub depois dele.',
   tabsReloaded: (n: number, name: string) =>
     n === 1 ? `"${name}" estava aberta e foi atualizada com a versão do merge` : `${n} abas abertas foram atualizadas com a versão do merge`,
-  tabsDirtyChanged: (n: number, name: string) =>
-    n === 1
-      ? `"${name}" mudou no merge, mas a aba tem edições não salvas — ela continua com a sua versão. Ao salvar, suas edições se juntam ao que chegou (e o app pergunta se os dois mexeram na mesma parte).`
-      : `${n} abas abertas mudaram no merge, mas têm edições não salvas — continuam com a sua versão. Ao salvar, suas edições se juntam ao que chegou (e o app pergunta se os dois mexeram na mesma parte).`,
-  tabsReload: 'Recarregar (descarta edições)',
+  tabsDirty: (n: number, name: string) => ({
+    title: n === 1 ? `Chegou uma versão nova de “${name}”` : `Chegaram versões novas de ${n} abas abertas`,
+    why:
+      n === 1
+        ? 'Ela veio do GitHub na última sincronização, mas esta aba tem edições suas que ainda não foram salvas. Para você não perdê-las, a aba continua mostrando a sua versão.'
+        : 'Elas vieram do GitHub na última sincronização, mas essas abas têm edições suas que ainda não foram salvas. Para você não perdê-las, elas continuam mostrando a sua versão.',
+    next: 'Ao salvar, suas edições são juntadas à versão nova. Se vocês mexeram na mesma parte, o app pergunta qual fica.',
+    keep: 'Manter minhas edições',
+    reload: n === 1 ? 'Descartar e usar a nova' : 'Descartar e usar as novas',
+    close: 'Fechar (mantém suas edições)',
+  }),
   undoLosesEdits: 'Você editou coisas depois do pull. Desfazer volta ao estado de antes dele e descarta essas edições também.',
   undoAnyway: 'Desfazer mesmo assim',
   historyButton: 'Histórico',
@@ -652,6 +686,8 @@ const ptBR: SyncDiffStrings = {
   mvManualNote: 'Editado à mão — as caixinhas deixaram de valer. Conflitos sem decisão ficam marcados entre <<<<<<< e >>>>>>>: deixe o texto certo e apague as marcas.',
   mvShowLines: (n: number) => `Mostrar ${n} linha(s) sem mudança`,
   mvResolveFirst: (n: number) => `Resolva antes ${n} conflito(s) no merge`,
+  decideFirst: (n: number) => (n === 1 ? 'Decida antes 1 conflito' : `Decida antes ${n} conflitos`),
+  decideFirstTitle: 'Mostrar os conflitos que ainda esperam uma escolha: Minha, GitHub ou Merge',
 
   rcTitle: 'Mudanças no GitHub',
   rcConflictTitle: 'Conflito à vista no GitHub',
@@ -739,6 +775,7 @@ const ptBR: SyncDiffStrings = {
   scBehindOnly: (n: number) =>
     `${n} arquivo(s) mudaram no GitHub, mas já estão iguais aos daqui — Receber os marca como lidos.`,
   scResultDismiss: 'Fechar',
+  scResultMore: (n: number) => `+${n} mais`,
   scAllSynced: 'Tudo sincronizado com o GitHub',
   scContent: 'Conteúdo',
   scInsideRequests: (n: number) => `Requests dentro (${n})`,
@@ -760,6 +797,8 @@ const ptBR: SyncDiffStrings = {
     'Isto não tira o item só do envio (do commit): o próprio item muda neste computador, e as suas mudanças nele são perdidas. O "Desfazer" fica disponível logo em seguida.',
   scSendWithoutHint: 'Para enviar sem ele, use o "Enviar" só nos itens que quiser mandar.',
   scDiscardTitle: 'Volta à versão do GitHub — nada é enviado',
+  scUndo: 'Desfazer',
+  scUndoTitle: 'Desfaz esta mudança aqui: o item volta à versão do GitHub (um item apagado volta pra collection) — nada é enviado',
   scDiscardConfirm: (change: string, label: string, folder: boolean, inside = 0) =>
     (change === 'new'
       ? folder
@@ -785,6 +824,21 @@ const ptBR: SyncDiffStrings = {
   scDiscarded: (label: string) => `"${label}" voltou à versão do GitHub. Nada foi enviado.`,
   scDiscardNothing: (label: string) => `"${label}" já está igual ao GitHub — nada a descartar.`,
   scDiscardStale: 'Atualize a Sincronização e tente de novo.',
+  scDiscardEverythingHint: 'Descarta tudo o que não foi enviado: o workspace inteiro fica igual ao GitHub — nada é enviado',
+  scDiscardEverythingTitle: (workspace: string) => `Descartar tudo o que não foi enviado em "${workspace}"?`,
+  scDiscardEverythingWarning:
+    'O workspace inteiro neste computador fica igual ao GitHub, e as suas mudanças não enviadas são perdidas. O "Desfazer" fica disponível logo em seguida.',
+  scDiscardEverythingConfirm: (n: { created: number; changed: number; conflicts: number; envs: number; incoming: number }) =>
+    [
+      n.created && `${n.created} item(ns) criado(s) aqui será(ão) apagado(s) (não existem no GitHub).`,
+      n.changed && `${n.changed} item(ns) alterado(s), movido(s) ou apagado(s) volta(m) à versão do GitHub.`,
+      n.conflicts && `${n.conflicts} conflito(s) fica(m) com a versão do GitHub.`,
+      n.envs && `${n.envs} mudança(s) de environment volta(m) ao GitHub; environments e variáveis criados aqui são apagados.`,
+      n.incoming && `${n.incoming} mudança(s) a receber entra(m) junto.`,
+      'Nada é enviado.',
+    ].filter(Boolean).join(' '),
+  scDiscardedEverything: 'Tudo foi descartado: o workspace está igual ao GitHub. Nada foi enviado.',
+  scDiscardEverythingEmpty: 'Este workspace ainda não tem collections no GitHub. Descartar apagaria tudo, então nada foi mudado.',
   scMovedFromTo: (from: string, to: string) => `Movido: ${from} → ${to}`,
   scBadgeHint: (change: string, tab: string): string => {
     if (change === 'conflict' || tab === 'conflicts') return 'Mudou aqui e no GitHub — precisa da sua decisão.'
@@ -886,6 +940,7 @@ const ptBR: SyncDiffStrings = {
   nowGithub: '(Agora: GitHub.)',
   nowMerged: '(Agora: Merge.)',
   nowMine: '(Agora: Minha.)',
+  nowUndecided: '(Ainda sem decisão: escolha um lado.)',
 
   footerSummary: (fromGithub: number, mine: number) => `${fromGithub} do GitHub · ${mine} minhas`,
   discardLocal: (n: number) => ` · ${n} descartam trabalho local`,

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createSecretRedactor, isSecretVariable } from './redactSecrets';
+import { createSecretRedactor, isSecretVariable, redactRequestDetails } from './redactSecrets';
 
 const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl';
 
@@ -47,5 +47,18 @@ describe('createSecretRedactor', () => {
     const redact = createSecretRedactor([{ token: 'abcdef' }]);
     expect(redact(undefined)).toBe('');
     expect(redact('')).toBe('');
+  });
+});
+
+describe('parâmetros de query desmarcados', () => {
+  it('o valor de um ?api_key= desmarcado não chega ao agente', () => {
+    const shown = redactRequestDetails({
+      url: 'http://x',
+      urlexport: { host: [], path: [], raw: 'http://x' },
+      headers: [],
+      disabledQueryParams: [{ key: 'api_key', value: 'abc123def456' }, { key: 'page', value: '2' }],
+    });
+    expect(JSON.stringify(shown)).not.toContain('abc123def456');
+    expect(shown!.disabledQueryParams![1]).toEqual({ key: 'page', value: '2' });
   });
 });

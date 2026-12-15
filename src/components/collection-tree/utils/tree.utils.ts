@@ -1,4 +1,6 @@
 import { CollectionItem } from '@/app/types/CollectionItem'
+import { dropRepeatedItems } from '@/lib/repeatedItems'
+import { foldText } from './foldText'
 
 export function renameNode(
   items: CollectionItem[],
@@ -55,7 +57,16 @@ export function toggleStarNode(
   const rest = items.filter((item) => item.id !== id)
 
   if (!target.starred) {
-    const anchorId = index === 0 ? null : items[index - 1].id
+    // Âncora = o irmão de antes que NÃO é favorito. Um favorito acima está
+    // no topo só por ser favorito, não no lugar dele: ancorar nele trocava a
+    // ordem quando os dois eram desfavoritados.
+    let anchorId: string | null = null
+    for (let j = index - 1; j >= 0; j--) {
+      if (!items[j].starred) {
+        anchorId = items[j].id
+        break
+      }
+    }
     return [{ ...target, starred: true, starredAfterId: anchorId }, ...rest]
   }
 
@@ -67,16 +78,29 @@ export function toggleStarNode(
     return items.map((item) => (item.id === id ? restored : item))
   }
 
-  const anchorAt =
-    starredAfterId === null
-      ? -1
-      : rest.findIndex((item) => item.id === starredAfterId)
-
-  if (starredAfterId !== null && anchorAt === -1) {
-    return items.map((item) => (item.id === id ? restored : item))
+  // Âncora que virou favorita depois: ela também está fora do lugar. Segue
+  // a âncora DELA até chegar num irmão que está onde sempre esteve.
+  let anchor: string | null = starredAfterId
+  const seen = new Set<string>()
+  while (anchor !== null) {
+    const node = rest.find((item) => item.id === anchor)
+    if (!node) return items.map((item) => (item.id === id ? restored : item))
+    if (!node.starred || seen.has(anchor)) break
+    seen.add(anchor)
+    anchor = node.starredAfterId ?? null
   }
 
-  return [...rest.slice(0, anchorAt + 1), restored, ...rest.slice(anchorAt + 1)]
+  // Sem âncora = primeiro da lista, mas depois dos favoritos, que ficam no
+  // topo.
+  const insertAt =
+    anchor === null
+      ? (() => {
+          const firstPlain = rest.findIndex((item) => !item.starred)
+          return firstPlain === -1 ? rest.length : firstPlain
+        })()
+      : rest.findIndex((item) => item.id === anchor) + 1
+
+  return [...rest.slice(0, insertAt), restored, ...rest.slice(insertAt)]
 }
 
 // Galhos que não continham o nó voltam como o MESMO objeto: antes cada
@@ -138,7 +162,14 @@ export function addNode(
 // cada load/import: qualquer example sem URL no request próprio herda o
 // `.request`/`.method` atuais do request pai. Não mexe em examples que já
 // têm request válido.
+//
+// Pelo mesmo motivo (todo load e import passa aqui), tira antes as cópias
+// idênticas que um bug da mescla deixou — ver lib/repeatedItems.
 export function backfillExampleRequests(items: CollectionItem[]): CollectionItem[] {
+  return fillExampleRequests(dropRepeatedItems(items))
+}
+
+function fillExampleRequests(items: CollectionItem[]): CollectionItem[] {
   return items.map((item) => {
     if (item.type === 'request' && item.item?.length) {
       const fixedChildren = item.item.map((child) => {
@@ -155,7 +186,7 @@ export function backfillExampleRequests(items: CollectionItem[]): CollectionItem
     }
 
     if (item.item) {
-      return { ...item, item: backfillExampleRequests(item.item) }
+      return { ...item, item: fillExampleRequests(item.item) }
     }
 
     return item
@@ -239,11 +270,12 @@ export function duplicateNode(
   })
 }
 
-// Quebra a busca em termos (separados por espaço, minúsculos). Cada termo
+// Quebra a busca em termos (separados por espaço, sem acento nem maiúscula —
+// ver foldText). Cada termo
 // precisa aparecer em algum lugar do item — assim "post quote" acha um POST
 // cujo nome ou URL contém "quote", em qualquer ordem.
 export function parseTreeQuery(query: string): string[] {
-  return query.toLowerCase().split(/\s+/).filter(Boolean)
+  return foldText(query).split(/\s+/).filter(Boolean)
 }
 
 // URL "crua" de uma request salva — mesma fonte que a aba usa ao abrir
@@ -257,18 +289,34 @@ const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'del', 'h
 // Regras de cada termo da busca:
 //   - por padrão procura só no NOME (é o que está na tela e é destacado —
 //     achar pela URL mostrava itens que pareciam não bater com a busca);
-//   - termo que é um método HTTP ("post") também casa com o método;
+//   - termo que é um método HTTP ("post") também casa com o método, e "grpc"
+//     com as gRPC;
 //   - termo começando com "/" procura na URL ("/airSearch").
-function itemMatchesToken(item: CollectionItem, token: string): boolean {
+export function itemMatchesToken(item: CollectionItem, token: string): boolean {
   if (token.startsWith('/') && token.length > 1) {
-    return item.type !== 'folder' && getItemUrl(item).toLowerCase().includes(token)
+    return item.type !== 'folder' && foldText(getItemUrl(item)).includes(token)
   }
-  if (item.name.toLowerCase().includes(token)) return true
+  if (foldText(item.name).includes(token)) return true
+  if (token === 'grpc') return item.protocol === 'grpc'
   if (HTTP_METHODS.has(token) && item.method) {
     const method = item.method.toLowerCase()
     return method === token || (token === 'del' && method === 'delete')
   }
   return false
+}
+
+/**
+ * O que o Enter na busca abre: a primeira request (ou example) que casa ela
+ * mesma com algum termo. Sem nenhuma (só pastas casaram), a primeira request
+ * à vista; sem request, a primeira linha.
+ */
+export function firstSearchResult(
+  rows: Array<{ item: CollectionItem }>,
+  tokens: string[]
+): CollectionItem | null {
+  const openable = rows.filter(({ item }) => item.type !== 'folder')
+  const hit = openable.find(({ item }) => tokens.some((t) => itemMatchesToken(item, t)))
+  return (hit ?? openable[0] ?? rows[0])?.item ?? null
 }
 
 /**
@@ -323,6 +371,42 @@ export function filterTree(
       .filter((item): item is CollectionItem => item !== null)
 
   return walk(items, tokens)
+}
+
+/**
+ * Só o que mudou desde a última sincronização, com as pastas no caminho.
+ *
+ * Diferente do filtro de marcador, uma pasta que bate (renomeada, movida)
+ * NÃO traz a subárvore: mostraria como alterado o que não é. Já a request
+ * vem inteira, com os examples dela: a linha é aberta numa aba, e uma cópia
+ * podada abriria sem eles.
+ *
+ * `details`: pendência por collection. Collection pendente sem detalhe (a
+ * base não a conhece — nunca foi enviada) é toda nova: vem inteira.
+ */
+export function filterTreeByChanged(
+  items: CollectionItem[],
+  pendingIds: ReadonlySet<string> | undefined,
+  details: ReadonlyMap<string, { changed: ReadonlySet<string> }> | undefined,
+  // Itens que ficam mesmo sem mudança (o recém-criado, ver filterTree).
+  keepIds?: ReadonlySet<string>
+): CollectionItem[] {
+  const walk = (list: CollectionItem[], changed: ReadonlySet<string>): CollectionItem[] =>
+    list.flatMap((item) => {
+      if (keepIds?.has(item.id)) return [item]
+      const children = item.item ? walk(item.item, changed) : []
+      if (children.length === 0 && !changed.has(item.id)) return []
+      return [item.type === 'folder' ? { ...item, item: children } : item]
+    })
+  const none: ReadonlySet<string> = new Set()
+  return items.flatMap((root) => {
+    if (!pendingIds?.has(root.id)) return walk([root], none)
+    const detail = details?.get(root.id)
+    if (!detail || root.type !== 'folder') return [root]
+    // A raiz pendente fica sempre: só com exclusões, não sobra filho nenhum
+    // pra mostrar, mas há o que enviar.
+    return [{ ...root, item: walk(root.item ?? [], detail.changed) }]
+  })
 }
 
 // Ids de todo nó que pode expandir (pastas e requests com examples) — usado
@@ -380,14 +464,43 @@ export function partitionExisting(
   return { present, missing }
 }
 
-// Quantidade de requests (não conta pastas nem examples) dentro do nó.
-export function countRequests(item: CollectionItem): number {
-  let total = 0
-  for (const child of item.item ?? []) {
-    if (child.type === 'request') total++
-    else if (child.type === 'folder') total += countRequests(child)
+/**
+ * Requests de cada pasta da árvore (id → total; não conta pastas nem
+ * examples), numa passada só.
+ */
+export function folderRequestCounts(items: CollectionItem[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  const walk = (list: CollectionItem[]): number => {
+    let total = 0
+    for (const item of list) {
+      if (item.type === 'request') total++
+      else if (item.type === 'folder') {
+        const inside = walk(item.item ?? [])
+        counts.set(item.id, inside)
+        total += inside
+      }
+    }
+    return total
   }
-  return total
+  walk(items)
+  return counts
+}
+
+/** Quantos de `ids` há dentro de cada nó, em qualquer nível (sem contar ele mesmo). */
+export function countInside(items: CollectionItem[], ids: ReadonlySet<string>): Map<string, number> {
+  const counts = new Map<string, number>()
+  if (ids.size === 0) return counts
+  const walk = (list: CollectionItem[]): number => {
+    let total = 0
+    for (const item of list) {
+      const inside = item.item ? walk(item.item) : 0
+      if (inside > 0) counts.set(item.id, inside)
+      total += inside + (ids.has(item.id) ? 1 : 0)
+    }
+    return total
+  }
+  walk(items)
+  return counts
 }
 
 // Pastas favoritadas em qualquer nível, na ordem da árvore, com o nome da
@@ -447,6 +560,15 @@ export function findPathToItem(
     }
   }
   return null
+}
+
+// "Collection / Pasta / Request": onde o item mora na árvore, pelos nomes.
+// É o "Copy link" do menu de clique direito — pra colar num chat, card ou
+// doc e quem ler achar a request sem procurar. null se o id não existe.
+export function itemPathText(items: CollectionItem[], id: string): string | null {
+  const ancestors = findPathToItem(items, id)
+  if (ancestors === null) return null
+  return [...ancestors, id].map(x => findNodeById(items, x)?.name ?? '').join(' / ')
 }
 
 // `starred` é uma marca de uso pessoal e NÃO vai pro GitHub: ela sujaria o
@@ -714,6 +836,10 @@ export function findRequestsByName(
 // extração, reinserção e o descarte da âncora de favorito. Duas implementações
 // de "mover" divergiriam no primeiro ajuste, e o menu passaria a fazer algo
 // sutilmente diferente do arraste.
+//
+// `shown`: a árvore como está na tela (com busca ou filtro de marcador, as
+// cópias podadas). Os vizinhos saem dela; o mover em si é na árvore inteira.
+// Sem isso "Move up" trocava com um irmão escondido e, na tela, nada mudava.
 
 /** Irmãos do nó, ou lista vazia se ele não existe na árvore. */
 function siblingsOf(items: CollectionItem[], id: string): CollectionItem[] {
@@ -723,13 +849,13 @@ function siblingsOf(items: CollectionItem[], id: string): CollectionItem[] {
   return findNodeById(items, parentId)?.item ?? []
 }
 
-export function canMoveUp(items: CollectionItem[], id: string): boolean {
-  const siblings = siblingsOf(items, id)
+export function canMoveUp(items: CollectionItem[], id: string, shown?: CollectionItem[]): boolean {
+  const siblings = siblingsOf(shown ?? items, id)
   return siblings.findIndex(s => s.id === id) > 0
 }
 
-export function canMoveDown(items: CollectionItem[], id: string): boolean {
-  const siblings = siblingsOf(items, id)
+export function canMoveDown(items: CollectionItem[], id: string, shown?: CollectionItem[]): boolean {
+  const siblings = siblingsOf(shown ?? items, id)
   const index = siblings.findIndex(s => s.id === id)
   return index !== -1 && index < siblings.length - 1
 }
@@ -745,15 +871,15 @@ export function canMoveOut(items: CollectionItem[], id: string): boolean {
   return canDropAt(items, id, parentId, 'after')
 }
 
-export function moveUp(items: CollectionItem[], id: string): CollectionItem[] {
-  const siblings = siblingsOf(items, id)
+export function moveUp(items: CollectionItem[], id: string, shown?: CollectionItem[]): CollectionItem[] {
+  const siblings = siblingsOf(shown ?? items, id)
   const index = siblings.findIndex(s => s.id === id)
   if (index <= 0) return items
   return moveNode(items, id, siblings[index - 1].id, 'before')
 }
 
-export function moveDown(items: CollectionItem[], id: string): CollectionItem[] {
-  const siblings = siblingsOf(items, id)
+export function moveDown(items: CollectionItem[], id: string, shown?: CollectionItem[]): CollectionItem[] {
+  const siblings = siblingsOf(shown ?? items, id)
   const index = siblings.findIndex(s => s.id === id)
   if (index === -1 || index >= siblings.length - 1) return items
   return moveNode(items, id, siblings[index + 1].id, 'after')
@@ -763,15 +889,15 @@ export function moveDown(items: CollectionItem[], id: string): CollectionItem[] 
 // dezenas de irmãos, onde "Move up" trinta vezes não é uma opção séria.
 // canMoveUp/canMoveDown servem pra habilitar os dois: a condição é a MESMA
 // ("não está já na ponta"), só o destino do pulo é diferente.
-export function moveToFirst(items: CollectionItem[], id: string): CollectionItem[] {
-  const siblings = siblingsOf(items, id)
+export function moveToFirst(items: CollectionItem[], id: string, shown?: CollectionItem[]): CollectionItem[] {
+  const siblings = siblingsOf(shown ?? items, id)
   const index = siblings.findIndex(s => s.id === id)
   if (index <= 0) return items
   return moveNode(items, id, siblings[0].id, 'before')
 }
 
-export function moveToLast(items: CollectionItem[], id: string): CollectionItem[] {
-  const siblings = siblingsOf(items, id)
+export function moveToLast(items: CollectionItem[], id: string, shown?: CollectionItem[]): CollectionItem[] {
+  const siblings = siblingsOf(shown ?? items, id)
   const index = siblings.findIndex(s => s.id === id)
   if (index === -1 || index >= siblings.length - 1) return items
   return moveNode(items, id, siblings[siblings.length - 1].id, 'after')
@@ -852,7 +978,10 @@ export function canDropAt(
   if (findNodeById(active.item ?? [], overId)) return false
 
   if (position === 'inside') {
-    return over.type === 'folder' && canPlaceNode(over, active)
+    // canPlaceNode decide: pasta recebe pasta/request, request recebe só
+    // example. Antes 'inside' era só de pasta, e uma request sem examples
+    // não tinha destino possível pra um example arrastado.
+    return canPlaceNode(over, active)
   }
 
   const parentId = findParentId(items, overId)
@@ -1001,12 +1130,52 @@ export function restoreRemoved(items: CollectionItem[], removed: RemovedEntry[])
   return next
 }
 
+/**
+ * Pra onde vai o foco quando `ids` saem da árvore: o irmão de cima do
+ * primeiro deles, senão o pai, senão o irmão de baixo.
+ */
+export function focusAfterRemoval(items: CollectionItem[], ids: string[]): string | null {
+  const at = ids.length > 0 ? positionOf(items, ids[0]) : null
+  if (!at) return null
+  const gone = new Set(ids)
+  const siblings = at.parentId === null ? items : findNodeById(items, at.parentId)?.item ?? []
+  const above = siblings.slice(0, at.index).reverse().find((s) => !gone.has(s.id))
+  const below = siblings.slice(at.index).find((s) => !gone.has(s.id))
+  return above?.id ?? at.parentId ?? below?.id ?? null
+}
+
 /** Posição atual do nó, ou null se ele não está na árvore. */
 export function positionOf(items: CollectionItem[], id: string): TreePosition | null {
   const parentId = findParentId(items, id)
   if (parentId === undefined) return null
   const siblings = parentId === null ? items : findNodeById(items, parentId)?.item ?? []
   return { parentId, index: siblings.findIndex((s) => s.id === id) }
+}
+
+/**
+ * Devolve campos de um nó ao valor de antes (o desfazer de uma edição).
+ * Valor undefined = o campo não existia: sai do nó, em vez de ficar vazio.
+ */
+export function restoreFields(
+  items: CollectionItem[],
+  id: string,
+  fields: Partial<CollectionItem>
+): CollectionItem[] {
+  let changed = false
+  const out = items.map((item) => {
+    if (item.id === id) {
+      changed = true
+      const next: Record<string, unknown> = { ...item, ...fields }
+      for (const key of Object.keys(fields)) if (next[key] === undefined) delete next[key]
+      return next as unknown as CollectionItem
+    }
+    if (!item.item) return item
+    const inner = restoreFields(item.item, id, fields)
+    if (inner === item.item) return item
+    changed = true
+    return { ...item, item: inner }
+  })
+  return changed ? out : items
 }
 
 /** Leva o nó de volta pra `position` (o desfazer de um mover). */
@@ -1066,14 +1235,14 @@ export function moveNode(
     return items
   }
 
-  // 2a. Soltar DENTRO de um nó (Apenas se o destino for uma 'folder')
+  // 2a. Soltar DENTRO de um nó (pasta, ou request recebendo um example)
   const insertInside = (list: CollectionItem[]): { updated: CollectionItem[]; inserted: boolean } => {
     let inserted = false
 
     const updated = list.map((item) => {
       if (item.id === overId) {
-        // Garantia extra: só insere 'inside' se for do tipo pasta
-        if (item.type !== 'folder') return item
+        // Garantia extra: mesma regra do canDropAt
+        if (!canPlaceNode(item, activeNode!)) return item
 
         inserted = true
         return {
@@ -1136,8 +1305,15 @@ export function moveNode(
  * o formato que a própria numeração escreve (dígitos, espaço, hífen, espaço)
  * e também o sem espaços, que aparece em nome digitado à mão.
  */
-export function stripNumberPrefix(name: string): string {
-  return name.replace(/^\s*\d+\s*-\s*/, '')
+export function stripNumberPrefix(name: string, total = 0): string {
+  const match = /^\s*(\d+)\s*-\s*/.exec(name)
+  if (!match) return name
+  // "400 - Missing field", "404 - Not found": nome de caso de teste, não
+  // numeração. Três dígitos entre 100 e 599, sem zero à esquerda e maior
+  // que o número de itens da pasta, não foi a numeração que escreveu.
+  const digits = match[1]
+  if (/^[1-5]\d\d$/.test(digits) && Number(digits) > total) return name
+  return name.slice(match[0].length)
 }
 
 /** Largura do número: 2 por padrão, mais quando a pasta exige. */
@@ -1174,7 +1350,7 @@ export function numberFolderChildren(
       return {
         ...item,
         item: children.map((child, i) => {
-          const name = `${String(i + 1).padStart(width, '0')} - ${stripNumberPrefix(child.name)}`
+          const name = `${String(i + 1).padStart(width, '0')} - ${stripNumberPrefix(child.name, children.length)}`
           if (name === child.name) return child
           previous.push({ id: child.id, name: child.name })
           return { ...child, name }
@@ -1261,9 +1437,12 @@ export function setRequestUrl(
     let changed = false
     const out = list.map((item) => {
       if (item.id === id) {
-        if (!item.request || item.request.url === url) return item
+        // A aba, o Copy URL/cURL, a busca por "/" e o export leem
+        // urlexport.raw: gravar só `url` deixava a troca invisível ao abrir
+        // a request, e o Save da aba gravava a URL antiga de volta.
+        if (!item.request || (item.request.url === url && item.request.urlexport?.raw === url)) return item
         changed = true
-        return { ...item, request: { ...item.request, url } }
+        return { ...item, request: { ...item.request, url, urlexport: { ...item.request.urlexport, raw: url } } }
       }
       if (item.item?.length) {
         const children = walk(item.item)
@@ -1388,14 +1567,23 @@ export function moveNodes(
  * O desfazer de um mover em grupo: cada nó volta ao pai e à posição de
  * `before` (captureRemoval tirado ANTES de mover), na versão ATUAL dele —
  * o que foi editado depois de mover não se perde.
+ *
+ * Quem perdeu o pai de antes (apagado nesse meio-tempo) fica onde está: tirar
+ * da árvore sem ter onde pôr de volta apagava o item.
  */
 export function restoreMoved(items: CollectionItem[], before: RemovedEntry[]): CollectionItem[] {
-  const current = before
+  let current = before
     .map((entry) => ({ ...entry, node: findNodeById(items, entry.node.id) }))
     .filter((entry): entry is RemovedEntry => !!entry.node)
-  if (current.length === 0) return items
-  const without = current.reduce((acc, entry) => removeNode(acc, entry.node.id), items)
-  return restoreRemoved(without, current)
+  while (current.length > 0) {
+    const without = current.reduce((acc, entry) => removeNode(acc, entry.node.id), items)
+    const restored = restoreRemoved(without, current)
+    const present = collectAllIds(restored)
+    const back = current.filter((entry) => present.has(entry.node.id))
+    if (back.length === current.length) return restored
+    current = back
+  }
+  return items
 }
 
 /** Raiz (collection) de onde `id` mora, ou null se não existe. */
@@ -1418,10 +1606,32 @@ export function moveNodesInto(
     const last = items[items.length - 1]
     return last ? moveNodes(items, ids, last.id, 'after') : items
   }
-  const parent = findNodeById(items, parentId)
-  if (!parent) return items
-  if (parent.type === 'folder') return moveNodes(items, ids, parentId, 'inside')
-  // Request recebendo examples: depois do último que ela já tem.
-  const last = parent.item?.[parent.item.length - 1]
-  return last ? moveNodes(items, ids, last.id, 'after') : items
+  if (!findNodeById(items, parentId)) return items
+  // Pasta, ou request recebendo examples (mesmo sem nenhum ainda — antes,
+  // sem um "último" pra servir de âncora, o colar não fazia nada): no fim.
+  return moveNodes(items, ids, parentId, 'inside')
+}
+
+/**
+ * Dos `ids`, os que mudaram de pai ou de posição entre `prev` e `next`.
+ *
+ * O moveNode devolve uma árvore nova mesmo quando o item cai onde já estava
+ * (soltar logo abaixo do irmão de cima, colar um recorte no fim da pasta em
+ * que ele já é o último). Quem avisa "Moved" e grava pergunta aqui antes.
+ */
+export function movedIds(
+  prev: CollectionItem[],
+  next: CollectionItem[],
+  ids: Iterable<string>
+): string[] {
+  const out: string[] = []
+  for (const id of ids) {
+    const before = positionOf(prev, id)
+    const after = positionOf(next, id)
+    if (!before && !after) continue
+    if (!before || !after || before.parentId !== after.parentId || before.index !== after.index) {
+      out.push(id)
+    }
+  }
+  return out
 }

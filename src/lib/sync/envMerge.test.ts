@@ -160,3 +160,31 @@ describe('valores pro diff da Central', () => {
     expect(r.values['novo']).toEqual({ local: 'url = x\nbearerToken = ', remote: undefined });
   });
 });
+
+describe('nome e variáveis desabilitadas', () => {
+  const off = (key: string, value: string) => ({ key, value, type: 'default', enabled: false });
+  const withOff = (value: string | null, name = 'tst'): Environment[] => {
+    const e = env({ user: 'ana' }, 'e1', name);
+    return [{ ...e, values: value === null ? e.values : [...e.values, off('old', value)] }];
+  };
+  const oldOf = (envs: Environment[]) => envs[0].values.filter(v => v.key === 'old').map(v => v.value);
+  const b = environmentHashes(withOff('1'));
+
+  it('o colega renomeou o environment: o nome novo chega', () => {
+    const r = rebaseEnvironments(withOff('1'), withOff('1', 'hml'), b);
+    expect(r.merged[0].name).toBe('hml');
+    expect(r.incoming).toBe(1);
+  });
+
+  it('eu renomeei: fica o meu', () => {
+    expect(rebaseEnvironments(withOff('1', 'meu'), withOff('1'), b).merged[0].name).toBe('meu');
+  });
+
+  it('desabilitada criada, mudada ou apagada lá chega aqui; a minha mudança fica', () => {
+    expect(oldOf(rebaseEnvironments(withOff(null), withOff('1'), environmentHashes(withOff(null))).merged)).toEqual(['1']);
+    expect(oldOf(rebaseEnvironments(withOff('1'), withOff('2'), b).merged)).toEqual(['2']);
+    expect(oldOf(rebaseEnvironments(withOff('1'), withOff(null), b).merged)).toEqual([]);
+    expect(oldOf(rebaseEnvironments(withOff('meu'), withOff('2'), b).merged)).toEqual(['meu']);
+    expect(oldOf(rebaseEnvironments(withOff(null), withOff('1'), b).merged)).toEqual([]);
+  });
+});

@@ -1,12 +1,14 @@
+import { secureLocal } from '@/storage/secureLocal';
 import { ClaudeMessage } from './useClaudeChat';
 
-// Conversas do painel do Claude, persistidas em localStorage. Sem isso,
+// Conversas do painel do Claude, persistidas cifradas (secureLocal). Sem isso,
 // fechar o app (ou clicar em "nova conversa") jogava fora as perguntas e as
 // respostas — inclusive resultados de execução que valia a pena reler.
 const STORAGE_KEY = 'devflow_claude_conversations';
 // Teto pra não crescer sem limite: bodies de resposta citados numa conversa
-// podem ser grandes, e localStorage costuma ficar na casa de 5MB.
+// podem ser grandes, e o arquivo é regravado inteiro a cada mudança.
 const MAX_CONVERSATIONS = 30;
+const MAX_CHARS = 2_500_000;
 
 export interface ClaudeConversation {
   id: string;
@@ -20,7 +22,7 @@ export interface ClaudeConversation {
 
 function readAll(): ClaudeConversation[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = secureLocal.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -31,18 +33,9 @@ function readAll(): ClaudeConversation[] {
 }
 
 function writeAll(conversations: ClaudeConversation[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations.slice(0, MAX_CONVERSATIONS)));
-  } catch (e) {
-    // Cota estourada: derruba as mais antigas e tenta de novo antes de
-    // desistir, senão o painel silenciosamente para de salvar.
-    console.error('Erro ao salvar conversas do Claude:', e);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(conversations.slice(0, 5)));
-    } catch {
-      /* desiste: a conversa segue funcionando, só não persiste */
-    }
-  }
+  // Teto também no tamanho (antes era a cota do localStorage que cortava).
+  const full = JSON.stringify(conversations.slice(0, MAX_CONVERSATIONS));
+  secureLocal.setItem(STORAGE_KEY, full.length <= MAX_CHARS ? full : JSON.stringify(conversations.slice(0, 5)));
 }
 
 export function listConversations(): ClaudeConversation[] {

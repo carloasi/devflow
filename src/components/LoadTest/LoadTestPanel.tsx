@@ -18,7 +18,9 @@ import { CollectionItem } from '@/app/types/CollectionItem'
 import { useEnvironment } from '@/components/EnvironmentContext'
 import { flattenRequests } from '@/components/CollectionRunner/runCollectionRequest'
 import { buildFlowSteps } from './buildFlowSteps'
-import { resolveTokenSteps } from './resolveTokenSteps'
+import { flowVusInUse, loadTestLimitsError, loadTestPrecheck, loadTestTokenValidity, MAX_STAGES, MAX_THRESHOLDS, resolveTokenSteps } from './resolveTokenSteps'
+import { startLoadTestListening } from './startLoadTest'
+import { chartSeries, checksSummary, statusCodeIsFailure, stoppedLabel } from './loadTestLabels'
 import {
   appendLoadTestHistory,
   deleteLoadTestHistoryRecord,
@@ -78,6 +80,8 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
   const drag = useDraggableDialog()
 
   const [error, setError] = useState<string | null>(null)
+  // Token que vence antes do fim do teste (não impede o start; avisa).
+  const [tokenWarning, setTokenWarning] = useState<string | null>(null)
   const [ranWithRamp, setRanWithRamp] = useState(false)
 
   // Fase 4: histórico de runs por item (persistido em settings.json).
@@ -92,6 +96,8 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
   const unlistenRef = useRef<(() => void) | null>(null)
   const testIdRef = useRef<string | null>(null)
   const runningRef = useRef(false)
+  // Preparação em andamento (login dos passos de token): fechar o painel a cancela.
+  const prepareAbortRef = useRef<AbortController | null>(null)
 
   // Alvo do teste: uma request única ou, se for uma pasta, o fluxo completo
   // achatado na ordem visual da árvore (mesmo helper do Collection Runner).
@@ -108,6 +114,8 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
     setRunning(false)
     setTestId(null)
     setError(null)
+    // Aviso de token de um teste anterior (antes ficava, e aparecia no de outra request).
+    setTokenWarning(null)
     setRunEnvId(selectedEnvId ?? null)
     setViewingRecordId(null)
     setShowHistory(false)
@@ -128,6 +136,7 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
   }, [])
 
   const stopIfRunning = () => {
+    prepareAbortRef.current?.abort()
     unlistenRef.current?.()
     unlistenRef.current = null
     if (testIdRef.current && runningRef.current) {
@@ -166,6 +175,7 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
   const handleStart = async () => {
     if (!item) return
     setError(null)
+    setTokenWarning(null)
 
     if (requests.length === 0) {
       setError('This item has no request to test.')
@@ -178,40 +188,52 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
     // de carga rodava com o valor que o usuário tinha justamente arquivado.
     const baseEnvMap: Record<string, string> = buildEnvMap(baseEnv?.values)
 
+    // Recusas que não dependem do token vêm ANTES do login: antes o login (request
+    // real) e a gravação do token aconteciam e só depois vinha "empty URL".
+    // Com o pico de VUs: o limite do motor de fluxo (500) também antes do login.
+    const peakVus = mode === 'ramp' ? Math.max(0, ...stages.map(s => s.targetVus)) : vus
+    // VUs com script de outro teste em andamento (o MCP, por exemplo): somam no limite.
+    const inUse = await flowVusInUse()
+    const precheck =
+      loadTestPrecheck(requests, peakVus, inUse) ??
+      loadTestLimitsError({ items: requests, stages: mode === 'ramp' ? stages : undefined, thresholds })
+    if (precheck) {
+      setError(precheck)
+      return
+    }
+
     // Passo de token (OAuth 2.0 sem URL) não vai pro motor de carga: o token
     // é obtido uma vez aqui — reaproveitando o que ainda vale, como o Runner —
     // e todas as VUs o usam. Antes todo fluxo MSAL era recusado com "empty
     // URL", justamente os que mais precisam de teste de carga.
     let prepared: Awaited<ReturnType<typeof resolveTokenSteps>>
+    // Fechar o painel durante o login cancela: antes o login terminava e a carga
+    // começava com o painel fechado — sem tela pra acompanhar nem Stop.
+    const preparation = new AbortController()
+    prepareAbortRef.current = preparation
     setPreparing(true)
     try {
-      prepared = await resolveTokenSteps(requests, baseEnvMap)
+      // O token tem de valer o teste inteiro (não só os 5 min do Runner).
+      const planned = mode === 'ramp' ? stages.reduce((acc, s) => acc + (s.durationSecs || 0), 0) : mode === 'duration' ? durationSecs : null
+      prepared = await resolveTokenSteps(requests, baseEnvMap, {
+        signal: preparation.signal,
+        minTokenValiditySeconds: loadTestTokenValidity(planned),
+      })
+      if (prepared.tokenWarnings.length > 0) setTokenWarning(prepared.tokenWarnings.join(' '))
     } catch (e) {
-      setError((e as Error)?.message ?? String(e))
+      if (!preparation.signal.aborted) setError((e as Error)?.message ?? String(e))
       return
     } finally {
       setPreparing(false)
     }
+    if (preparation.signal.aborted) return
     // O token novo também vai pro environment, como no Runner: o próximo
     // teste (ou um Send) reaproveita em vez de pedir login de novo.
     if (baseEnv && prepared.tokenSteps.length > 0) {
       patchEnvironmentVariables(baseEnv.id, baseEnvMap, prepared.envMap)
     }
     const envMap = prepared.envMap
-
-    if (prepared.requests.length === 0) {
-      setError('This flow only has token steps — there is no request to put under load.')
-      return
-    }
-
     const flow = buildFlowSteps(prepared.requests)
-    const emptyUrl = prepared.requests.find(
-      r => !!r.request && r.protocol !== 'grpc' && !r.request.url?.trim()
-    )
-    if (emptyUrl) {
-      setError(`"${emptyUrl.name}" has an empty URL.`)
-      return
-    }
 
     const isRamp = mode === 'ramp'
     const config: LoadTestConfig = {
@@ -227,12 +249,9 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
     try {
       const { invoke } = await import('@tauri-apps/api/core')
       const { listen } = await import('@tauri-apps/api/event')
-
-      const id = await invoke<string>('start_load_test', { config })
+      if (preparation.signal.aborted) return
       const startedAt = new Date().toISOString()
 
-      setTestId(id)
-      testIdRef.current = id
       setSnapshots([])
       setSummary(null)
       setRunning(true)
@@ -241,38 +260,46 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
       setViewingRecordId(null)
       setCurrentRecord(null)
 
-      const unlistenProgress = await listen<LoadTestSnapshot>('load-test-progress', (event) => {
-        if (event.payload.testId !== id) return
-        setSnapshots(prev => [...prev.slice(-119), event.payload])
-      })
-
-      const unlistenDone = await listen<LoadTestSnapshot>('load-test-done', (event) => {
-        if (event.payload.testId !== id) return
-        setSummary(event.payload)
-        setRunning(false)
-        runningRef.current = false
-
-        if (item) {
-          const record: LoadTestRunRecord = {
-            id: crypto.randomUUID(),
-            itemId: item.id,
-            itemName: item.name,
-            startedAt,
-            mode,
-            config,
-            summary: event.payload,
+      // Escuta registrada ANTES de iniciar (ver startLoadTestListening): um teste
+      // curto mandava o "done" antes, e a tela ficava em "rodando" pra sempre.
+      const { testId: id, unlisten } = await startLoadTestListening(
+        { invoke, listen },
+        config,
+        // A série toda (o gráfico reduz os pontos em chartSeries): antes só os
+        // 120 últimos, e o gráfico de um teste longo mostrava só o último minuto.
+        snapshot => setSnapshots(prev => [...prev, snapshot]),
+        snapshot => {
+          setSummary(snapshot)
+          setRunning(false)
+          runningRef.current = false
+          if (item) {
+            const record: LoadTestRunRecord = {
+              id: crypto.randomUUID(),
+              itemId: item.id,
+              itemName: item.name,
+              startedAt,
+              mode,
+              config,
+              summary: snapshot,
+              ...(prepared.tokenWarnings.length > 0 ? { warnings: prepared.tokenWarnings } : {}),
+            }
+            setCurrentRecord(record)
+            appendLoadTestHistory(record)
+              .then(setHistory)
+              .catch(e => console.log('Falha ao salvar histórico do load test:', e))
           }
-          setCurrentRecord(record)
-          appendLoadTestHistory(record)
-            .then(setHistory)
-            .catch(e => console.log('Falha ao salvar histórico do load test:', e))
         }
-      })
-
-      unlistenRef.current = () => {
-        unlistenProgress()
-        unlistenDone()
+      )
+      // Painel fechado enquanto o start respondia: para o que acabou de começar.
+      if (preparation.signal.aborted) {
+        unlisten()
+        invoke('stop_load_test', { testId: id }).catch(() => {})
+        return
       }
+      setTestId(id)
+      testIdRef.current = id
+
+      unlistenRef.current = unlisten
     } catch (e: any) {
       setError(typeof e === 'string' ? e : e?.message || 'Failed to start the load test.')
       setRunning(false)
@@ -298,12 +325,16 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
   const latest = viewingRecord ? viewingRecord.summary : summary ?? snapshots[snapshots.length - 1] ?? null
   const isDone = viewingRecord ? true : !!summary
   const effectiveRanWithRamp = viewingRecord ? viewingRecord.mode === 'ramp' : ranWithRamp
+  // "Stopped at 0.3 s of 30 s": a run parada não se passa por completa.
+  const shownRecord = viewingRecord ?? (summary ? currentRecord : null)
+  const stoppedText = shownRecord ? stoppedLabel(shownRecord) : null
+  const checks = latest ? checksSummary(latest) : null
 
   const chartData = useMemo(
     () =>
       viewingRecord
         ? []
-        : snapshots.map(s => ({
+        : chartSeries(snapshots).map(s => ({
             t: Math.round(s.elapsedMs / 1000),
             rps: Math.round(s.rpsCurrent * 10) / 10,
             avg: Math.round(s.latencyAvgMs * 10) / 10,
@@ -602,6 +633,11 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
                           <span className={`shrink-0 ${recordErrorRate > 0 ? 'text-[#ff7b7b]' : 'text-pm-text-muted'}`}>
                             · {recordErrorRate.toFixed(1)}% err
                           </span>
+                          {record.summary.stopped && (
+                            <span className="shrink-0 text-[#e5c07b]" title={stoppedLabel(record) ?? undefined}>
+                              · stopped
+                            </span>
+                          )}
                           <div className="ml-auto flex items-center gap-1 shrink-0">
                             <button
                               type="button"
@@ -691,7 +727,8 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
                   ))}
                   <button
                     type="button"
-                    disabled={disabledInputs}
+                    disabled={disabledInputs || stages.length >= MAX_STAGES}
+                    title={stages.length >= MAX_STAGES ? `At most ${MAX_STAGES} stages` : undefined}
                     onClick={addStage}
                     className="flex items-center gap-1 self-start h-6 px-2 rounded-md text-[11px] text-pm-text-muted hover:text-pm-text hover:bg-pm-hover transition-colors cursor-pointer disabled:opacity-50"
                   >
@@ -743,7 +780,7 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
                         className="w-20 h-7 px-2 rounded-md bg-pm-surface border border-pm-border text-xs text-pm-text outline-none focus:border-[#097bed]/60 disabled:opacity-50"
                       />
                       <span className="text-[11px] text-pm-text-muted">
-                        {t.metric === 'errorRate' ? '%' : t.metric === 'rps' ? 'req/s' : 'ms'}
+                        {t.metric === 'errorRate' || t.metric === 'checks' ? '%' : t.metric === 'rps' ? 'req/s' : 'ms'}
                       </span>
                       <button
                         type="button"
@@ -757,7 +794,8 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
                   ))}
                   <button
                     type="button"
-                    disabled={disabledInputs}
+                    disabled={disabledInputs || thresholds.length >= MAX_THRESHOLDS}
+                    title={thresholds.length >= MAX_THRESHOLDS ? `At most ${MAX_THRESHOLDS} thresholds` : undefined}
                     onClick={addThreshold}
                     className="flex items-center gap-1 self-start h-6 px-2 rounded-md text-[11px] text-pm-text-muted hover:text-pm-text hover:bg-pm-hover transition-colors cursor-pointer disabled:opacity-50"
                   >
@@ -767,6 +805,12 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
               )}
             </div>
 
+            {tokenWarning && !error && (
+              <div className="px-4 py-2 border-b border-pm-border flex items-center gap-2 text-[11px] text-[#e5c07b] bg-[#3d331a]/40 shrink-0">
+                <AlertTriangle size={12} className="shrink-0" />
+                <span title={tokenWarning}>{tokenWarning}</span>
+              </div>
+            )}
             {error && (
               <div className="px-4 py-2 border-b border-pm-border flex items-center gap-2 text-[11px] text-[#ff7b7b] bg-[#3d1a1a]/40 shrink-0">
                 <AlertTriangle size={12} className="shrink-0" />
@@ -805,13 +849,55 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
                       value={`${errorRatePct.toFixed(1)}%`}
                       warn={errorRatePct > 0}
                     />
-                    <Stat label={isDone ? 'Status' : 'VUs active'} value={isDone ? 'Done' : String(latest.vusActive)} />
+                    <Stat
+                      label={isDone ? 'Status' : 'VUs active'}
+                      value={isDone ? (latest.stopped ? 'Stopped' : 'Done') : String(latest.vusActive)}
+                      warn={isDone && !!latest.stopped}
+                    />
                   </div>
 
-                  {latest.scriptErrors > 0 && (
+                  {/* Avisos de antes do start (token que vencia antes do fim): explicam o resultado. */}
+                  {isDone && (shownRecord?.warnings ?? []).map((w, i) => (
+                    <div key={`w${i}`} className="flex items-center gap-1.5 text-[11px] text-[#e5c07b]">
+                      <AlertTriangle size={12} className="shrink-0" />
+                      {w}
+                    </div>
+                  ))}
+
+                  {isDone && latest.stopped && (
                     <div className="flex items-center gap-1.5 text-[11px] text-[#e5c07b]">
                       <AlertTriangle size={12} className="shrink-0" />
-                      {latest.scriptErrors} post-response script error{latest.scriptErrors === 1 ? '' : 's'} — correlation may be broken.
+                      {stoppedText ?? 'Stopped early'} — partial result, thresholds not evaluated.
+                    </div>
+                  )}
+
+                  {/* pm.test (checks): antes descartados sob carga — 200 com erro de negócio passava. */}
+                  {checks && (
+                    <div className={`flex flex-col gap-1 text-[11px] ${checks.failed > 0 ? 'text-[#ff7b7b]' : 'text-[#4ff09d]'}`}>
+                      <div className="flex items-center gap-1.5">
+                        {checks.failed > 0 ? <X size={12} className="shrink-0" /> : <Check size={12} className="shrink-0" />}
+                        Checks (pm.test): {checks.pct.toFixed(1)}% passed — {checks.passed.toLocaleString()} of {checks.total.toLocaleString()}
+                      </div>
+                      {(latest.checkFailureSamples ?? []).map((c, i) => (
+                        <div key={i} className="pl-[18px] text-pm-text-secondary break-words" title={c.message}>
+                          <span className="text-[#ff7b7b]">{c.count}×</span> {c.step} · {c.name}{c.message ? <>: <span className="font-mono">{c.message}</span></> : null}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {latest.scriptErrors > 0 && (
+                    <div className="flex flex-col gap-1 text-[11px] text-[#e5c07b]">
+                      <div className="flex items-center gap-1.5">
+                        <AlertTriangle size={12} className="shrink-0" />
+                        {latest.scriptErrors} script error{latest.scriptErrors === 1 ? "" : "s"} (pre-request or post-response) — correlation may be broken.
+                      </div>
+                      {/* Quais erros (antes só a contagem: em carga não há console). */}
+                      {(latest.scriptErrorSamples ?? []).map((e, i) => (
+                        <div key={i} className="pl-[18px] text-pm-text-secondary break-words" title={e.message}>
+                          <span className="text-[#e5c07b]">{e.count}×</span> {e.step} · {e.phase}: <span className="font-mono">{e.message}</span>
+                        </div>
+                      ))}
                     </div>
                   )}
 
@@ -827,7 +913,8 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
                         >
                           {t.passed ? <Check size={10} /> : <X size={10} />}
                           {t.metric} {t.operator} {t.value}
-                          <span className="text-pm-text-muted font-normal">(actual {formatMs(t.actual)})</span>
+                          {/* Sem nenhuma request o motor não avalia: antes aparecia só "reprovado". */}
+                          <span className="text-pm-text-muted font-normal">{t.note ? `(${t.note})` : `(actual ${formatMs(t.actual)})`}</span>
                         </span>
                       ))}
                     </div>
@@ -889,7 +976,7 @@ export function LoadTestPanel({ item, open, onClose }: Props) {
                         <span
                           key={code}
                           className={`px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${
-                            code === 'error'
+                            statusCodeIsFailure(code)
                               ? 'bg-[#3d1a1a] text-[#ff7b7b]'
                               : code.startsWith('2')
                               ? 'bg-[#0f3d2a] text-[#4ff09d]'

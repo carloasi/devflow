@@ -26,6 +26,10 @@ function tabFacing(item: CollectionItem) {
     example: item.example,
     protocol: item.protocol,
     grpc: item.grpc,
+    // A aba Docs edita a documentação: doc nova do colega também recarrega a
+    // aba (ou, com edição, cai no merge do Save) — senão o Save seguinte
+    // gravava a doc velha por cima e o push a apagava do GitHub.
+    description: item.description ?? '',
   };
 }
 

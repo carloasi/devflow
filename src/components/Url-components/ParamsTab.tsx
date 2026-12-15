@@ -10,9 +10,13 @@ import {
   useState,
 } from 'react'
 import { UrlInputWithVariables } from './UrlInputWithVariables'
+import { rewriteQueryFromParams, mergeParamsFromUrl } from '@/components/helper/buildFinalUrl'
+import { pathEnd, pathParamNames } from '@/lib/pathParams'
 
 
 interface Props {
+  // Aba aberta: duas abas com a mesma URL têm tabelas diferentes.
+  tabId: string
   url: string
   queryParams: QueryParam[]
   pathParams: QueryParam[]
@@ -26,6 +30,11 @@ interface Props {
   onChangePathParams: (
     params: QueryParam[]
   ) => void
+
+  // Ajuste automático das tabelas com a URL (ao abrir a sub-aba). Separado
+  // dos onChange porque não é edição: por eles, só abrir Params deixava a
+  // request "não salva" e criava um passo de undo.
+  onSync: (updates: { queryParams?: QueryParam[]; params?: QueryParam[] }) => void
 }
 
 // Antes usávamos um id fixo (__empty_row__) pra linha vazia — mas assim que
@@ -44,120 +53,20 @@ interface Props {
 // no meio da digitação; só a linha vazia nova (nunca focada ainda) nasce
 // com key diferente.
 
-// decodeURIComponent lança URIError em "% malformado" (ex: um "%" solto que
-// não é parte de um escape válido, comum quando a query string tem
-// {{variavel}}, JSON colado, ou qualquer texto digitado à mão que não foi
-// encodado certinho). Sem esse fallback, digitar isso na URL quebrava a tela
-// inteira. Se não der pra decodificar, usa o texto cru mesmo.
-function safeDecodeURIComponent(value: string): string {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
-  }
-}
-
-// Casa o texto atual da URL com a tabela de Query Params já existente, SEM
-// derrubar linhas desabilitadas (que nunca aparecem no texto da URL de
-// propósito — ver comentário grande no useEffect "URL -> QUERY PARAMS").
-// Retorna a lista mesclada, ou `null` se nada mudou (evita loop/render à
-// toa).
-//   - Linha desabilitada -> mantida do jeito que está, sempre.
-// - Linha habilitada cuja key sumiu do texto da URL -> removida (usuário
-//   apagou esse trecho direto na barra de URL).
-// - Linha habilitada cuja key continua no texto mas o valor mudou ->
-//   atualiza o valor (usuário editou direto na barra de URL).
-// - Pares da URL que sobraram sem linha correspondente -> viram linhas
-//   novas, habilitadas (usuário digitou um "&novaChave=valor" direto na
-//   barra de URL).
-function mergeParamsFromUrl(url: string, currentParams: QueryParam[]): QueryParam[] | null {
-  const queryString = url.split('?')[1] ?? ''
-
-  const remaining = queryString
-    .split('&')
-    .filter(Boolean)
-    .map((item) => {
-      const [rawKey = '', rawValue = ''] = item.split('=')
-      return {
-        key: safeDecodeURIComponent(rawKey),
-        value: safeDecodeURIComponent(rawValue),
-      }
-    })
-
-  const takeMatch = (key: string) => {
-    const idx = remaining.findIndex((p) => p.key === key)
-    if (idx === -1) return undefined
-    return remaining.splice(idx, 1)[0]
-  }
-
-  let changed = false
-  const merged: QueryParam[] = []
-
-  for (const param of currentParams) {
-    if (!param.enabled) {
-      merged.push(param)
-      continue
-    }
-
-    const match = takeMatch(param.key)
-
-    if (!match) {
-      changed = true
-      continue
-    }
-
-    if (match.value !== param.value) {
-      changed = true
-      merged.push({ ...param, value: match.value })
-    } else {
-      merged.push(param)
-    }
-  }
-
-  for (const leftover of remaining) {
-    changed = true
-    merged.push({
-      id: crypto.randomUUID(),
-      key: leftover.key,
-      value: leftover.value,
-      enabled: true,
-    })
-  }
-
-  return changed ? merged : null
-}
-
-// Reconstrói a URL a partir dos query params — usada só quando o usuário
-// edita uma LINHA da tabela de Params (não reage a toda mudança de
-// queryParams via useEffect — ver comentário grande no bloco "QUERY PARAMS
-// -> URL" removido, isso é o que causava o conflito com a digitação direta
-// na barra de URL).
-function buildUrlFromParams(url: string, params: QueryParam[]): string {
-  const baseUrl = url.split('?')[0]
-
-  const encode = (value: string) => {
-    const hasVariable = value.includes('{{') && value.includes('}}')
-    return hasVariable ? value : encodeURIComponent(value)
-  }
-
-  const query = params
-    .filter((param) => param.enabled && param.key.trim() !== '')
-    .map((param) => `${encode(param.key)}=${encode(param.value)}`)
-    .join('&')
-
-  return query ? `${baseUrl}?${query}` : baseUrl
-}
+// (A decodificação tolerante a "%" malformado — que quebrava a tela inteira
+// ao digitar um "%" solto na URL — fica no leitor comum, parseQueryString.)
 
 //muda o valor dos parametros
 export function ParamsTab({
+  tabId,
   url,
   queryParams,
   pathParams,
   onUrlChange,
   onChangeQueryParams,
   onChangePathParams,
+  onSync,
 }: Props) {
-  const syncingRef = useRef(false)
   const placeholderIdRef = useRef<string>(crypto.randomUUID())
 
   const [keyWidth, setKeyWidth] =
@@ -234,12 +143,12 @@ export function ParamsTab({
     const cleaned = withCleanPathKeys(pathParams || [])
     const fixed = withUniqueIds(cleaned ?? (pathParams || []))
     const result = fixed ?? cleaned
-    if (result) onChangePathParams(result)
+    if (result) onSync({ params: result })
   }, [pathParams])
 
   useEffect(() => {
     const fixed = withUniqueIds(queryParams || [])
-    if (fixed) onChangeQueryParams(fixed)
+    if (fixed) onSync({ queryParams: fixed })
   }, [queryParams])
 
   /*
@@ -280,7 +189,7 @@ export function ParamsTab({
    * DESABILITADA nunca aparece no texto da URL de propósito (é assim que o
    * Postman evita mandar esse param) — se a gente reconstruísse do zero toda
    * vez que a URL mudasse (inclusive quando ELA MESMA mudou só porque
-   * desabilitamos uma linha, via buildUrlFromParams), a linha desabilitada
+   * desabilitamos uma linha, via rewriteQueryFromParams), a linha desabilitada
    * sumiria da tabela pra sempre, em vez de só ficar cinza/inutilizável.
    *
    * Por isso aqui é um MERGE: linhas desabilitadas são sempre preservadas
@@ -290,19 +199,9 @@ export function ParamsTab({
    */
 
   useEffect(() => {
-    if (syncingRef.current) return
-
     const merged = mergeParamsFromUrl(url, queryParams)
-    if (!merged) return
-
-    syncingRef.current = true
-
-    onChangeQueryParams(merged)
-
-    queueMicrotask(() => {
-      syncingRef.current = false
-    })
-  }, [url])
+    if (merged) onSync({ queryParams: merged })
+  }, [tabId, url])
 
   /*
    * ============================================================
@@ -320,7 +219,7 @@ export function ParamsTab({
    *
    * Agora a reconstrução só acontece como consequência DIRETA de editar uma
    * linha da tabela de Params (handleQueryParamChange / removeQueryParam
-   * chamam buildUrlFromParams explicitamente) — nunca mais como reação
+   * chamam rewriteQueryFromParams explicitamente) — nunca mais como reação
    * automática a qualquer mudança de queryParams.
    */
 
@@ -332,10 +231,8 @@ export function ParamsTab({
 
 
   useEffect(() => {
-  if (syncingRef.current) return
-
   const cleanUrl =
-    url.split('?')[0]
+    url.slice(0, pathEnd(url)) // mesma regra da barra e do envio (lib/pathParams)
 
   /*
    * PASSO 1: separar a origin (protocolo://host:porta)
@@ -359,18 +256,7 @@ export function ParamsTab({
    * Exige a barra ANTES do ":" pra garantir
    * que só pega segmentos de path, tipo /:id
    */
-  const matches =
-    pathOnly.match(
-      /\/:([a-zA-Z0-9_]+)/g
-    ) || []
-
-  /*
-   * REMOVE "/:" (barra + dois pontos)
-   */
-  const extractedKeys =
-    matches.map((m) =>
-      m.replace(/^\/:/, '').trim()
-    )
+  const extractedKeys = pathParamNames(pathOnly)
 
   /*
    * Reconstrói a lista de path params A PARTIR do que está na URL agora:
@@ -379,8 +265,11 @@ export function ParamsTab({
    * texto (ex: usuário apagou ":journeyKey" da URL), removendo a linha
    * correspondente da tabela de Path Variables.
    */
+  // As chaves já limpas: com "id:" (importada do Postman) a busca não achava
+  // a variável e criava outra, vazia, por cima do valor.
+  const current = withCleanPathKeys(pathParams || []) ?? (pathParams || [])
   const updated = extractedKeys.map((key) => {
-    const existing = pathParams.find(
+    const existing = current.find(
       (p) => p.key.trim() === key
     )
 
@@ -407,95 +296,9 @@ export function ParamsTab({
   )
 
   if (currentSerialized !== updatedSerialized) {
-    syncingRef.current = true
-
-    onChangePathParams(updated)
-
-    queueMicrotask(() => {
-      syncingRef.current = false
-    })
+    onSync({ params: updated })
   }
-}, [url])
-
-  // useEffect(() => {
-  //   if (syncingRef.current) return
-
-  //   const cleanUrl =
-  //     url.split('?')[0]
-
-  //   /*
-  //    * MATCH:
-  //    * /:id
-  //    * /:teste
-  //    */
-  //   const matches =
-  //     cleanUrl.match(
-  //       /:[a-zA-Z0-9_]+/g
-  //     ) || []
-
-  //   /*
-  //    * REMOVE :
-  //    */
-  //   const extractedKeys =
-  //     matches.map((m) =>
-  //       m.replace(':', '').trim()
-  //     )
-
-  //   /*
-  //    * MANTÉM O VALUE ORIGINAL
-  //    */
-  //   const updated = extractedKeys.map(
-  //     (key) => {
-  //       const existing =
-  //         pathParams.find(
-  //           (p) =>
-  //             p.key.trim() === key
-  //         )
-
-  //       return {
-  //         id:
-  //           existing?.id ||
-  //           crypto.randomUUID(),
-
-  //         key,
-
-  //         value:
-  //           existing?.value || '',
-
-  //         enabled: true,
-  //       }
-  //     }
-  //   )
-
-  //   const currentSerialized =
-  //     JSON.stringify(
-  //       pathParams.map((p) => ({
-  //         key: p.key,
-  //         value: p.value,
-  //       }))
-  //     )
-
-  //   const updatedSerialized =
-  //     JSON.stringify(
-  //       updated.map((p) => ({
-  //         key: p.key,
-  //         value: p.value,
-  //       }))
-  //     )
-
-  //   if (
-  //     currentSerialized !==
-  //     updatedSerialized
-  //   ) {
-  //     syncingRef.current = true
-
-  //     onChangePathParams(updated)
-
-  //     queueMicrotask(() => {
-  //       syncingRef.current = false
-  //     })
-  //   }
-  // }, [url])
+}, [tabId, url])
 
   /*
    * ============================================================
@@ -535,7 +338,7 @@ export function ParamsTab({
 
       const nextParams = [...queryParams, newParam]
       onChangeQueryParams(nextParams)
-      onUrlChange(buildUrlFromParams(url, nextParams))
+      onUrlChange(rewriteQueryFromParams(url, nextParams))
 
       return
     }
@@ -553,7 +356,7 @@ export function ParamsTab({
     )
 
     onChangeQueryParams(updated)
-    onUrlChange(buildUrlFromParams(url, updated))
+    onUrlChange(rewriteQueryFromParams(url, updated))
   }
 
   /*
@@ -569,7 +372,7 @@ export function ParamsTab({
       (param) => param.id !== id
     )
     onChangeQueryParams(updated)
-    onUrlChange(buildUrlFromParams(url, updated))
+    onUrlChange(rewriteQueryFromParams(url, updated))
   }
 
   /*

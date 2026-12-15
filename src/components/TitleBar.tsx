@@ -36,9 +36,20 @@ export function TitleBar({ leftContent, rightContent }: TitleBarProps) {
   // startDragging() explicitamente no mousedown resolve os dois casos.
   // Ignora cliques em botões (senão "Minimizar"/"Fechar" também tentaria
   // arrastar a janela) e qualquer botão que não seja o esquerdo.
+  //
+  // leftContent/rightContent hospedam popovers (GitHub Sync, seletor de
+  // workspace, de sessão, menu do usuário) cujo painel flutuante, mesmo
+  // posicionado fora da faixa do header, continua sendo descendente dele
+  // na árvore (do DOM direto, ou via createPortal — que no React bubbla
+  // pela árvore de componentes, não pelo DOM). Um mousedown ali que não
+  // seja num botão (ex.: a barra de rolagem de uma lista) cai nesse
+  // handler e dispara startDragging(), arrastando/"encolhendo" a janela
+  // em vez de rolar a lista. Esses painéis se marcam com
+  // data-no-window-drag para serem ignorados aqui.
   const handleHeaderMouseDown = (e: React.MouseEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest('button')) return;
+    if ((e.target as HTMLElement).closest('[data-no-window-drag]')) return;
     getCurrentWindow().startDragging();
   };
 

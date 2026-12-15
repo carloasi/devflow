@@ -5,7 +5,7 @@ import { ApiResponse } from "./DataResponse";
 import { QueryParam } from "./QueryParam";
 import { TestResult } from "./TestResult";
 
-export type RequestSubTab = 'params' | 'authorization' | 'headers' | 'body' | 'scripts';
+export type RequestSubTab = 'docs' | 'params' | 'authorization' | 'headers' | 'body' | 'scripts';
 
 export interface Tab {
   id: string;
@@ -38,7 +38,13 @@ export interface Tab {
     postResponse: string;
   };
   activeRequestTab?: RequestSubTab;
+  // Documentação da request (Markdown) — o `description` do item, editado na
+  // aba Docs e salvo com o resto no Ctrl+S.
+  description?: string;
   isDirty?: boolean;
+  // Aba criada pelo "+": ainda não está em pasta nenhuma. O Save pede a
+  // pasta (ver lib/tabClose.splitNeverSaved) em vez de tratá-la como órfã.
+  isNew?: boolean;
   // 'example' = aba aberta a partir de um Saved Example (Add Example / Save
   // as Example) — igual o Postman, abre direto no espaço de abas normal em
   // vez de um painel lateral, reaproveitando o mesmo RequestEditor +

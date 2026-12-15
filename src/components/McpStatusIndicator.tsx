@@ -2,7 +2,8 @@
 
 import { Plug } from 'lucide-react';
 import { UseMcpServerResult } from '@/mcp/useMcpServer';
-import { connectedSessions, formatAgo } from '@/mcp/mcpConnections';
+import { connectedSessions } from '@/mcp/mcpConnections';
+import { useMcpStrings } from '@/lib/i18n/mcpStrings';
 import { useNow } from './Settings/McpConnectionsList';
 
 // Indicador do servidor MCP na barra de status: só aparece com o servidor
@@ -13,22 +14,27 @@ import { useNow } from './Settings/McpConnectionsList';
 // "há X s" andarem re-renderiza a cada 5 s — aqui isso custa uma linha.
 export function McpStatusIndicator({ mcp, onOpen }: { mcp: UseMcpServerResult; onOpen: () => void }) {
   const now = useNow();
+  const t = useMcpStrings();
   if (!mcp.enabled) return null;
 
   const connected = connectedSessions(mcp.connections, now);
   const running = connected.some(s => s.running.length > 0);
   const lastRejection = mcp.connections.rejections[0];
   const recentRejection = lastRejection && now - lastRejection.at < 10 * 60_000;
+  const oldToken = connected.filter(s => s.usesOldToken).length;
+  const otherInstance = mcp.otherInstancePort;
 
   const lines = [
-    `MCP server on 127.0.0.1:${mcp.port}`,
+    t.bar.serverOn(mcp.port),
+    ...(otherInstance ? [t.bar.otherInstance(otherInstance)] : []),
     ...(connected.length === 0
-      ? ['No client connected']
+      ? [t.bar.noClient]
       : connected.map(s => {
-          const doing = s.running.length > 0 ? `running ${s.running[0].tool}` : `last call ${formatAgo(now - s.lastSeenAt)}`;
+          const doing = s.running.length > 0 ? t.bar.running(s.running[0].tool) : t.bar.lastCall(t.ago(now - s.lastSeenAt));
           return `• ${s.clientName}${s.clientVersion ? ` ${s.clientVersion}` : ''} — ${doing}`;
         })),
-    ...(recentRejection ? [`Refused a call with a wrong token ${formatAgo(now - lastRejection.at)}`] : []),
+    ...(recentRejection ? [t.bar.refused(t.ago(now - lastRejection.at))] : []),
+    ...(oldToken ? [t.bar.oldToken(oldToken)] : []),
   ];
 
   return (
@@ -37,7 +43,7 @@ export function McpStatusIndicator({ mcp, onOpen }: { mcp: UseMcpServerResult; o
       title={lines.join('\n')}
       className="h-full px-2 flex items-center gap-1 cursor-pointer transition-colors hover:bg-pm-hover"
     >
-      <Plug size={11} className={recentRejection ? 'text-amber-400' : undefined} />
+      <Plug size={11} className={otherInstance ? 'text-rose-400' : recentRejection || oldToken ? 'text-amber-400' : undefined} />
       <span>MCP</span>
       <span
         className={`h-1.5 w-1.5 rounded-full ${

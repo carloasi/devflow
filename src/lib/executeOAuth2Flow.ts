@@ -33,8 +33,8 @@ async function generateCodeChallenge(verifier: string): Promise<string> {
   return base64UrlEncode(digest);
 }
 
-// já registrado no Azure AD — o mesmo usado no Postman
-const REDIRECT_URI = 'https://portalgrupos-tst.azul.corp/api/auth/callback/azure-ad';
+// Sem Callback URL na request: a registrada no Azure AD do Portal de Grupos.
+const DEFAULT_REDIRECT_URI = 'https://portalgrupos-tst.azul.corp/api/auth/callback/azure-ad';
 
 // Erro usado quando o próprio usuário desiste. Tem tipo próprio pra quem
 // chama conseguir distinguir "falhou" de "cancelei", e não mostrar um toast de
@@ -51,23 +51,33 @@ export function isOAuth2Cancelled(err: unknown): boolean {
 }
 
 export async function executeOAuth2Flow(
-  config: any,
+  config: { authUrl: string; clientId: string; scope: string; callbackUrl?: string },
   signal?: AbortSignal
 ): Promise<OAuthResult> {
   const codeVerifier = generateCodeVerifier();
   const codeChallenge = await generateCodeChallenge(codeVerifier);
 
-  const params = new URLSearchParams({
+  // O provedor só aceita a callback registrada no client: a da request.
+  const redirectUri = config.callbackUrl?.trim() || DEFAULT_REDIRECT_URI;
+
+  // Sobre a URL como veio: a do Azure B2C já tem "?p=politica".
+  let address: URL;
+  try {
+    address = new URL(config.authUrl);
+  } catch {
+    throw new Error('The Auth URL is not a valid address.');
+  }
+  const params: Record<string, string> = {
     client_id: config.clientId,
     response_type: 'code',
-    redirect_uri: REDIRECT_URI,
+    redirect_uri: redirectUri,
     scope: config.scope,
     response_mode: 'query',
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',
-  });
-
-  const authUrl = `${config.authUrl}?${params.toString()}`;
+  };
+  for (const [key, value] of Object.entries(params)) if (value) address.searchParams.set(key, value);
+  const authUrl = address.toString();
 
   return new Promise(async (resolve, reject) => {
     let unlisten: (() => void) | null = null;
@@ -97,7 +107,7 @@ export async function executeOAuth2Flow(
           return;
         }
         if (event.payload.code) {
-          resolve({ code: event.payload.code, codeVerifier, redirectUri: REDIRECT_URI });
+          resolve({ code: event.payload.code, codeVerifier, redirectUri });
         } else {
           reject(new Error('Callback received without a code.'));
         }
@@ -120,7 +130,7 @@ export async function executeOAuth2Flow(
         return;
       }
 
-      await invoke('start_login_window', { authUrl, redirectUri: REDIRECT_URI });
+      await invoke('start_login_window', { authUrl, redirectUri });
     } catch (error) {
       cleanup();
       reject(error);

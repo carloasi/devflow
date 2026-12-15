@@ -3,11 +3,13 @@
 import { useState } from 'react';
 import dynamic from 'next/dynamic';
 import type { Monaco } from '@monaco-editor/react';
+import '@/lib/monacoLoader';
 import { Plus, Trash2, Play, Rows2, Columns2, WandSparkles } from 'lucide-react';
 import { prettyBodyPreservingTemplates } from './CollectionRunner/payloadOverride';
 import { ExampleData } from '@/app/types/CollectionItem';
 import { useTheme } from './ThemeContext';
 import { getMonacoThemeName, registerDevflowMonacoThemes } from '@/lib/monacoThemes';
+import { STATUS_TEXT } from '@/lib/httpStatus';
 
 // Resposta de um Saved Example, editável à mão — igual o Postman: dá pra
 // documentar um 404 ou um 500 sem precisar provocar o erro na API. Só muda
@@ -21,14 +23,6 @@ const Editor = dynamic(() => import('@monaco-editor/react'), {
   ),
 });
 
-export const STATUS_TEXT: Record<number, string> = {
-  200: 'OK', 201: 'Created', 202: 'Accepted', 204: 'No Content',
-  301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified',
-  400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found',
-  405: 'Method Not Allowed', 409: 'Conflict', 422: 'Unprocessable Entity', 429: 'Too Many Requests',
-  500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout',
-};
-
 const LANGUAGES = [
   { id: 'json', label: 'JSON' },
   { id: 'xml', label: 'XML' },
@@ -37,6 +31,8 @@ const LANGUAGES = [
 ] as const;
 
 interface Props {
+  /** Cada aba tem o seu editor: o undo do Monaco mora nele. */
+  tabId: string;
   draft: ExampleData;
   onChange: (draft: ExampleData) => void;
   onTry: () => void;
@@ -44,7 +40,7 @@ interface Props {
   onLayoutChange: (layout: 'bottom' | 'side') => void;
 }
 
-export function ExampleResponseEditor({ draft, onChange, onTry, responseLayout, onLayoutChange }: Props) {
+export function ExampleResponseEditor({ tabId, draft, onChange, onTry, responseLayout, onLayoutChange }: Props) {
   const { effectiveThemeId } = useTheme();
   const [tab, setTab] = useState<'body' | 'headers'>('body');
   const language = draft.previewLanguage ?? 'json';
@@ -54,9 +50,11 @@ export function ExampleResponseEditor({ draft, onChange, onTry, responseLayout, 
   const setCode = (raw: string) => {
     const code = Math.max(0, Math.min(999, Number(raw.replace(/\D/g, '')) || 0));
     // Troca o texto junto só se ele ainda era o padrão do código anterior —
-    // texto personalizado ("Pedido duplicado") é preservado.
+    // texto personalizado ("Pedido duplicado") é preservado. Código sem texto
+    // padrão (o "20" no meio da digitação de 200) fica vazio: guardar o
+    // anterior fazia ele parecer personalizado, e dava "200 Not Found".
     const autoText = !draft.status || draft.status === STATUS_TEXT[draft.code];
-    onChange({ ...draft, code, status: autoText ? STATUS_TEXT[code] ?? draft.status : draft.status });
+    onChange({ ...draft, code, status: autoText ? STATUS_TEXT[code] ?? '' : draft.status });
   };
 
   const setHeader = (index: number, field: 'key' | 'value' | 'enabled', value: string | boolean) => {
@@ -185,6 +183,7 @@ export function ExampleResponseEditor({ draft, onChange, onTry, responseLayout, 
       <div className="min-h-0 flex-1 overflow-hidden p-2">
         {tab === 'body' ? (
           <Editor
+            key={tabId}
             height="100%"
             language={language === 'text' ? 'plaintext' : language}
             theme={getMonacoThemeName(effectiveThemeId)}

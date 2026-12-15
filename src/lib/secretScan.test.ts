@@ -193,15 +193,29 @@ describe('scanTree', () => {
     expect(scanTree(tree)[0].path).toEqual(['Voos', 'Auth', 'Token']);
   });
 
-  // O segredo num example é cópia do da request; listar os dois dobraria a
-  // lista sem acrescentar um lugar pra corrigir.
-  it('ignora examples', () => {
+  // A cópia da request no example repete o da request; listar os dois
+  // dobraria a lista sem acrescentar um lugar pra corrigir.
+  it('example com o MESMO valor da request: só a request aparece', () => {
+    const tree: CollectionItem[] = [
+      { ...req('r1', 'Req', { auth: { type: 'bearer', token: 'abc123defg456' } }),
+        item: [{ ...req('e1', 'Example', { auth: { type: 'bearer', token: 'abc123defg456' } }), type: 'example' }],
+      } as CollectionItem,
+    ];
+    expect(scanTree(tree).map(f => f.requestId)).toEqual(['r1']);
+  });
+
+  // Request já corrigida, mas a cópia no example ainda tem o token — e ela
+  // vai pro export como originalRequest. Antes isto dava [] e o arquivo
+  // saía com o token.
+  it('request corrigida e example ainda com o token: o example aparece', () => {
     const tree: CollectionItem[] = [
       { ...req('r1', 'Req', { auth: { type: 'bearer', token: '{{t}}' } }),
         item: [{ ...req('e1', 'Example', { auth: { type: 'bearer', token: 'abc123defg456' } }), type: 'example' }],
       } as CollectionItem,
     ];
-    expect(scanTree(tree)).toEqual([]);
+    const found = scanTree(tree);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ requestId: 'e1', inExampleRequest: true, location: { type: 'auth', field: 'token' } });
   });
 
   it('árvore vazia', () => {
@@ -408,5 +422,77 @@ describe('suggestVariableName — camelCase', () => {
 
   it('header com hífen continua virando camelCase', () => {
     expect(suggestVariableName('Ocp-Apim-Subscription-Key')).toBe('ocpApimSubscriptionKey');
+  });
+});
+
+describe('applySecretActions: cópias nos examples', () => {
+  it('extrair da request corrige junto a cópia igual nos examples', () => {
+    const token = 'abc123defg456';
+    const tree: CollectionItem[] = [
+      { ...req('r1', 'Req', { auth: { type: 'bearer', token } }),
+        item: [
+          { ...req('e1', 'Igual', { auth: { type: 'bearer', token } }), type: 'example' },
+          { ...req('e2', 'Outro', { auth: { type: 'bearer', token: 'zzz999yyy888' } }), type: 'example' },
+        ],
+      } as CollectionItem,
+    ];
+    const [finding] = scanTree(tree);
+    const { roots, variables } = applySecretActions(tree, [{ finding, action: { type: 'extract', variable: 'tok' } }]);
+
+    expect(variables).toEqual([{ key: 'tok', value: token }]);
+    const [e1, e2] = roots[0].item!;
+    expect(e1.request!.auth!.token).toBe('{{tok}}');
+    // Valor diferente não é cópia: fica, e segue aparecendo na varredura.
+    expect(e2.request!.auth!.token).toBe('zzz999yyy888');
+    expect(scanTree(roots).map(f => f.requestId)).toEqual(['e2']);
+  });
+});
+
+describe('applySecretActions: nome da variável', () => {
+  const tree = (...tokens: string[]): CollectionItem[] =>
+    tokens.map((t, i) => req(`r${i + 1}`, `R${i + 1}`, { auth: { type: 'bearer', token: t } }));
+  const extractAll = (roots: CollectionItem[], existing?: { key: string; value: string }[]) =>
+    applySecretActions(
+      roots,
+      scanTree(roots).map(finding => ({ finding, action: { type: 'extract' as const, variable: 'token' } })),
+      existing
+    );
+
+  // Antes: a request virava {{token}} apontando pro valor de OUTRA credencial
+  // (o environment não sobrescreve variável existente) e o valor sumia.
+  it('nome já usado com outro valor ganha sufixo', () => {
+    const r = extractAll(tree('aaaa1111bbbb'), [{ key: 'token', value: 'outro-valor-999' }]);
+    expect(r.variables).toEqual([{ key: 'token2', value: 'aaaa1111bbbb' }]);
+    expect(r.roots[0].request!.auth!.token).toBe('{{token2}}');
+  });
+
+  it('nome já usado com o MESMO valor é reaproveitado, sem criar outra', () => {
+    const r = extractAll(tree('aaaa1111bbbb'), [{ key: 'token', value: 'aaaa1111bbbb' }]);
+    expect(r.variables).toEqual([]);
+    expect(r.roots[0].request!.auth!.token).toBe('{{token}}');
+  });
+
+  it('no mesmo lote, valores diferentes não dividem o nome; iguais, sim', () => {
+    const r = extractAll(tree('aaaa1111bbbb', 'cccc2222dddd', 'aaaa1111bbbb'));
+    expect(r.variables).toEqual([
+      { key: 'token', value: 'aaaa1111bbbb' },
+      { key: 'token2', value: 'cccc2222dddd' },
+    ]);
+    expect(r.roots.map(n => n.request!.auth!.token)).toEqual(['{{token}}', '{{token2}}', '{{token}}']);
+  });
+});
+
+describe('scanTree: cópia no example quando a request trocou de auth', () => {
+  // Bearer → No Auth deixa o token velho guardado em auth.token, fora do
+  // export e fora da lista. A cópia no example era calada por bater com esse
+  // resto — e saía no arquivo.
+  it('request em No Auth com token velho guardado: o example aparece', () => {
+    const token = 'abc123defg456';
+    const roots: CollectionItem[] = [
+      { ...req('r1', 'Req', { auth: { type: 'none', token } as never }),
+        item: [{ ...req('e1', 'Example', { auth: { type: 'bearer', token } }), type: 'example' }],
+      } as CollectionItem,
+    ];
+    expect(scanTree(roots).map(f => f.requestId)).toEqual(['e1']);
   });
 });

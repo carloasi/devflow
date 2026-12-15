@@ -8,6 +8,7 @@ const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn(), info: vi.fn(
 vi.mock('sonner', () => ({ toast }));
 
 import { diffTrees } from '@/lib/collectionDiff';
+import { nodeHashes } from '@/lib/syncBase';
 import { acquireSyncLock, releaseSyncLock } from '@/lib/sync/syncLock';
 import { SyncDiffDialog } from './SyncDiffDialog';
 
@@ -98,5 +99,82 @@ describe('review dialog — Apply and the sync lock', () => {
     await click(applyButton()!);
     expect(onApply).toHaveBeenCalledTimes(1);
     expect(toast.error).not.toHaveBeenCalled();
+  });
+});
+
+describe('review dialog — conflicts must be decided', () => {
+  const synced = col([req('a', 'old'), req('b', 'old')]);
+  const local = col([req('a', 'mine'), req('b', 'mine')]);
+  const remote = col([req('a', 'theirs'), req('b', 'old')]);
+
+  const open = async (props: object = {}, nodes = diffTrees(local, remote)) => {
+    await act(async () => {
+      root.render(
+        React.createElement(SyncDiffDialog, {
+          open: true, nodes, base: nodeHashes(synced), pendingCollectionIds: new Set(['c1']),
+          collectionNames: new Map([['c1', 'API']]), onClose: () => undefined, onApply, workspace: 'W', ...props,
+        })
+      );
+    });
+  };
+  const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('button')];
+  const button = (text: RegExp) => buttons().find(b => text.test(b.textContent?.trim() ?? ''))!;
+  const confirm = () => buttons().at(-1)!;
+  /** O botão do item `a` na lista (o primeiro toggle é o da collection). */
+  const rowButton = (text: RegExp) => buttons().filter(b => b.hasAttribute('aria-pressed') && text.test(b.textContent ?? ''))[1];
+  const MINE = /^(Mine|Minha)$/;
+
+  for (const mode of ['push', 'pull'] as const) {
+    it(`${mode}: blocked until the conflict has a choice; Mine counts as one`, async () => {
+      await open({ mode });
+      expect(confirm().disabled).toBe(true);
+      expect(rowButton(MINE).getAttribute('aria-pressed')).toBe('false');
+      // Só 'a' é conflito: 'b' mudou só aqui.
+      expect(button(/^(Decide 1 conflict first|Decida antes 1 conflito)$/)).toBeTruthy();
+      await click(rowButton(MINE));
+      expect(rowButton(MINE).getAttribute('aria-pressed')).toBe('true');
+      expect(confirm().disabled).toBe(false);
+      await click(confirm());
+      expect(onApply).toHaveBeenCalledTimes(1);
+      expect([...onApply.mock.calls[0][0]]).toEqual([]);
+    });
+  }
+
+  it('Safe defaults and Auto merge do not decide a real conflict; All GitHub does', async () => {
+    await open({ mode: 'push' }, diffTrees(local, col([req('a', 'theirs'), req('b', 'old'), req('n', 'new')])));
+    await click(button(/^(Safe defaults|Padr)/));
+    expect(confirm().disabled).toBe(true);
+    await click(button(/^Auto merge/));
+    expect(confirm().disabled).toBe(true);
+    await click(button(/^(All GitHub|Tudo GitHub|Tudo do GitHub)$/));
+    expect(confirm().disabled).toBe(false);
+  });
+
+  it('a new comparison with the same items asks again', async () => {
+    await open();
+    await click(rowButton(MINE));
+    expect(confirm().disabled).toBe(false);
+    await open({}, diffTrees(local, col([req('a', 'theirs, again'), req('b', 'old')])));
+    expect(confirm().disabled).toBe(true);
+  });
+
+  it('Merge on a field without the three-pane editor waits for a choice there', async () => {
+    const url = (u: string) => col([{ ...req('a', 'old'), request: { ...req('a', 'old').request!, url: u } }]);
+    await open({ base: nodeHashes(url('/old')) }, diffTrees(url('/mine'), url('/theirs')));
+    await click(button(/^Merge$/));
+    expect(confirm().disabled).toBe(true);
+    await click(button(/^(Use GitHub|Usar GitHub|Usar a do GitHub|Use GitHub's)$/i));
+    expect(confirm().disabled).toBe(false);
+  });
+
+  it('both reordered the same folder: also a conflict', async () => {
+    const kids = (...ids: string[]) => col(ids.map(id => req(id, 'old')));
+    await open({ base: nodeHashes(kids('a', 'b', 'c')), pendingCollectionIds: new Set() }, diffTrees(kids('b', 'a', 'c'), kids('a', 'c', 'b')));
+    expect(confirm().disabled).toBe(true);
+  });
+
+  it('restoring a commit is not blocked', async () => {
+    await open({ base: null, restoreCommit: 'abc1234' });
+    expect(confirm().disabled).toBe(false);
   });
 });

@@ -5,7 +5,7 @@ import { classifyNode, type NodeOrigin } from '@/lib/diffOrigin';
 import type { NodeHashes } from '@/lib/syncBase';
 import { diffableText, lcsTable, MAX_CELLS } from '@/lib/textDiff';
 import { fieldOrigin, fieldValue, MERGE_FIELDS, REST, REST_DIFF_FIELDS, restOf, withLegacyFieldHashes, type FieldOrigin, type MergeField } from './fieldMerge';
-import { orderDecision } from './rebase';
+import { hasOrderConflict, orderDecision } from './rebase';
 
 // ─────────────────────────────────────────────────────────────────────────
 // "Auto merge" da tela de revisão: resolve sozinho tudo o que dá pra
@@ -256,7 +256,9 @@ export function originOf(
 export function resolveNode(node: DiffNode, ctx: AutoMergeContext, origin?: NodeOrigin): NodeResolution {
   if (!ctx.conflicts.has(node.id)) return { kind: 'github' };
   const nodeOrigin = origin ?? classifyNode(node, ctx.base).origin;
-  if (nodeOrigin === 'here') return { kind: 'mine' };
+  // A ordem não está no hash do item: só você mudou o conteúdo, mas os dois
+  // podem ter reordenado os filhos.
+  if (nodeOrigin === 'here' && !hasOrderConflict(node, ctx.base)) return { kind: 'mine' };
   // Apagado de um lado e mudado do outro (ou sem base pra saber): só a
   // pessoa sabe se o item ainda deve existir.
   if (node.change !== 'modified' || !node.local || !node.remote) return { kind: 'conflict', fields: [] };

@@ -1,14 +1,18 @@
 'use client'
 
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, FileText, Folder, FolderOpen, FolderPlus, Plus, Star } from 'lucide-react'
+import { ChevronRight, FileText, Folder, FolderOpen, FolderPlus, Layers, Plus, Star } from 'lucide-react'
 import { CollectionItem } from '@/app/types/CollectionItem'
 import type { Marker } from '@/lib/markers'
 import { MarkerGlyph } from './MarkerGlyph'
+import { methodMeta } from './methodMeta'
+import { foldedMatches } from './utils/foldText'
 import { TreeActionMenu, type ActionMenuView } from './TreeActionMenu'
 import { useSortable } from '@dnd-kit/sortable'
 import type { DropIndicator } from './CollectionTree'
-import { countRequests } from './utils/tree.utils'
+import { docSummary } from '@/lib/docsPrompt'
+import { useMcpTouched } from '@/mcp/mcpTouchedStore'
+import { useMcpStrings } from '@/lib/i18n/mcpStrings'
 
 // Uma LINHA da árvore. A árvore não é mais desenhada recursivamente: o
 // CollectionTree achata o que está aberto (treeRows.flattenVisibleTree) e
@@ -25,6 +29,8 @@ interface Props {
   posInSet: number
   setSize: number
   isActive: boolean
+  /** Collection (raiz) onde está a aba aberta: só ela tem o nome em destaque. */
+  containsActive?: boolean
   isSelected: boolean
   // Recortada (Ctrl+X), esperando o colar que vai movê-la.
   isCut?: boolean
@@ -62,6 +68,8 @@ interface Props {
   // Grava a descrição do item (ver CollectionItem.description) — mesmo
   // menu "…", que foi pra onde "Add description" e "Markers" se mudaram.
   onSaveDescription?: (itemId: string, text: string) => void
+  // "Edit docs": a request abre a aba Docs; a pasta, o diálogo de Docs dela.
+  onOpenDocs?: (item: CollectionItem) => void
   // Se o menu "..." DESTA linha está aberto — controlado pelo CollectionTree
   // pra só um menu da árvore ficar aberto por vez (ver
   // handleActionMenuOpenChange lá). undefined = ninguém controla.
@@ -77,8 +85,15 @@ interface Props {
   pendingCount?: number
   // Este item mudou desde a última sincronização.
   isChanged?: boolean
-  // Total de requests da collection SEM filtro — com a busca ativa o
-  // contador vira "achadas / total". Só nas raízes.
+  // Quantos itens mudados há DENTRO dele, quando está fechado (aberto, quem
+  // mostra são as linhas de dentro).
+  changedInside?: number
+  // …e a última sincronização nem o tinha: criado aqui.
+  isCreated?: boolean
+  // Requests dentro da pasta, do que está à vista (só em pastas).
+  requestCount?: number
+  // O mesmo SEM filtro — com a busca ativa o contador vira
+  // "achadas / total".
   totalRequests?: number
   // "Modo escolher pasta" — usado pelo fluxo de Tab Group -> Flow (ver
   // AppLayout.tsx). Enquanto ativo, clicar numa pasta chama
@@ -100,6 +115,7 @@ interface Props {
     importCurl?: (parentId: string) => void
     run?: (item: CollectionItem) => void
     loadTest?: (item: CollectionItem) => void
+    checkVariables?: (item: CollectionItem) => void
     pushCollection?: (item: CollectionItem) => void
     openSync?: (item: CollectionItem) => void
     addExample?: (item: CollectionItem) => void
@@ -114,16 +130,7 @@ export const treeRowDomId = (id: string) => `tree-row-${id}`
 // Divide o nome em trechos, marcando os que batem com algum termo da busca.
 function highlightName(name: string, tokens: string[] | undefined): React.ReactNode {
   if (!tokens || tokens.length === 0) return name
-  const lower = name.toLowerCase()
-  const ranges: Array<[number, number]> = []
-  for (const token of tokens) {
-    let from = 0
-    let idx: number
-    while ((idx = lower.indexOf(token, from)) !== -1) {
-      ranges.push([idx, idx + token.length])
-      from = idx + token.length
-    }
-  }
+  const ranges = foldedMatches(name, tokens)
   if (ranges.length === 0) return name
 
   ranges.sort((a, b) => a[0] - b[0])
@@ -148,18 +155,6 @@ function highlightName(name: string, tokens: string[] | undefined): React.ReactN
   if (cursor < name.length) parts.push(name.slice(cursor))
   return parts
 }
-
-const METHOD_META: Record<string, { label: string; color: string }> = {
-  GET: { label: 'GET', color: '#6BCB77' },
-  POST: { label: 'POST', color: '#F0883E' },
-  PUT: { label: 'PUT', color: '#5BA4CF' },
-  DELETE: { label: 'DEL', color: '#E06C75' },
-  PATCH: { label: 'PATCH', color: '#E5C07B' },
-  HEAD: { label: 'HEAD', color: '#C678DD' },
-  OPTIONS: { label: 'OPT', color: '#888' },
-}
-
-const GRPC_META = { label: 'gRPC', color: '#4FB3BF' }
 
 const INDENT = 10
 const MAX_INDENT = 70
@@ -207,6 +202,7 @@ export const TreeNode = memo(function TreeNode({
   posInSet,
   setSize,
   isActive,
+  containsActive = false,
   isSelected,
   isCut,
   activeGuideLevel,
@@ -229,6 +225,7 @@ export const TreeNode = memo(function TreeNode({
   onRecolorMarker,
   onManageMarkers,
   onSaveDescription,
+  onOpenDocs,
   actionMenuOpen,
   actionMenuView,
   onActionMenuOpenChange,
@@ -237,22 +234,23 @@ export const TreeNode = memo(function TreeNode({
   isPendingPush,
   pendingCount,
   isChanged,
+  isCreated,
+  changedInside,
+  requestCount = 0,
   totalRequests,
   actions,
 }: Props) {
+  // Criado ou mudado pelo agente (MCP) nesta sessão do app: selo "IA" pra
+  // revisar antes de enviar. Só em memória — nada vai pra collection.
+  const touchedByAgent = useMcpTouched(item.id)
+  const mcpText = useMcpStrings()
   const setOpen = (next: boolean | ((prev: boolean) => boolean)) =>
     onSetExpanded(item.id, typeof next === 'function' ? next(open) : next)
-  // Clique único numa pasta abre/fecha — mas adiado, pra um duplo-clique
-  // (renomear) poder cancelar antes de rodar. Sem isso, os dois `onClick`
-  // que o duplo-clique dispara antes do `onDoubleClick` leem o MESMO `open`
-  // (closure da mesma renderização, sem repintar entre eles) e calculam o
-  // MESMO valor em vez de se cancelarem — a pasta abre sozinha ao renomear.
-  const expandClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(() => {
-    return () => {
-      if (expandClickTimerRef.current) clearTimeout(expandClickTimerRef.current)
-    }
-  }, [])
+  // Clique único numa pasta abre/fecha NA HORA. Se virar duplo-clique
+  // (renomear), o startEditing devolve a pasta ao que estava: aqui fica como
+  // ela estava antes do primeiro clique. Antes o clique esperava 250ms pra
+  // ver se vinha o segundo, e toda pasta parecia lenta.
+  const openBeforeClickRef = useRef<boolean | null>(null)
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState(item.name)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -294,10 +292,7 @@ export const TreeNode = memo(function TreeNode({
   // Collection = pasta na raiz. Ganha nome em destaque e o contador de
   // requests.
   const isCollection = isFolder && depth === 0
-  const requestCount = useMemo(
-    () => (isCollection ? countRequests(item) : 0),
-    [isCollection, item]
-  )
+  const collectionDot = !!isPendingPush && !editing
   // Com a busca ativa, "achadas / total": só o número filtrado parecia a
   // collection ter encolhido.
   const countLabel =
@@ -349,7 +344,7 @@ export const TreeNode = memo(function TreeNode({
     }
   }, [markerCatalog, itemMarkerState, onToggleMarker, onCreateMarker, onRecolorMarker, onManageMarkers, item.id])
 
-  const method = item.protocol === 'grpc' ? GRPC_META : METHOD_META[item.method as string]
+  const method = methodMeta(item)
 
   // F2 pelo teclado, ou item recém-criado (CollectionTree) -> modo rename.
   useEffect(() => {
@@ -369,7 +364,9 @@ export const TreeNode = memo(function TreeNode({
     // Desabilita arrastar (e ser alvo de drop) enquanto o item está em modo
     // de edição (renomeando) — sem isso, clicar/arrastar dentro do campo de
     // texto do rename podia iniciar um drag do item sem querer.
-    disabled: editing,
+    // No modo "escolher pasta" o clique escolhe: um arraste ali movia o item
+    // sem querer.
+    disabled: editing || !!folderPickMode,
   })
 
   // Ao sair do rename, devolve o foco pra linha — senão o foco cai no body e
@@ -390,12 +387,52 @@ export const TreeNode = memo(function TreeNode({
 
   const startEditing = (e: React.MouseEvent) => {
     e.stopPropagation()
-    // Cancela o abrir/fechar pendente do clique único — ver expandClickTimerRef.
-    if (expandClickTimerRef.current) {
-      clearTimeout(expandClickTimerRef.current)
-      expandClickTimerRef.current = null
-    }
+    if (openBeforeClickRef.current !== null) setOpen(openBeforeClickRef.current)
+    openBeforeClickRef.current = null
     setEditing(true)
+  }
+
+  // O clique na linha vale em qualquer ponto dela que não seja um botão com
+  // ação própria (chevron, "…", estrela, marcador): antes só o nome respondia,
+  // e clicar no "GET" ou no ícone da pasta não fazia nada. O `contains` deixa
+  // de fora os menus: eles ficam em portal, mas o clique do React sobe até aqui.
+  const isRowBody = (e: React.MouseEvent) => {
+    const target = e.target as Element
+    if (editing || !e.currentTarget.contains(target)) return false
+    if (target.closest('[data-tree-actions]')) return false
+    const button = target.closest('button')
+    return !button || button.hasAttribute('data-tree-name')
+  }
+
+  const handleRowClick = (e: React.MouseEvent) => {
+    if (!isRowBody(e)) return
+    if (folderPickMode) {
+      e.stopPropagation()
+      if (isFolder) onPickFolder?.(item.id)
+      return
+    }
+    // Segundo clique de um duplo: quem trata é o onDoubleClick.
+    if (isFolder && e.detail > 1) return
+    openBeforeClickRef.current = null
+    if (e.ctrlKey || e.metaKey) {
+      e.stopPropagation()
+      onToggleSelect?.(item.id)
+      return
+    }
+    if (e.shiftKey && onRangeSelect) {
+      e.stopPropagation()
+      onRangeSelect(item.id)
+      return
+    }
+    // Clique comum numa linha da seleção (sem ter arrastado):
+    // agora sim desfaz a seleção — ver o onMouseDown da linha.
+    if (isSelected) onRowFocus?.(item.id, true)
+    if (!isFolder) {
+      onRequestSelect?.(item)
+    } else {
+      openBeforeClickRef.current = open
+      setOpen(!open)
+    }
   }
 
   const isDropTarget = dropIndicator?.id === item.id
@@ -478,14 +515,18 @@ export const TreeNode = memo(function TreeNode({
         aria-setsize={setSize}
         aria-expanded={hasChildren ? open : undefined}
         aria-selected={isSelected || isActive}
-        aria-label={item.type === 'request' && item.method ? `${item.method} ${item.name}` : item.name}
+        aria-label={
+          item.type !== 'request'
+            ? item.name
+            : `${item.protocol === 'grpc' ? 'gRPC' : item.method ?? ''} ${item.name}`.trim()
+        }
         className={`group relative h-[22px] w-full overflow-x-clip${
           showInsideRing ? ' tree-drop-inside' : ''
         }`}
         style={{
           backgroundColor: showInsideRing
             ? 'rgba(60,137,224,0.28)'
-            : isSelected
+            : isSelected || actionMenuOpen
             ? 'rgba(9,123,237,0.22)'
             : isActive
             ? 'var(--color-pm-row-active)'
@@ -494,13 +535,15 @@ export const TreeNode = memo(function TreeNode({
           // esmaecidos (não são um alvo válido) — pastas continuam com
           // opacidade normal pra sinalizar que são clicáveis.
           opacity: folderPickMode && !isFolder ? 0.4 : isCut ? 0.5 : 1,
-          cursor: folderPickMode ? (isFolder ? 'pointer' : 'default') : 'default',
-          width: 'calc(100% - 10px)',
+          cursor: folderPickMode && !isFolder ? 'default' : 'pointer',
+          // Todas as linhas terminam no mesmo x: a da collection parava 10px
+          // antes, e os indicadores dela desalinhavam dos das filhas.
+          width: `calc(100% - ${Math.min(depth * INDENT, 10)}px)`,
           marginLeft: Math.min(depth * INDENT, 10),
           borderRadius: '5px',
           outline: showInsideRing
             ? '1.5px solid rgba(60,137,224,0.9)'
-            : isSelected
+            : isSelected || actionMenuOpen
             ? '1px solid rgba(9,123,237,0.5)'
             : isFocused
             ? '1px solid rgba(116,179,255,0.55)'
@@ -514,18 +557,22 @@ export const TreeNode = memo(function TreeNode({
             if (isFolder) e.currentTarget.style.backgroundColor = 'rgba(60,137,224,0.16)'
             return
           }
-          if (!isActive && !isSelected) e.currentTarget.style.backgroundColor = 'var(--color-pm-hover)'
+          if (!isActive && !isSelected && !actionMenuOpen) e.currentTarget.style.backgroundColor = 'var(--color-pm-hover)'
         }}
         onMouseLeave={e => {
           if (folderPickMode) {
             e.currentTarget.style.backgroundColor = 'transparent'
             return
           }
-          if (!isActive && !isSelected) e.currentTarget.style.backgroundColor = 'transparent'
+          // Com o "..." aberto o mouse sai da linha rumo ao menu: o fundo de
+          // selecionada fica (vem do style acima, que este reset apagaria).
+          if (!isActive && !isSelected && !actionMenuOpen) e.currentTarget.style.backgroundColor = 'transparent'
         }}
         // Numa linha selecionada o mousedown NÃO desfaz a seleção: pode ser o
         // começo de arrastar o grupo. Aí quem desfaz é o clique (abaixo).
         onMouseDown={e => onRowFocus?.(item.id, e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !folderPickMode && !isSelected)}
+        onClick={handleRowClick}
+        onDoubleClick={e => { if (!folderPickMode && isRowBody(e)) startEditing(e) }}
         onContextMenu={e => {
           if (folderPickMode) { e.preventDefault(); return }
           e.preventDefault()
@@ -552,7 +599,12 @@ export const TreeNode = memo(function TreeNode({
         >
           <div className="shrink-0 relative" style={{ width: 10, height: '100%', marginRight: 2 }} />
 
+          {/* tabIndex -1 nos botões da linha: a árvore é UMA parada do Tab, e
+              dentro dela se anda com as setas. Cada ação destes botões tem
+              atalho ou está no menu (Shift+F10). Sem isto o Tab passava por
+              uns 6 botões em cada linha antes de sair daqui. */}
           <button
+            tabIndex={-1}
             onClick={e => {
               e.stopPropagation()
               if (hasChildren) setOpen(v => !v)
@@ -581,7 +633,9 @@ export const TreeNode = memo(function TreeNode({
               className="shrink-0 flex items-center"
               style={{ marginRight: 6, color: showInsideRing ? '#74b3ff' : 'var(--color-pm-text-muted)' }}
             >
-              {showInsideRing ? <FolderOpen size={13} /> : <Folder size={13} />}
+              {/* Collection com ícone próprio: com o mesmo da pasta, a raiz só se
+                  distinguia pelo negrito, e todas em negrito pesavam igual. */}
+              {showInsideRing ? <FolderOpen size={13} /> : isCollection ? <Layers size={13} /> : <Folder size={13} />}
             </span>
           ) : isExample ? (
             <span
@@ -598,12 +652,12 @@ export const TreeNode = memo(function TreeNode({
                 marginRight: 8,
                 fontSize: '10px',
                 lineHeight: 1,
-                color: method?.color ?? '#888',
+                color: method.color,
                 textAlign: 'right',
                 fontFamily: '"SF Mono", "Fira Code", monospace',
               }}
             >
-              {method?.label ?? item.method}
+              {method.label}
             </span>
           )}
 
@@ -643,36 +697,9 @@ export const TreeNode = memo(function TreeNode({
             />
           ) : (
             <button
-              onClick={e => {
-                if (folderPickMode) {
-                  e.stopPropagation()
-                  if (isFolder) onPickFolder?.(item.id)
-                  return
-                }
-                if (e.ctrlKey || e.metaKey) {
-                  e.stopPropagation()
-                  onToggleSelect?.(item.id)
-                  return
-                }
-                if (e.shiftKey && onRangeSelect) {
-                  e.stopPropagation()
-                  onRangeSelect(item.id)
-                  return
-                }
-                // Clique comum numa linha da seleção (sem ter arrastado):
-                // agora sim desfaz a seleção — ver o onMouseDown da linha.
-                if (isSelected) onRowFocus?.(item.id, true)
-                if (!isFolder) {
-                  onRequestSelect?.(item)
-                } else {
-                  if (expandClickTimerRef.current) clearTimeout(expandClickTimerRef.current)
-                  expandClickTimerRef.current = setTimeout(() => {
-                    expandClickTimerRef.current = null
-                    setOpen(v => !v)
-                  }, 250)
-                }
-              }}
-              onDoubleClick={folderPickMode ? undefined : startEditing}
+              tabIndex={-1}
+              // O clique e o duplo-clique são da linha (handleRowClick).
+              data-tree-name
               // O nome vem primeiro: a linha corta com reticências e esta é a
               // única forma de ler o resto. A dica de renomear se aprende uma
               // vez; o nome é o que falta toda vez.
@@ -686,21 +713,25 @@ export const TreeNode = memo(function TreeNode({
                     : undefined
                   : [
                       item.name,
-                      item.description?.trim(),
+                      // A doc agora é Markdown longo (aba Docs): só a
+                      // primeira frase, não "## Para que serve | Campo |…".
+                      docSummary(item.description),
                       'Double-click to rename',
                     ]
                       .filter(Boolean)
                       .join('\n\n')
               }
               style={{
-                flex: 1,
+                // Collection com coisa a enviar: o ponto vem colado ao nome
+                // (logo abaixo), então o nome não estica até a borda.
+                flex: collectionDot ? '0 1 auto' : 1,
                 minWidth: 0,
                 overflow: 'hidden',
                 whiteSpace: 'nowrap',
                 textOverflow: 'ellipsis',
                 textAlign: 'left',
                 fontSize: 12,
-                fontWeight: showInsideRing ? 600 : isCollection ? 500 : 400,
+                fontWeight: showInsideRing || (isCollection && containsActive) ? 600 : 400,
                 color: showInsideRing
                   ? '#bfdcff'
                   : isActive || isFolder
@@ -716,53 +747,161 @@ export const TreeNode = memo(function TreeNode({
             </button>
           )}
 
-          {/* Salvar é só local desde que o push virou ação explícita. Sem
-              este ponto, a única pista de que há coisa não enviada era um
-              indicador no ícone do painel de sync, que não diz QUAL
-              collection — e com várias abertas isso não ajuda a decidir o
-              que enviar. */}
-          {isPendingPush && !editing && (
-            <span
-              className="shrink-0 ml-1.5 w-[6px] h-[6px] rounded-full bg-amber-400"
-              title={
-                pendingCount
-                  ? `${pendingCount} change${pendingCount === 1 ? '' : 's'} not pushed to GitHub yet`
-                  : 'Local changes not pushed to GitHub yet'
-              }
-            />
+          {/* "Não enviado" da collection ao lado do nome: na borda direita,
+              depois do contador, o ponto ficava longe da collection a que se
+              refere. Os M/N dos itens seguem na coluna da direita. */}
+          {collectionDot && (
+            <>
+              <span
+                data-tree-collection-dot
+                className="ml-1.5 h-[7px] w-[7px] shrink-0 rounded-full bg-amber-400"
+                title={
+                  pendingCount
+                    ? `${pendingCount} change${pendingCount === 1 ? '' : 's'} not pushed to GitHub yet`
+                    : 'Local changes not pushed to GitHub yet'
+                }
+              />
+              <span className="min-w-0 flex-1" />
+            </>
           )}
 
-          {/* Item mudado desde a última sincronização, dentro de uma
-              collection pendente: diz QUAL item o ponto da collection quer
-              dizer. Contorno, não ponto cheio, pra não competir com ele. */}
-          {isChanged && !isPendingPush && !editing && (
-            <span
-              className="shrink-0 ml-1.5 w-[6px] h-[6px] rounded-full border border-amber-400/80"
-              title="Changed since the last sync"
-            />
-          )}
-
-          {isCollection && !editing && (
-            <span
-              className="shrink-0 pl-1.5 text-[10px] tabular-nums text-pm-text-muted"
-              title={countTitle}
+          {/* Ações do hover. Recolhidas (largura 0) fora dele: reservavam 96px
+              numa pasta e 48px numa request o tempo todo — comiam o nome e
+              deixavam os indicadores num x diferente em cada tipo de linha.
+              Largura 0 e não display:none: o menu se posiciona pelo botão
+              "…", que sem caixa o mandaria pro canto da janela (aberto pelo
+              teclado, ou fechando com o mouse já fora da linha). */}
+          <div
+            data-tree-actions
+            className={`flex shrink-0 items-center overflow-hidden ${
+              folderPickMode
+                ? 'w-0'
+                : actionMenuOpen
+                ? 'w-auto'
+                : 'w-0 group-hover:w-auto'
+            }`}
+          >
+          {/* Atalho de "Add Request" no hover da pasta (antes só pelo menu). */}
+          {isFolder && (
+            <button
+              tabIndex={-1}
+              onClick={e => {
+                e.stopPropagation()
+                actions.createRequest(item.id)
+                setOpen(true)
+              }}
+              title="Add Request"
+              className="h-6 w-6 flex items-center justify-center rounded-md shrink-0 text-pm-text-muted hover:text-pm-text"
             >
-              {countLabel}
+              <Plus size={13} />
+            </button>
+          )}
+
+          {/* Mesmo atalho para pasta. Depois do "+" de propósito: a ordem é a
+              do VS Code (arquivo, depois pasta), e mover o "+" de lugar
+              quebraria a memória muscular de quem já usa. */}
+          {isFolder && (
+            <button
+              tabIndex={-1}
+              onClick={e => {
+                e.stopPropagation()
+                actions.createFolder(item.id)
+                setOpen(true)
+              }}
+              title="Add Folder"
+              className="h-6 w-6 flex items-center justify-center rounded-md shrink-0 text-pm-text-muted hover:text-pm-text"
+            >
+              <FolderPlus size={13} />
+            </button>
+          )}
+
+          <div className="shrink-0">
+            <TreeActionMenu
+              item={item}
+              onRename={() => setEditing(true)}
+              onDelete={() => actions.remove(item.id)}
+              onDuplicate={() => actions.duplicate(item.id)}
+              onAddFolder={() => actions.createFolder(item.id)}
+              onAddRequest={() => actions.createRequest(item.id)}
+              onAddGrpcRequest={actions.createGrpcRequest ? () => actions.createGrpcRequest!(item.id) : undefined}
+              onImportCurl={actions.importCurl ? () => actions.importCurl!(item.id) : undefined}
+              // Example exportado saía como request sem a resposta salva.
+              onExport={item.type === 'example' ? undefined : () => actions.export(item)}
+              onExportHtml={isFolder && actions.exportHtml ? () => void actions.exportHtml!(item) : undefined}
+              onRun={actions.run ? () => actions.run!(item) : undefined}
+              onLoadTest={actions.loadTest ? () => actions.loadTest!(item) : undefined}
+              onCheckVariables={isFolder && actions.checkVariables ? () => actions.checkVariables!(item) : undefined}
+              // Numa subpasta ou request, envia SÓ esse item — o arquivo da
+              // collection sobe com o GitHub de agora e esse item trocado
+              // (AppLayout.handlePushItem). A collection inteira é pela
+              // Central de Sincronização.
+              onPushCollection={depth > 0 && (isFolder || item.type === 'request') && actions.pushCollection ? () => actions.pushCollection!(item) : undefined}
+              // Receber, enviar e conflitos: a Central, filtrada na collection.
+              onOpenSync={isFolder && actions.openSync ? () => actions.openSync!(item) : undefined}
+              onAddExample={actions.addExample ? () => actions.addExample!(item) : undefined}
+              onToggleStar={canToggleStar && actions.toggleStar ? () => actions.toggleStar!(item.id) : undefined}
+              onCopyUrl={actions.copyUrl ? () => actions.copyUrl!(item) : undefined}
+              onCopyCurl={actions.copyCurl ? () => actions.copyCurl!(item) : undefined}
+              isRoot={depth === 0}
+              markers={actionMenuMarkers}
+              onSaveDescription={
+                onSaveDescription ? (text: string) => onSaveDescription(item.id, text) : undefined
+              }
+              onOpenDocs={onOpenDocs && (item.type === 'request' || item.type === 'folder') ? () => onOpenDocs(item) : undefined}
+              // undefined (em vez de false) quando ninguém está controlando
+              // isto de cima — senão o menu nasceria preso fechado, sem
+              // onOpenChange nenhum pra reabrir.
+              open={actionMenuOpen}
+              onOpenChange={next => onActionMenuOpenChange?.(item.id, next)}
+              requestedView={actionMenuOpen ? actionMenuView : undefined}
+            />
+          </div>
+          </div>
+
+          {/* Estrela: sempre visível (preenchida) quando já é favorito; nos
+              demais, aparece contornada no hover pra favoritar direto, sem
+              abrir o menu "…". Depois das ações: assim a preenchida não sai
+              do lugar quando elas abrem. */}
+          {canToggleStar && actions.toggleStar && (
+            <button
+              tabIndex={-1}
+              onClick={e => {
+                e.stopPropagation()
+                actions.toggleStar!(item.id)
+              }}
+              title={item.starred ? 'Remove from Favorites' : 'Add to Favorites'}
+              className={`h-6 flex items-center justify-center rounded-md shrink-0 overflow-hidden transition-opacity duration-100 ${
+                item.starred ? 'w-6' : `opacity-0 ${folderPickMode ? 'w-0' : actionMenuOpen ? 'w-6 opacity-100' : 'w-0 group-hover:w-6 group-hover:opacity-100'}`
+              } ${folderPickMode ? 'pointer-events-none' : ''}`}
+            >
+              <Star
+                size={13}
+                className={item.starred ? 'text-amber-400 fill-amber-400' : 'text-pm-text-muted hover:text-amber-400'}
+              />
+            </button>
+          )}
+
+          {touchedByAgent && !editing && (
+            <span
+              title={mcpText.treeBadgeTitle}
+              className="ml-1.5 shrink-0 rounded bg-violet-500/20 px-1 text-[9px] font-semibold leading-[14px] text-violet-300"
+            >
+              {mcpText.treeBadge}
             </span>
           )}
 
-          <div className="ml-auto flex shrink-0 items-center">
-          {/* Marcadores: bolinhas antes dos botões de hover. Ficam SEMPRE
+          {/* Marcadores. Ficam SEMPRE
               visíveis (diferente da estrela contornada) — é informação do
               item, não um atalho, e some no hover derrotaria o propósito de
               varrer a árvore procurando o que está marcado. */}
           {markerDots.length > 0 && !editing && (
-            <span className="flex shrink-0 items-center gap-[3px] pr-1" title={markerTitle}>
+            <span className="flex shrink-0 items-center gap-1 pl-2" title={markerTitle}>
               {markerDots.map(dot => (
                 // Clicável: é o único lugar onde "este marcador NESTE item"
                 // existe — a nota daquela marca ali e o tirar dali.
                 <button
                   key={dot.id}
+                  tabIndex={-1}
                   onClick={e => {
                     e.stopPropagation()
                     const box = e.currentTarget.getBoundingClientRect()
@@ -787,102 +926,41 @@ export const TreeNode = memo(function TreeNode({
             </span>
           )}
 
-          {/* Estrela: sempre visível (preenchida) quando já é favorito; nos
-              demais, aparece contornada no hover pra favoritar direto, sem
-              abrir o menu "…". */}
-          {canToggleStar && actions.toggleStar && (
-            <button
-              onClick={e => {
-                e.stopPropagation()
-                actions.toggleStar!(item.id)
-              }}
-              title={item.starred ? 'Remove from Favorites' : 'Add to Favorites'}
-              className={`h-6 w-6 flex items-center justify-center rounded-md shrink-0 transition-opacity duration-100 ${
-                item.starred ? 'opacity-100' : `opacity-0 ${folderPickMode ? '' : 'group-hover:opacity-100'}`
-              } ${folderPickMode ? 'pointer-events-none' : ''}`}
+          {/* Subpasta: mais apagado que o da collection, e vazia não mostra
+              "0" — é ajuda de leitura, não um dado a conferir. */}
+          {isFolder && !editing && (isCollection || (totalRequests ?? requestCount) > 0) && (
+            <span
+              // Discreto: é ajuda de leitura e não deve competir com o nome.
+              // Volta inteiro com o mouse em cima da linha.
+              className={`shrink-0 pl-2 text-[9.5px] tabular-nums text-pm-text-muted transition-opacity group-hover:opacity-100 ${isCollection ? 'opacity-60' : 'opacity-45'}`}
+              title={countTitle}
             >
-              <Star
-                size={13}
-                className={item.starred ? 'text-amber-400 fill-amber-400' : 'text-pm-text-muted hover:text-amber-400'}
+              {countLabel}
+            </span>
+          )}
+
+          {/* Coluna do "não enviado", na borda direita e reservada em toda
+              linha: as bolinhas ficam uma embaixo da outra e dá pra varrer a
+              árvore com o olho, sem encostar no marcador nem no contador.
+              Salvar é só local desde que o push virou ação explícita. Cheia =
+              a collection tem coisa a enviar. Nos itens, QUAL deles: N = criado
+              aqui, M = modificado (letra, não só cor, como no VS Code);
+              pasta fechada com algum deles dentro = contorno. */}
+          <span data-tree-sync-slot className="mx-1 flex h-full w-4 shrink-0 items-center justify-center">
+            {isPendingPush ? null : isChanged && !editing ? (
+              <span
+                className={`text-[10px] font-semibold leading-none ${isCreated ? 'text-emerald-400' : 'text-amber-400'}`}
+                title={isCreated ? 'New — not on GitHub yet' : 'Modified since the last sync'}
+              >
+                {isCreated ? 'N' : 'M'}
+              </span>
+            ) : changedInside && !isPendingPush && !editing ? (
+              <span
+                className="h-[6px] w-[6px] rounded-full border border-amber-400/80"
+                title={`${changedInside} change${changedInside === 1 ? '' : 's'} inside not pushed to GitHub yet`}
               />
-            </button>
-          )}
-
-          {/* Atalho de "Add Request" no hover da pasta (antes só pelo menu). */}
-          {isFolder && (
-            <button
-              onClick={e => {
-                e.stopPropagation()
-                actions.createRequest(item.id)
-                setOpen(true)
-              }}
-              title="Add Request"
-              className={`h-6 w-6 flex items-center justify-center rounded-md shrink-0 text-pm-text-muted hover:text-pm-text opacity-0 transition-opacity duration-100 ${
-                folderPickMode ? 'pointer-events-none' : 'group-hover:opacity-100'
-              }`}
-            >
-              <Plus size={13} />
-            </button>
-          )}
-
-          {/* Mesmo atalho para pasta. Depois do "+" de propósito: a ordem é a
-              do VS Code (arquivo, depois pasta), e mover o "+" de lugar
-              quebraria a memória muscular de quem já usa. */}
-          {isFolder && (
-            <button
-              onClick={e => {
-                e.stopPropagation()
-                actions.createFolder(item.id)
-                setOpen(true)
-              }}
-              title="Add Folder"
-              className={`h-6 w-6 flex items-center justify-center rounded-md shrink-0 text-pm-text-muted hover:text-pm-text opacity-0 transition-opacity duration-100 ${
-                folderPickMode ? 'pointer-events-none' : 'group-hover:opacity-100'
-              }`}
-            >
-              <FolderPlus size={13} />
-            </button>
-          )}
-
-          <div className={`opacity-0 ${folderPickMode ? '' : 'group-hover:opacity-100'} transition-opacity duration-100 shrink-0 ${folderPickMode ? 'pointer-events-none' : ''}`}>
-            <TreeActionMenu
-              item={item}
-              onRename={() => setEditing(true)}
-              onDelete={() => actions.remove(item.id)}
-              onDuplicate={() => actions.duplicate(item.id)}
-              onAddFolder={() => actions.createFolder(item.id)}
-              onAddRequest={() => actions.createRequest(item.id)}
-              onAddGrpcRequest={actions.createGrpcRequest ? () => actions.createGrpcRequest!(item.id) : undefined}
-              onImportCurl={actions.importCurl ? () => actions.importCurl!(item.id) : undefined}
-              onExport={() => actions.export(item)}
-              onExportHtml={isFolder && actions.exportHtml ? () => void actions.exportHtml!(item) : undefined}
-              onRun={actions.run ? () => actions.run!(item) : undefined}
-              onLoadTest={actions.loadTest ? () => actions.loadTest!(item) : undefined}
-              // Numa subpasta ou request, envia SÓ esse item — o arquivo da
-              // collection sobe com o GitHub de agora e esse item trocado
-              // (AppLayout.handlePushItem). A collection inteira é pela
-              // Central de Sincronização.
-              onPushCollection={depth > 0 && (isFolder || item.type === 'request') && actions.pushCollection ? () => actions.pushCollection!(item) : undefined}
-              // Receber, enviar e conflitos: a Central, filtrada na collection.
-              onOpenSync={isFolder && actions.openSync ? () => actions.openSync!(item) : undefined}
-              onAddExample={actions.addExample ? () => actions.addExample!(item) : undefined}
-              onToggleStar={canToggleStar && actions.toggleStar ? () => actions.toggleStar!(item.id) : undefined}
-              onCopyUrl={actions.copyUrl ? () => actions.copyUrl!(item) : undefined}
-              onCopyCurl={actions.copyCurl ? () => actions.copyCurl!(item) : undefined}
-              isRoot={depth === 0}
-              markers={actionMenuMarkers}
-              onSaveDescription={
-                onSaveDescription ? (text: string) => onSaveDescription(item.id, text) : undefined
-              }
-              // undefined (em vez de false) quando ninguém está controlando
-              // isto de cima — senão o menu nasceria preso fechado, sem
-              // onOpenChange nenhum pra reabrir.
-              open={actionMenuOpen}
-              onOpenChange={next => onActionMenuOpenChange?.(item.id, next)}
-              requestedView={actionMenuOpen ? actionMenuView : undefined}
-            />
-          </div>
-          </div>
+            ) : null}
+          </span>
         </div>
       </div>
 

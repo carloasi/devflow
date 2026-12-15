@@ -72,6 +72,11 @@ export function conflictingIds(
   const out = new Set<string>();
 
   for (const node of nodes) {
+    if (node.moved) {
+      out.add(node.id);
+      continue;
+    }
+
     // `added` só existe do lado remoto — exceto quando a base o conhece:
     // então ele já existiu aqui e foi APAGADO aqui. Aceitar o traria de
     // volta, desfazendo a exclusão; por isso fica desmarcado por padrão.

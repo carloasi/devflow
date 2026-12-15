@@ -4,6 +4,7 @@ import * as React from "react"
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
+import { clickLandsInside } from "@/lib/clickOutside"
 import { CheckIcon, ChevronRightIcon } from "lucide-react"
 
 function DropdownMenu({
@@ -35,14 +36,40 @@ function DropdownMenuContent({
   className,
   align = "start",
   sideOffset = 4,
+  onPointerDownOutside,
+  onInteractOutside,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
+  const contentRef = React.useRef<HTMLDivElement>(null)
+  // O menu tem overflow-y-auto (abaixo) pra caber conteúdo mais alto que a
+  // tela — e a barra de rolagem nativa do WebView2 no Windows não conta como
+  // um nó do DOM pra containment: o clique nela chega com o alvo fora do
+  // menu, e o Radix o fecha como se fosse um clique de verdade fora dele. Só
+  // ignora quando o clique caiu dentro do retângulo do próprio menu; um
+  // clique fora de verdade continua fechando.
+  const ignoreIfOwnScrollbar = (
+    event: Parameters<NonNullable<typeof onPointerDownOutside | typeof onInteractOutside>>[0]
+  ) => {
+    if (event.defaultPrevented) return
+    const original = event.detail.originalEvent
+    if (!("clientX" in original) || !("clientY" in original)) return
+    if (clickLandsInside(contentRef.current, original)) event.preventDefault()
+  }
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
+        ref={contentRef}
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
         align={align}
+        onPointerDownOutside={(event) => {
+          onPointerDownOutside?.(event)
+          ignoreIfOwnScrollbar(event)
+        }}
+        onInteractOutside={(event) => {
+          onInteractOutside?.(event)
+          ignoreIfOwnScrollbar(event)
+        }}
         // Sem ring-foreground/10 — mesmo ajuste do Dialog/AlertDialog (ver
         // src/components/ui/dialog.tsx): esse token nunca foi tingido pro
         // tema escuro do app, sobrava como halo quase branco em volta do menu.
