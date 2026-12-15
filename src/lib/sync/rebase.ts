@@ -166,9 +166,20 @@ function indexTree(roots: CollectionItem[]): Map<string, Located> {
   return out;
 }
 
-/** Conteúdo próprio de `source` com os filhos e as marcas locais de `target`. */
+/**
+ * Conteúdo próprio de `source` com os filhos e as marcas locais de `target`.
+ *
+ * `source` é sempre um nó de uma das árvores de ENTRADA (local ou remota),
+ * nunca de uma cópia — devolver um spread raso dele deixaria o resultado
+ * (que vira parte da árvore final, sem outro clone depois) com `request`
+ * (headers, body, auth, scripts…) apontando pro MESMO objeto da árvore de
+ * entrada. `item` fica de fora do clone: é sempre sobrescrito (ou apagado)
+ * logo abaixo, clonar e jogar fora seria trabalho à toa num nó que pode ter
+ * uma subárvore grande.
+ */
 function withOwnContentOf(target: CollectionItem, source: CollectionItem): CollectionItem {
-  const next: CollectionItem = { ...source, id: target.id };
+  const { item: _dropped, ...own } = source;
+  const next: CollectionItem = { ...structuredClone(own), id: target.id };
   if (target.item) next.item = target.item;
   else delete next.item;
   if (target.starred !== undefined) next.starred = target.starred;
