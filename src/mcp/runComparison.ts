@@ -30,7 +30,11 @@ function fieldsOf(diffs: BodyDiff[], max: number) {
   };
 }
 
-const statusOf = (e: RunEntry | undefined) => (stepRan(e) ? e.outcome.httpStatus ?? e.outcome.status : 'did not run');
+// stepRan já é false pra "pulado pelo script" (ver runPairCompare.ts) — checar
+// skipped antes, senão os dois viravam "did not run" pro agente, igual um que
+// nem chegou a rodar (mesma distinção que RunComparePanel.tsx já faz).
+const statusOf = (e: RunEntry | undefined) =>
+  e?.outcome?.skipped ? 'skipped by the script' : stepRan(e) ? e.outcome.httpStatus ?? e.outcome.status : 'did not run';
 
 function describeStep(s: StepComparison, maxFields: number) {
   const body = fieldsOf(s.body.diffs, maxFields);
