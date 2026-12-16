@@ -98,6 +98,9 @@ describe('parseOpenApi — OpenAPI 3', () => {
     it('converte {id} para a notação :id do app', () => expect(get.request!.url).toContain('/pedidos/:pedidoId'));
     it('inclui query obrigatória na URL', () => expect(get.request!.url).toContain('incluirItens='));
     it('deixa query opcional de fora', () => expect(get.request!.url).not.toContain('opcional='));
+    it('query opcional não some: entra em disabledQueryParams, não só sai da URL', () => {
+      expect(get.request!.disabledQueryParams).toEqual([{ key: 'opcional', value: '' }]);
+    });
     it('cria o header declarado', () => {
       expect(get.request!.headers.some(h => h.key === 'X-Correlation-Id')).toBe(true);
     });

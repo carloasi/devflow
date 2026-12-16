@@ -183,6 +183,12 @@ function buildRequest(
     ? '?' + query.filter(q => q.enabled).map(q => `${q.key}=${q.value}`).join('&')
     : '';
   const url = `${base}${appPath}${queryString}`;
+  // Query param opcional (não "required" no spec) não vai na URL, mas não
+  // pode só desaparecer do import: disabledQueryParams é o campo que o
+  // resto do app (import do Postman, Params tab) já usa pra "existe, só
+  // está desligado" — sem ele, paginação/filtro opcional de uma listagem
+  // sumia inteira, e só aparecia lendo a aba Docs.
+  const disabledQueryParams = query.filter(q => !q.enabled).map(({ key, value }) => ({ key, value }));
 
   // ── Corpo ──────────────────────────────────────────────────────────────
   let body = '';
@@ -245,6 +251,7 @@ function buildRequest(
         url,
         urlexport: { raw: url, host: [], path: [], variable: pathVars.map(v => ({ ...v, enabled: true })) },
         headers,
+        ...(disabledQueryParams.length > 0 ? { disabledQueryParams } : {}),
         body,
         bodyType: body ? 'raw' : 'none',
         auth: { type: 'none' },
