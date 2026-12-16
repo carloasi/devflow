@@ -126,6 +126,10 @@ describe('request GraphQL', () => {
     const out = await runCollectionRequest(step('pm.environment.set("pageSize", 10)'), env);
     expect(out.status).toBe('success');
     expect(JSON.parse(sentBody())).toEqual({ query: 'q', variables: { id: 10 } });
+    // O script viu o body cru (com {{pageSize}} ainda não resolvido), não
+    // vazio — é justamente o que ele precisa pra saber o que gravar.
+    const preCall = invoke.mock.calls.find(([cmd, args]) => cmd === 'execute_script_backend' && args.context.response === null);
+    expect(preCall?.[1]?.context?.request?.body).toContain('{{pageSize}}');
     // O script não gravou: continua inválido, e o motivo é o mesmo de antes.
     invoke.mockClear();
     preReply = { tests: [{ name: 'pre', passed: true, message: '' }] };

@@ -483,14 +483,23 @@ export async function runCollectionRequest(
   let nextRequest: string | null | undefined;
   if (req.scripts?.preRequest?.trim()) {
     try {
+      // `passedToScript.body` segue vazio quando a montagem falhou: é esse
+      // "vazio" que sinaliza mais abaixo (resolveAfterPreRequest e o retry
+      // logo após) que o body ainda precisa ser remontado com o env novo.
       const passedToScript = { url: finalUrl, headers: finalHeaders, body: finalBody };
       const envBefore = currentEnv;
+      // Só o que o SCRIPT recebe em pm.request.body.raw é diferente: quando a
+      // montagem falhou (ex.: JSON com {{variavel}} que este mesmo script vai
+      // gravar), ele não pode ver vazio — precisa do texto cru, com as
+      // variáveis já resolvidas onde dá, pra poder inspecionar ou corrigir o
+      // que falta.
+      const bodyForScript = bodyError && requestHasBody(req.bodyType, req.body) ? replaceWithEnv(req.body!, currentEnv) : finalBody;
       const preResult = await invoke<ScriptContext>('execute_script_backend', {
         script: req.scripts.preRequest,
         context: {
           env: currentEnv,
           response: null,
-          request: { method: finalMethod, ...passedToScript },
+          request: { method: finalMethod, ...passedToScript, body: bodyForScript },
         },
       });
       if (preResult?.env) currentEnv = preResult.env;

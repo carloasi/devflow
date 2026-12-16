@@ -159,6 +159,11 @@ describe('compareRuns: o que difere em cada passo', () => {
     expect(one(gone, gone).result).toBe('partial');
   });
 
+  it('resposta binária igual nos dois lados não é "parcial" (o resumo é curto, o byte count é o do arquivo)', () => {
+    const pdf = { fullResponseBody: '[binary — application/pdf, 34 KB]', responseSize: 34_816, binaryBody: { contentType: 'application/pdf', bytes: 34_816 } };
+    expect(one(pdf, pdf).result).toBe('equal');
+  });
+
   it('corpo que não é JSON vira diff de texto', () => {
     const s = one({ body: '<a>1</a>' }, { body: '<a>2</a>' });
     expect([s.body.kind, s.body.textDiffers, s.result]).toEqual(['text', true, 'different']);
@@ -197,6 +202,11 @@ describe('compareRuns: segredos', () => {
     const r = compareRuns([step('x', { body: `<r><Password>${secretA}</Password><b>1</b></r>` })], [step('x', { body: `<r><Password>${secretB}</Password><b>1</b></r>` })]);
     expect(displayBody(r.steps[0].a, r.redactA)).not.toContain(secretA);
     expect(r.steps[0].result).toBe('equal');
+  });
+
+  it('"authorizationStatus" com dígito (um código de status real) não é escondido como segredo', () => {
+    const r = compareRuns([step('x', { body: { authorizationStatus: 'DECLINED_51' } })], [step('x', { body: { authorizationStatus: 'APPROVED' } })]);
+    expect(r.steps[0].body.diffs[0]).toMatchObject({ a: expect.stringContaining('DECLINED_51'), b: expect.stringContaining('APPROVED') });
   });
 });
 

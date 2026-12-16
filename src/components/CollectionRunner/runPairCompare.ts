@@ -229,8 +229,16 @@ function isSecretField(field: string, value: unknown): boolean {
   if (text === undefined) return false;
   if (looksLikeJwt(text)) return true;
   if (/^keys?$/i.test(field)) return text.length >= 16 && /\d/.test(text) && !/\s/.test(text);
-  // "authorizationStatus": "APPROVED" fala SOBRE a autorização, não é uma.
-  if (/^(status|state|type|result|method|required)$/.test(wordsOf(field).pop() ?? '') && /^[A-Za-z][A-Za-z _-]{0,30}$/.test(text)) return false;
+  // "authorizationStatus": "APPROVED" (ou "DECLINED_51") fala SOBRE a
+  // autorização, não é uma — mesmo com dígito, que um código de status real
+  // costuma ter NO FIM, como um sufixo separado ("_51", " 51"). Dígito
+  // misturado letra a letra ("Zx81kQ0pLm22") continua tendo cara de token.
+  if (
+    /^(status|state|type|result|method|required)$/.test(wordsOf(field).pop() ?? '') &&
+    text.length <= 31 &&
+    /^[A-Za-z]+(?:[ _-][A-Za-z0-9]+)*$/.test(text)
+  )
+    return false;
   return isHiddenVariable(field, text);
 }
 
@@ -297,6 +305,9 @@ function storedBody(o: RunItemOutcome | undefined): StoredText {
   // Passo de token: não é uma resposta HTTP, o texto é um aviso do próprio app.
   if (!o || o.httpStatus === undefined) return { text: '', partial: false };
   const text = o.fullResponseBody || o.responseBodySnippet || '';
+  // Binário: o texto é só um resumo ("[binary — …, 34 KB]"), nunca o corpo —
+  // comparar o tamanho dele com o byte count real sempre dava "parcial".
+  if (o.binaryBody) return { text, partial: false };
   const bytes = new TextEncoder().encode(text).length;
   return { text, partial: (o.responseSize ?? 0) > bytes };
 }
