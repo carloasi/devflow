@@ -186,7 +186,13 @@ function splitUrlAndParams(fullUrl: string): {
       queryParams.push({ key, value, enabled: true });
     });
     url.search = "";
-    return { baseUrl: url.toString(), queryParams };
+    // new URL() percent-encodia "{{id}}" no CAMINHO pra "%7B%7Bid%7D%7D" (só no
+    // caminho — na query ficava como veio): o nome da request importada saía
+    // com isso em vez de "{{id}}". A URL que é de fato usada no envio vem de
+    // `parsed.url`, crua; baseUrl só é nome/preview, mas tinha que bater com o
+    // que a pessoa colou.
+    const baseUrl = url.toString().replace(/%7B/gi, '{').replace(/%7D/gi, '}');
+    return { baseUrl, queryParams };
   } catch {
     // URL relativa ou com variável de ambiente tipo {{baseUrl}}/foo?x=1
     //

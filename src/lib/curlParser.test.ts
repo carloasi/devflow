@@ -78,6 +78,12 @@ describe('parseCurl: opções', () => {
 });
 
 describe('parseCurl: URL relativa ou com {{variável}}', () => {
+  it('{{variável}} no caminho não vira %7B%7B...%7D%7D no nome/preview (new URL() tem host completo aqui)', () => {
+    expect(parseCurl('curl https://api.example.com/users/{{id}}?x=1').baseUrl).toBe(
+      'https://api.example.com/users/{{id}}'
+    );
+  });
+
   it('query param com "=" ou "?" no valor não corta no preview (new URL() falha aqui)', () => {
     const { baseUrl, queryParams } = parseCurl(`curl '{{baseUrl}}/report?filter=a=b&token=dGVzdA=='`);
     expect(baseUrl).toBe('{{baseUrl}}/report');
