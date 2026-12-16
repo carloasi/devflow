@@ -21,6 +21,38 @@ describe('Basic auth', () => {
   });
 });
 
+describe('Bearer/Basic: Authorization escrito à mão na tabela de Headers continua valendo', () => {
+  it('Bearer: editar a linha Authorization não some ao enviar (antes voltava o token antigo)', () => {
+    const headers = buildRequestHeaders({
+      userHeaders: [{ key: 'Authorization', value: 'Bearer outro-token', enabled: true }],
+      hasBody: false,
+      auth: { type: 'bearer', token: 'token-antigo' } as never,
+      resolve: v => v,
+    });
+    expect(headers.Authorization).toBe('Bearer outro-token');
+  });
+
+  it('Basic: idem', () => {
+    const headers = buildRequestHeaders({
+      userHeaders: [{ key: 'Authorization', value: 'Custom x', enabled: true }],
+      hasBody: false,
+      auth: { type: 'basic', username: 'u', password: 'p' } as never,
+      resolve: v => v,
+    });
+    expect(headers.Authorization).toBe('Custom x');
+  });
+
+  it('sem edição manual, continua mandando o token da aba Authorization', () => {
+    const headers = buildRequestHeaders({
+      userHeaders: [],
+      hasBody: false,
+      auth: { type: 'bearer', token: 'abc' } as never,
+      resolve: v => v,
+    });
+    expect(headers.Authorization).toBe('Bearer abc');
+  });
+});
+
 describe('OAuth 2.0 na request', () => {
   const headers = (oauth2: { key: string; value: string; enabled: boolean }[], userHeaders: { key: string; value: string; enabled?: boolean }[] = [], env: Record<string, string> = { msal: 'TOKEN123' }) =>
     buildRequestHeaders({

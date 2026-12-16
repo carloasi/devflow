@@ -139,9 +139,16 @@ export function buildRequestHeaders(options: {
 
   const auth = options.auth;
   if (auth) {
-    if (auth.type === 'bearer' && auth.token?.trim()) {
+    // Um Authorization escrito (ou editado) à mão na tabela de Headers continua
+    // valendo: sem isso, Bearer e Basic reescreviam por cima na hora de
+    // enviar, e a request saía com o token antigo mesmo depois de editar a
+    // linha na aba Headers — ela mostrava um valor que não era o enviado.
+    const userAuthorization = options.userHeaders.some(
+      h => h.enabled !== false && resolve(h.key).trim().toLowerCase() === 'authorization'
+    );
+    if (auth.type === 'bearer' && auth.token?.trim() && !userAuthorization) {
       set('Authorization', `Bearer ${resolve(auth.token)}`);
-    } else if (auth.type === 'basic') {
+    } else if (auth.type === 'basic' && !userAuthorization) {
       const user = resolve(auth.username || '');
       const pass = resolve(auth.password || '');
       set('Authorization', `Basic ${base64Utf8(`${user}:${pass}`)}`);
@@ -149,13 +156,9 @@ export function buildRequestHeaders(options: {
       const key = resolve(auth.key).trim();
       if (key) set(key, resolve(auth.value || ''));
     } else if (auth.type === 'oauth2') {
-      // Um Authorization escrito à mão na request continua valendo; e um
       // {{token}} que não resolveu não vai como "Bearer {{token}}".
       const oauth = oauth2AccessToken(auth);
       const token = oauth ? resolve(oauth.token).trim() : '';
-      const userAuthorization = options.userHeaders.some(
-        h => h.enabled !== false && resolve(h.key).trim().toLowerCase() === 'authorization'
-      );
       if (oauth && token && !/\{\{[^}]+\}\}/.test(token) && !userAuthorization) {
         set('Authorization', `${oauth.prefix} ${token}`);
       }
