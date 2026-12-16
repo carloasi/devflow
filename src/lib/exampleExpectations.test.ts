@@ -72,6 +72,14 @@ describe('withExpectedBehavior', () => {
     const own = '// Expected behavior: 2 retries'
     expect(withExpectedBehavior(own, tests)).toBe(`${own}\n\n${tests}`)
   })
+
+  // "Add as expected" na aba antes de "Save as example" não pode deixar os
+  // dois blocos no example salvo, com pm.test de mesmo nome duplicado.
+  it('tira o bloco do "Add as expected" em vez de empilhar em cima dele', () => {
+    const addedAsExpected = withExpectedResponse(undefined, expectedResponseTests(201, { a: 1 }))
+    expect(withExpectedBehavior(addedAsExpected, tests)).toBe(tests)
+    expect(withExpectedBehavior(`x();\n${addedAsExpected}`, tests)).toBe(`x();\n\n${tests}`)
+  })
 })
 
 describe('expectedResponseTests (botão "Add as expected")', () => {

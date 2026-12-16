@@ -57,7 +57,11 @@ export function expectedBehaviorTests(
  * o antigo exigia o status do outro example.
  */
 export function withExpectedBehavior(script: string | undefined, tests: string): string {
-  const current = (script ?? '').trimEnd()
+  // Sem isto, ter clicado "Add as expected" na aba antes de "Save as example"
+  // deixava os dois blocos no example salvo, com pm.test de mesmo nome
+  // duplicado — expectedBehaviorTests já cobre status e campos; esta junta
+  // nunca sabia trocar o bloco do outro mecanismo (marcador diferente).
+  const current = stripExpectedResponseBlock((script ?? '').trimEnd())
   const replaced = replaceExpectedBehavior(current, tests)
   if (replaced !== null) return replaced
   return current ? `${current}\n\n${tests}` : tests
@@ -156,4 +160,13 @@ export function withExpectedResponse(script: string | undefined, block: string):
     return `${current.slice(0, start)}${block}${current.slice(end + RESPONSE_END.length)}`.trimEnd()
   }
   return current ? `${current}\n\n${block}` : block
+}
+
+/** Tira o bloco do "Add as expected" (ver withExpectedResponse) — usado por withExpectedBehavior. */
+function stripExpectedResponseBlock(script: string): string {
+  const start = script.search(RESPONSE_HEADER)
+  if (start === -1) return script
+  const end = script.indexOf(RESPONSE_END, start)
+  if (end === -1) return script
+  return (script.slice(0, start) + script.slice(end + RESPONSE_END.length)).trim()
 }
