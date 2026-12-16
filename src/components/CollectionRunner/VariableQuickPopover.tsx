@@ -72,6 +72,7 @@ export function VariableQuickPopover({
 
   const [draft, setDraft] = useState(initial)
   const [showHistory, setShowHistory] = useState(false)
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false)
   const [copiedKey, setCopiedKey] = useState(false)
   const [copiedCurrent, setCopiedCurrent] = useState(false)
   const [copiedHistoryIndex, setCopiedHistoryIndex] = useState<number | null>(null)
@@ -116,8 +117,15 @@ export function VariableQuickPopover({
   // não deve empilhar várias entradas pelo mesmo gesto.
   const recordedRef = useRef<Record<string, boolean>>({})
 
+  // O histórico de EnvironmentContext é por nome de variável, sem separar por
+  // environment (serve outros editores que nunca trocam de ambiente no meio).
+  // Aqui o seletor acima troca de environment sem fechar o popover — sem esta
+  // chave composta, "Restore" podia gravar num ambiente um valor visto em
+  // outro.
+  const historyKey = viewEnvId ? `${viewEnvId}:${varKey}` : varKey
+
   useEffect(() => {
-    seedPreviousVariableValueIfMissing(varKey, initial)
+    seedPreviousVariableValueIfMissing(historyKey, initial)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -129,6 +137,7 @@ export function VariableQuickPopover({
   const switchEnv = (envId: string) => {
     setViewEnvId(envId)
     setDraft(envId === activeEnvId ? initial : valueInEnv(envId))
+    setConfirmClearHistory(false)
   }
 
   const commit = useCallback(
@@ -136,7 +145,7 @@ export function VariableQuickPopover({
       if (!viewEnvId || next === viewInitial) return
       if (!recordedRef.current[viewEnvId]) {
         recordedRef.current[viewEnvId] = true
-        recordPreviousVariableValue(varKey, viewInitial)
+        recordPreviousVariableValue(historyKey, viewInitial)
       }
       if (viewEnvId === activeEnvId) {
         // O environment que a request de fato usa: quem chamou (VariableText)
@@ -146,7 +155,7 @@ export function VariableQuickPopover({
         patchEnvironmentVariables(viewEnvId, { [varKey]: viewInitial }, { [varKey]: next })
       }
     },
-    [viewEnvId, viewInitial, activeEnvId, varKey, recordPreviousVariableValue, patchEnvironmentVariables, onCommit]
+    [viewEnvId, viewInitial, activeEnvId, varKey, historyKey, recordPreviousVariableValue, patchEnvironmentVariables, onCommit]
   )
 
   useEffect(() => {
@@ -165,7 +174,7 @@ export function VariableQuickPopover({
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [onClose, commit, draft])
 
-  const historyList = getVariableValueHistory(varKey)
+  const historyList = getVariableValueHistory(historyKey)
 
   // Mantém o popover dentro da viewport — mesma lógica do popover da URL da
   // request (inclusive virar pra cima do chip quando não cabe embaixo).
@@ -386,17 +395,38 @@ export function VariableQuickPopover({
                 <span>{showHistory ? 'Hide history' : `Show history (${historyList.length})`}</span>
               </button>
 
-              {showHistory && (
+              {showHistory && (confirmClearHistory ? (
+                <span className="flex items-center gap-1 text-[10px] text-pm-text-muted">
+                  Clear all?
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearVariableValueHistory(historyKey)
+                      setConfirmClearHistory(false)
+                    }}
+                    className="rounded bg-rose-500/80 px-1.5 py-0.5 font-semibold text-white hover:bg-rose-500 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearHistory(false)}
+                    className="rounded px-1.5 py-0.5 hover:bg-pm-hover hover:text-pm-text cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </span>
+              ) : (
                 <button
                   type="button"
-                  onClick={() => clearVariableValueHistory(varKey)}
+                  onClick={() => setConfirmClearHistory(true)}
                   title="Clear this variable's whole history"
                   className="flex items-center gap-1 px-1 py-0.5 rounded text-[10px] text-pm-text-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                 >
                   <Trash2 size={10} />
                   Clear all
                 </button>
-              )}
+              ))}
             </div>
 
             <div
@@ -446,7 +476,7 @@ export function VariableQuickPopover({
 
                       <button
                         type="button"
-                        onClick={() => removeVariableValueFromHistory(varKey, histValue)}
+                        onClick={() => removeVariableValueFromHistory(historyKey, histValue)}
                         title="Remove from history"
                         className="shrink-0 p-1 rounded text-pm-text-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                       >
