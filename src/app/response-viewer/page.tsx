@@ -131,10 +131,16 @@ function ResponseViewerContent() {
   const handleApplyCompare = useCallback(() => {
     // Só reindenta: o JSON.parse arredondava id grande e 99.90, e a comparação
     // acusava diferença onde não havia.
+    //
+    // O original também precisa passar por aqui: quem abre esta janela pode
+    // mandar o body sem formatação (ex. o botão "raw" do Collection Runner),
+    // e comparar um lado reindentado com o outro cru acusava o documento
+    // inteiro como diferente só pela indentação.
+    setContent(prettyJsonText(content));
     setCompareValue(prettyJsonText(compareDraft));
     setCompareOpen(true);
     setComparePanelOpen(false);
-  }, [compareDraft]);
+  }, [compareDraft, content]);
 
   const handleCloseCompare = useCallback(() => {
     setCompareOpen(false);
