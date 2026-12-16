@@ -717,10 +717,18 @@ fn resolve_path_params(url: &str, params: &[LoadTestKeyValue]) -> String {
     result
 }
 
-fn apply_auth(headers: &mut HashMap<String, String>, auth: &Option<LoadTestAuthConfig>, env: &HashMap<String, String>) {
+// user_authorization: já existe um Authorization escrito à mão nos headers
+// do step. Bearer/Basic não pisam nele — mesma regra do Send
+// (lib/defaultHeaders.ts): sem isso, editar o header na tabela não tinha
+// efeito nenhum, porque essa camada sempre reescrevia por cima com o token
+// antigo da aba Authorization.
+fn apply_auth(headers: &mut HashMap<String, String>, auth: &Option<LoadTestAuthConfig>, env: &HashMap<String, String>, user_authorization: bool) {
     let Some(auth) = auth else { return };
     match auth.auth_type.as_str() {
         "bearer" => {
+            if user_authorization {
+                return;
+            }
             if let Some(token) = &auth.token {
                 if !token.trim().is_empty() {
                     headers.insert("Authorization".to_string(), format!("Bearer {}", resolve_template(token, env)));
@@ -728,6 +736,9 @@ fn apply_auth(headers: &mut HashMap<String, String>, auth: &Option<LoadTestAuthC
             }
         }
         "basic" => {
+            if user_authorization {
+                return;
+            }
             let user = auth.username.as_deref().map(|u| resolve_template(u, env)).unwrap_or_default();
             let pass = auth.password.as_deref().map(|p| resolve_template(p, env)).unwrap_or_default();
             let encoded = general_purpose::STANDARD.encode(format!("{}:{}", user, pass));
@@ -796,8 +807,9 @@ fn resolve_request(step: &LoadTestFlowStep, env: &HashMap<String, String>) -> Re
             header_strings.insert(key, resolve_template(&h.value, env));
         }
     }
+    let user_authorization = header_strings.keys().any(|k| k.eq_ignore_ascii_case("authorization"));
     let mut auth_headers: HashMap<String, String> = HashMap::new();
-    apply_auth(&mut auth_headers, &step.auth, env);
+    apply_auth(&mut auth_headers, &step.auth, env, user_authorization);
     for (k, v) in auth_headers {
         header_strings.retain(|existing, _| !existing.eq_ignore_ascii_case(&k));
         header_strings.insert(k, v);
@@ -2605,6 +2617,41 @@ mod header_tests {
         let headers = headers.unwrap();
         assert_eq!(headers.get("authorization").unwrap(), "Bearer abc");
         assert_eq!(headers.get("x-trim").unwrap(), "1");
+    }
+
+    #[test]
+    fn bearer_basic_respeitam_authorization_escrito_a_mao_nos_headers() {
+        // Mesma regra do Send (defaultHeaders.ts): editar o Authorization direto
+        // na tabela de headers não podia virar letra morta na hora de enviar.
+        let env: HashMap<String, String> = HashMap::new();
+        let mut bearer_step = step_with(vec![("Authorization", "Bearer outro-token")]);
+        bearer_step.auth = Some(LoadTestAuthConfig {
+            auth_type: "bearer".into(),
+            token: Some("token-antigo".into()),
+            ..Default::default()
+        });
+        let r = resolve_request(&bearer_step, &env);
+        assert_eq!(r.headers.get("Authorization").map(String::as_str), Some("Bearer outro-token"));
+
+        let mut basic_step = step_with(vec![("Authorization", "Custom x")]);
+        basic_step.auth = Some(LoadTestAuthConfig {
+            auth_type: "basic".into(),
+            username: Some("u".into()),
+            password: Some("p".into()),
+            ..Default::default()
+        });
+        let r = resolve_request(&basic_step, &env);
+        assert_eq!(r.headers.get("Authorization").map(String::as_str), Some("Custom x"));
+
+        // Sem edição manual, continua mandando o token da auth.
+        let mut no_header_step = step_with(vec![]);
+        no_header_step.auth = Some(LoadTestAuthConfig {
+            auth_type: "bearer".into(),
+            token: Some("abc".into()),
+            ..Default::default()
+        });
+        let r = resolve_request(&no_header_step, &env);
+        assert_eq!(r.headers.get("Authorization").map(String::as_str), Some("Bearer abc"));
     }
 
     #[test]

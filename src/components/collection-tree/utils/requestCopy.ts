@@ -54,14 +54,22 @@ export function buildItemCurl(item: CollectionItem, env: Record<string, string>)
   const methodFlag = curlMethodFlag(method, withBody)
   if (methodFlag) parts.push(methodFlag)
 
+  let hasAuthorizationHeader = false
   for (const h of req?.headers ?? []) {
     const key = replaceEnv(h.key ?? '', env).trim()
     if (h.enabled === false || !key) continue
+    if (key.toLowerCase() === 'authorization') hasAuthorizationHeader = true
     parts.push(`--header ${shellQuote(curlHeader(key, replaceEnv(h.value ?? '', env)))}`)
   }
 
+  // Um Authorization escrito à mão na tabela de Headers continua valendo:
+  // sem isso, Bearer/Basic entravam DE NOVO aqui, e o cURL saía com dois
+  // --header Authorization — um com o valor editado, outro com o token
+  // antigo da aba Authorization (mesma regra do Send, em defaultHeaders.ts).
   const auth = req?.auth
-  if (auth?.type === 'bearer' && auth.token?.trim()) {
+  if (hasAuthorizationHeader) {
+    // nada: o header já foi escrito acima.
+  } else if (auth?.type === 'bearer' && auth.token?.trim()) {
     parts.push(`--header ${shellQuote(`Authorization: Bearer ${replaceEnv(auth.token, env)}`)}`)
   } else if (auth?.type === 'basic' && (auth.username || auth.password)) {
     parts.push(`--user ${shellQuote(`${replaceEnv(auth.username ?? '', env)}:${replaceEnv(auth.password ?? '', env)}`)}`)
