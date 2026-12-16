@@ -189,13 +189,22 @@ function splitUrlAndParams(fullUrl: string): {
     return { baseUrl: url.toString(), queryParams };
   } catch {
     // URL relativa ou com variável de ambiente tipo {{baseUrl}}/foo?x=1
-    const [base, query] = fullUrl.split("?");
-    if (!query) return { baseUrl: fullUrl, queryParams: [] };
+    //
+    // Só no PRIMEIRO "?" e no PRIMEIRO "=": um valor com "=" ou "?" dentro
+    // (token em base64, assinatura) cortava no split("=")/split("?"), e o
+    // preview do Import cURL mostrava um valor diferente do que entrava —
+    // mesmo padrão do bug do grpcurl.
+    const qIdx = fullUrl.indexOf("?");
+    if (qIdx === -1) return { baseUrl: fullUrl, queryParams: [] };
+    const base = fullUrl.slice(0, qIdx);
+    const query = fullUrl.slice(qIdx + 1);
     const safeDecode = (v: string) => {
       try { return decodeURIComponent(v); } catch { return v; }
     };
     const queryParams = query.split("&").map(pair => {
-      const [key, value = ""] = pair.split("=");
+      const eqIdx = pair.indexOf("=");
+      const key = eqIdx === -1 ? pair : pair.slice(0, eqIdx);
+      const value = eqIdx === -1 ? "" : pair.slice(eqIdx + 1);
       return { key: safeDecode(key), value: safeDecode(value), enabled: true };
     });
     return { baseUrl: base, queryParams };

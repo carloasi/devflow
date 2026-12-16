@@ -77,6 +77,17 @@ describe('parseCurl: opções', () => {
   });
 });
 
+describe('parseCurl: URL relativa ou com {{variável}}', () => {
+  it('query param com "=" ou "?" no valor não corta no preview (new URL() falha aqui)', () => {
+    const { baseUrl, queryParams } = parseCurl(`curl '{{baseUrl}}/report?filter=a=b&token=dGVzdA=='`);
+    expect(baseUrl).toBe('{{baseUrl}}/report');
+    expect(queryParams).toEqual([
+      { key: 'filter', value: 'a=b', enabled: true },
+      { key: 'token', value: 'dGVzdA==', enabled: true },
+    ]);
+  });
+});
+
 describe('parseCurl: aspas', () => {
   it('lê o snippet do próprio DevFlow de volta', () => {
     const body = `{"nome":"José O'Brien","p":"C:\\\\temp","q":"\\"x\\"","v":"$HOME"}`;
