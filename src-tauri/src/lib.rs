@@ -415,6 +415,30 @@ fn execute_script_backend(
     runtime.set_memory_limit(64 * 1024 * 1024);
     runtime.set_max_stack_size(1024 * 1024);
 
+    // Um script com loop infinito (ou que nunca termina) travava este comando
+    // pra sempre — só memória/stack tinham limite, não tempo. O Cancel da aba
+    // não ajuda: ele só age no lado JS, depois que este invoke já retornou.
+    // Mesmo mecanismo do Load Test (ver SCRIPT_TIME_LIMIT em load_test.rs, que
+    // tinha exatamente este bug e já testa esta técnica em
+    // script_interrupt_tests): um interrupt handler que o QuickJS chama
+    // periodicamente durante a execução.
+    // shortcut: sem teste dedicado aqui — este comando exige um tauri::Window,
+    // impraticável de montar num teste unitário; upgrade se isto virar uma
+    // função extraível sem esse parâmetro.
+    const SCRIPT_TIME_LIMIT: Duration = Duration::from_secs(10);
+    let script_started = Instant::now();
+    let script_timed_out = Arc::new(AtomicBool::new(false));
+    {
+        let script_timed_out = Arc::clone(&script_timed_out);
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            let over = script_started.elapsed() >= SCRIPT_TIME_LIMIT;
+            if over {
+                script_timed_out.store(true, Ordering::Relaxed);
+            }
+            over
+        })));
+    }
+
     let ctx = Context::full(&runtime).map_err(|e| e.to_string())?;
 
     let script_error: Option<String> = ctx.with(|ctx| {
@@ -709,6 +733,15 @@ fn execute_script_backend(
 
         Ok::<Option<String>, String>(script_error)
     })?;
+
+    // O estouro do tempo interrompe o eval no meio — a mensagem de exceção que
+    // sobra daí ("interrupted" cru do QuickJS) não diz o que aconteceu; esta
+    // substitui por uma clara, igual ao Load Test.
+    let script_error = if script_timed_out.load(Ordering::Relaxed) {
+        Some(format!("Script took longer than {} s and was stopped", SCRIPT_TIME_LIMIT.as_secs_f64()))
+    } else {
+        script_error
+    };
 
     let final_env = shared_env.lock().unwrap().clone();
     let final_request = shared_request.lock().unwrap().clone();
