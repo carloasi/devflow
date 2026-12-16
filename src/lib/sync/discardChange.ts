@@ -3,6 +3,7 @@ import type { Environment } from '@/app/types/Environment';
 import { applyEnvironmentChanges, diffEnvironments } from '@/lib/environmentDiff';
 import { withoutSessionTokens } from '@/lib/jwt';
 import { withLocalOnlyValues } from './pulledEnvironments';
+import { prettyJsonText } from '@/lib/prettyJson';
 
 // ─────────────────────────────────────────────────────────────────────────
 // "Descartar" da Central de Sincronização: um item daqui volta a ser como
@@ -234,11 +235,10 @@ export function discardEverything(
  * JSON com {{variáveis}} fora de aspas, que não parseia).
  */
 function prettyBody(body: string): string {
-  try {
-    return JSON.stringify(JSON.parse(body), null, 2);
-  } catch {
-    return body;
-  }
+  // prettyJsonText (não JSON.stringify(JSON.parse(...))): esse round-trip
+  // arredondava um id grande e trocava 99.90 por 99.9 no texto que a Sync
+  // Center mostra antes de descartar — exatamente o que o valor real não fez.
+  return prettyJsonText(body);
 }
 
 // A doc (aba Docs) no fim do texto do item: uma request nova (ou apagada)

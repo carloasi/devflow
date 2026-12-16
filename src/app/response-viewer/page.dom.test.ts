@@ -61,5 +61,12 @@ it('Compare reindenta os dois lados, não só o colado', async () => {
 
   const [original, modified] = host.querySelector('pre')!.textContent!.split('\n---\n');
   expect(original).toBe(modified);
+
+  // Fechar a comparação devolve o texto ORIGINAL, cru — reindentar pro diff
+  // não pode ter sobrescrito o conteúdo de verdade da janela (Copy, o
+  // contador de linhas/bytes e o editor normal dependem dele).
+  await act(async () => byText('Close comparison').click());
+  expect(host.querySelector('pre')!.textContent).toBe('{"ok":1,"n":2}');
+
   await act(async () => root.unmount());
 });

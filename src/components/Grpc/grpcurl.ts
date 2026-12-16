@@ -1,4 +1,5 @@
 import { GrpcRequestData } from '@/app/types/Grpc';
+import { compactJsonText } from '@/lib/prettyJson';
 
 // Comando grpcurl equivalente à request — o "snippet" do gRPC. Variáveis já
 // resolvidas, igual o snippet de cURL.
@@ -42,14 +43,10 @@ export function buildGrpcurlCommand(grpc: GrpcRequestData, resolve: (text: strin
 
   const message = resolve(grpc.message).trim();
   if (message && message !== '{}') {
-    // Compacta o JSON quando dá, pra caber numa linha só.
-    let compact = message;
-    try {
-      compact = JSON.stringify(JSON.parse(message));
-    } catch {
-      // JSON inválido: manda como está, o grpcurl mostra o erro.
-    }
-    parts.push('-d', quote(compact));
+    // Compacta o JSON quando dá, pra caber numa linha só — sem passar pelo
+    // JSON.parse/stringify, que arredondava um id grande ou 99.90 no comando
+    // que o usuário realmente roda (não só numa prévia).
+    parts.push('-d', quote(compactJsonText(message)));
   }
 
   parts.push(target || '<host:port>', grpc.method || '<package.Service/Method>');

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { prettyJsonText } from './prettyJson';
+import { compactJsonText, prettyJsonText } from './prettyJson';
 
 describe('prettyJsonText', () => {
   it('mesmo formato do JSON.stringify(v, null, 2)', () => {
@@ -16,5 +16,17 @@ describe('prettyJsonText', () => {
   it('o que não é JSON (cortado, HTML, texto) volta como veio', () => {
     expect(prettyJsonText('{"a":1,"b":')).toBe('{"a":1,"b":');
     expect(prettyJsonText('<html>erro</html>')).toBe('<html>erro</html>');
+  });
+});
+
+describe('compactJsonText', () => {
+  it('tira o espaço fora das strings, sem arredondar número grande nem decimal', () => {
+    expect(compactJsonText('{\n  "bookingId": 98765432109876543210,\n  "total": 99.90,\n  "s": "a b"\n}')).toBe(
+      '{"bookingId":98765432109876543210,"total":99.90,"s":"a b"}'
+    );
+  });
+
+  it('o que não é JSON volta como veio', () => {
+    expect(compactJsonText('{"a":1,"b":')).toBe('{"a":1,"b":');
   });
 });

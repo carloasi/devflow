@@ -57,6 +57,7 @@ function ResponseViewerContent() {
   const [compareOpen, setCompareOpen] = useState(false);
   const [comparePanelOpen, setComparePanelOpen] = useState(false);
   const [compareDraft, setCompareDraft] = useState('');
+  const [compareOriginal, setCompareOriginal] = useState('');
   const [compareValue, setCompareValue] = useState('');
 
   const editorRef = useRef<any>(null);
@@ -135,8 +136,11 @@ function ResponseViewerContent() {
     // O original também precisa passar por aqui: quem abre esta janela pode
     // mandar o body sem formatação (ex. o botão "raw" do Collection Runner),
     // e comparar um lado reindentado com o outro cru acusava o documento
-    // inteiro como diferente só pela indentação.
-    setContent(prettyJsonText(content));
+    // inteiro como diferente só pela indentação. Guardado à parte — setContent
+    // reescreveria o conteúdo de verdade, e "Close comparison" devolveria o
+    // texto reindentado em vez do original (Copy e o contador de linhas/bytes
+    // também passariam a refletir o reindentado, não a resposta real).
+    setCompareOriginal(prettyJsonText(content));
     setCompareValue(prettyJsonText(compareDraft));
     setCompareOpen(true);
     setComparePanelOpen(false);
@@ -145,6 +149,7 @@ function ResponseViewerContent() {
   const handleCloseCompare = useCallback(() => {
     setCompareOpen(false);
     setCompareValue('');
+    setCompareOriginal('');
   }, []);
 
   const sizeBytes = new TextEncoder().encode(content).length;
@@ -248,7 +253,7 @@ function ResponseViewerContent() {
             language={lang}
             theme={monacoTheme}
             beforeMount={handleBeforeMount}
-            original={content}
+            original={compareOriginal}
             modified={compareValue}
             options={{
               readOnly: false,

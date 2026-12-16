@@ -186,6 +186,18 @@ describe('payload na prévia', () => {
     expect(itemText({ ...post, request: { ...post.request!, bodyType: 'none' } })).toContain('Body (type "none" — kept, not sent):');
   });
 
+  it('não arredonda um id grande nem troca 99.90 por 99.9 no body da prévia', () => {
+    const post: CollectionItem = {
+      id: 'p', name: 'Order', type: 'request', method: 'POST',
+      request: {
+        url: '{{base}}/orders',
+        urlexport: { host: [], path: [], raw: '', variable: [] },
+        headers: [], body: '{"id":12345678901234567890,"price":99.90}', bodyType: 'raw',
+      },
+    };
+    expect(itemText(post)).toContain('"id": 12345678901234567890,\n  "price": 99.90');
+  });
+
   it('request alterada ganha a request completa dos dois lados, com o payload', () => {
     const synced = [folder('S', [req('r', '/x', '{"a":1}')])];
     const local = [folder('S', [req('r', '/y', '{"a":1}')])];

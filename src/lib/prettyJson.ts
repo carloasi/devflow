@@ -66,3 +66,28 @@ export function prettyJsonText(text: string): string {
   }
   return reindentJson(trimmed);
 }
+
+/** O mesmo JSON sem espaço fora das strings — pra caber numa linha, sem tocar nos valores. */
+export function compactJsonText(text: string): string {
+  const trimmed = text.trim();
+  try {
+    JSON.parse(trimmed);
+  } catch {
+    return text;
+  }
+  let out = '';
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < trimmed.length && trimmed[j] !== '"') j += trimmed[j] === '\\' ? 2 : 1;
+      out += trimmed.slice(i, j + 1);
+      i = j;
+    } else if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      continue;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}

@@ -19,3 +19,11 @@ describe('grpcurl: TLS', () => {
     expect(command({ useTls: true }, 'x:443')).toBe('grpcurl x:443 a.S/M');
   });
 });
+
+describe('grpcurl: mensagem', () => {
+  it('compacta sem arredondar id grande nem decimal', () => {
+    expect(command({ message: '{\n  "id": 98765432109876543210,\n  "price": 99.90\n}' })).toBe(
+      `grpcurl -d '{"id":98765432109876543210,"price":99.90}' x:443 a.S/M`
+    );
+  });
+});
