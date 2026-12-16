@@ -50,6 +50,30 @@ describe('relatório HTML impresso', () => {
   });
 });
 
+describe('relatório HTML: passo pulado com motivo de falha', () => {
+  it('não rotula "skipped" um passo que o isFailure diz que falhou', () => {
+    const skippedButFailed: RunEntry = {
+      ...passed,
+      outcome: { ...passed.outcome!, skipped: true, skipReason: 'skipRequest' },
+    };
+    const html = buildRunHtmlReport({
+      collectionName: 'Flow', entries: [skippedButFailed], isFailure: () => true, failureReason: () => 'Pre-request script threw',
+    });
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    expect(doc.querySelector('.step')!.className).toContain('bad');
+    expect(doc.querySelector('.st')!.textContent).not.toBe('skipped');
+  });
+
+  it('rotula "skipped" um passo pulado sem motivo de falha', () => {
+    const skipped: RunEntry = { ...passed, outcome: { ...passed.outcome!, skipped: true } };
+    const html = buildRunHtmlReport({
+      collectionName: 'Flow', entries: [skipped], isFailure: () => false, failureReason: () => '',
+    });
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    expect(doc.querySelector('.st')!.textContent).toBe('skipped');
+  });
+});
+
 describe('relatório HTML: corpos como foram enviados e recebidos', () => {
   it('número grande e decimal saem exatos no payload e na resposta', () => {
     const entry: RunEntry = {

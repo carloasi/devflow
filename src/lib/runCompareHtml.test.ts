@@ -58,4 +58,11 @@ describe('relatório HTML da comparação', () => {
     expect(out).toContain('1 difference ignored by the user');
     expect(out).toContain('class="step equal"');
   });
+
+  it('passo pulado com teste falhando não aparece como "skipped" no status', () => {
+    const skippedButFailed = step('x', {}, { skipped: true, tests: [{ name: 't', passed: false, message: 'oops' }] });
+    const out = html([skippedButFailed], [step('x', {})]);
+    expect(out).not.toContain('>skipped<');
+    expect(out).toContain('200 → 200');
+  });
 });

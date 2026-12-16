@@ -4,6 +4,7 @@ import {
 } from '@/components/CollectionRunner/runPairCompare';
 import type { RunEntry } from '@/components/CollectionRunner/runCollectionRequest';
 import type { IgnoredFields } from '@/components/CollectionRunner/runnerOptions';
+import { hasFailureReason } from '@/components/CollectionRunner/runVerdict';
 import { formatDuration } from '@/components/CollectionRunner/runWaterfall';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -76,7 +77,9 @@ export function buildRunCompareHtml({ collectionName, a, b, ignored, groupOf }: 
   const status = (e: RunEntry | undefined) => {
     const o = e?.outcome;
     if (!o) return 'not run';
-    if (o.skipped) return 'skipped';
+    // Pulado mas com motivo de falha (teste do pre-request, scriptError): é
+    // falha, não skipped — senão escondia o erro atrás do rótulo (ver runJUnit.ts).
+    if (o.skipped && !(e && hasFailureReason(e))) return 'skipped';
     return String(o.httpStatus ?? (o.status === 'error' ? 'error' : 'ok'));
   };
 

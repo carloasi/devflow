@@ -58,7 +58,10 @@ export function buildRunHtmlReport(input: RunHtmlInput): string {
       const o = e.outcome;
       const bad = !!o && input.isFailure(e);
       const seg = waterfall.segments.get(e.id);
-      const status = !o ? 'not run' : o.skipped ? 'skipped' : o.status === 'error' ? 'error' : String(o.httpStatus ?? '');
+      // Pulado mas com motivo de falha (teste do pre-request, scriptError): é
+      // falha, não skipped — senão escondia o status/erro de verdade atrás do
+      // rótulo, bem no passo que a seção já marca "bad" (ver runJUnit.ts).
+      const status = !o ? 'not run' : o.skipped && !bad ? 'skipped' : o.status === 'error' ? 'error' : String(o.httpStatus ?? '');
       const suffix = e.rowLabel ? ` · ${clean(e.rowLabel)}` : '';
       const flow = input.groupOf?.(e);
       const prefix = flow ? `${flow} / ` : '';
