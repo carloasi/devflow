@@ -298,6 +298,11 @@ const SSE_KEEPALIVE_SECS: u64 = 15;
 // muda se as dez estiverem ocupadas. O frontend usa a primeira como padrão.
 const STABLE_PORTS: std::ops::RangeInclusive<u16> = 37650..=37659;
 
+// Teto do corpo de uma chamada MCP. Bem acima de qualquer payload real (o
+// maior body salvo de request já passa por limites próprios antes de chegar
+// aqui) e bem abaixo do que afundaria a memória do app.
+const MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
+
 /// O frontend devolve aqui o resultado de uma requisição repassada.
 #[tauri::command]
 pub fn mcp_respond(id: u64, payload: String) {
@@ -750,6 +755,19 @@ async fn handle_connection(
             &mut stream,
             411,
             r#"{"jsonrpc":"2.0","error":{"code":-32600,"message":"Send the request with Content-Length (chunked bodies are not supported)."},"id":null}"#,
+            &[],
+        )
+        .await;
+    }
+
+    // Sem isto o Content-Length do cliente mandava o quanto este `body` cresce:
+    // um valor gigante (de um agente com bug ou um token comprometido) alocava
+    // memória sem fim, igual ao que o teto de 64 KB já evita no cabeçalho.
+    if content_length > MAX_BODY_BYTES {
+        return write_response(
+            &mut stream,
+            413,
+            r#"{"jsonrpc":"2.0","error":{"code":-32600,"message":"Request body too large."},"id":null}"#,
             &[],
         )
         .await;
