@@ -679,21 +679,24 @@ export function useMcpServer(getContext: () => McpContext, options: UseMcpServer
 
   // Uma mensagem JSON-RPC na lista de conexões: quem chamou e, no
   // tools/call, o que está rodando. Devolve o fim da chamada.
-  const track = useCallback((meta: McpRequestMeta, message: any): ((ok: boolean) => void) => {
+  const track = useCallback((meta: McpRequestMeta, message: any, argsSummary?: string): ((ok: boolean) => void) => {
     const method = typeof message?.method === 'string' ? message.method : undefined;
     const at = Date.now();
     dispatchConnection({ type: 'request', meta, method, clientInfo: message?.params?.clientInfo, at });
     if (method !== 'tools/call') return () => {};
     const key = sessionKey(meta);
     const callId = `${at}-${Math.random().toString(36).slice(2)}`;
-    dispatchConnection({ type: 'toolStart', key, callId, tool: String(message?.params?.name ?? '?'), at });
+    dispatchConnection({ type: 'toolStart', key, callId, tool: String(message?.params?.name ?? '?'), at, args: argsSummary });
     return ok => dispatchConnection({ type: 'toolEnd', key, callId, ok, at: Date.now() });
   }, []);
 
   const handleTracked = useCallback(
     async (meta: McpRequestMeta, message: any, rustId: number, callId: string) => {
-      const done = track(meta, message);
       const isCall = message?.method === 'tools/call';
+      // Calculado uma vez só: vai pro log de Atividade E pro resumo da sessão
+      // em Conexões — é o que diz o que o agente está acessando, não só o nome da ferramenta.
+      const summary = isCall ? loggedArgs(getContextRef.current(), message?.params?.arguments) : undefined;
+      const done = track(meta, message, summary?.args);
       const started = Date.now();
       const key = sessionKey(meta);
       const session = statusRef.current.connections.sessions.find(s => s.key === key);
@@ -703,7 +706,7 @@ export function useMcpServer(getContext: () => McpContext, options: UseMcpServer
         sessionKey: key,
         client: session?.clientName ?? (meta.clientTag === 'panel' ? 'DevFlow panel' : meta.userAgent ?? 'client'),
         tool: String(message?.params?.name ?? message?.method ?? '?'),
-        ...loggedArgs(getContextRef.current(), message?.params?.arguments),
+        ...(summary ?? loggedArgs(getContextRef.current(), message?.params?.arguments)),
         argsKey: argsKey(message?.params?.arguments),
       };
       if (isCall) dispatchCall({ type: 'start', entry });

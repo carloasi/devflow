@@ -70,6 +70,8 @@ function SessionRow({
               {' '}· {t.lastTool} <span className="font-mono">{last.name}</span>{' '}
               <span className={last.ok ? 'text-emerald-400/90' : 'text-rose-400/90'}>{last.ok ? '✓' : '✗'}</span>{' '}
               {t.duration(last.ms)}
+              {/* O quê, não só qual ferramenta: "run_request ✓ 1.2s · Login (B2B - TST)". */}
+              {last.args && <span className="text-pm-text-muted/80"> · {last.args}</span>}
             </>
           )}
         </div>

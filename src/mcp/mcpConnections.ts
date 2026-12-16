@@ -14,6 +14,8 @@ export interface McpToolRun {
   callId: string;
   tool: string;
   since: number;
+  /** Resumo de uma linha dos argumentos (sem segredos) — o que a chamada alvo. */
+  args?: string;
 }
 
 export interface McpSession {
@@ -26,7 +28,7 @@ export interface McpSession {
   lastSeenAt: number;
   calls: number;
   running: McpToolRun[];
-  lastTool?: { name: string; at: number; ok: boolean; ms: number };
+  lastTool?: { name: string; at: number; ok: boolean; ms: number; args?: string };
   closedAt?: number;
   /** Encerrada pelo botão Disconnect do painel (não pelo cliente). */
   endedHere?: boolean;
@@ -64,7 +66,7 @@ export type McpConnectionAction =
       clientInfo?: { name?: unknown; version?: unknown };
       at: number;
     }
-  | { type: 'toolStart'; key: string; callId: string; tool: string; at: number }
+  | { type: 'toolStart'; key: string; callId: string; tool: string; at: number; args?: string }
   | { type: 'toolEnd'; key: string; callId: string; ok: boolean; at: number }
   | { type: 'closed'; sessionId: string; at: number; endedHere?: boolean }
   | { type: 'rejected'; reason: 'missing' | 'wrong' | 'rotated' | 'revoked'; userAgent?: string | null; at: number }
@@ -209,7 +211,7 @@ export function mcpConnectionsReducer(state: McpConnections, action: McpConnecti
     case 'toolStart':
       return updateSession(state, action.key, s => ({
         ...s,
-        running: [...s.running, { callId: action.callId, tool: action.tool, since: action.at }],
+        running: [...s.running, { callId: action.callId, tool: action.tool, since: action.at, args: action.args }],
       }));
 
     case 'toolEnd':
@@ -220,7 +222,7 @@ export function mcpConnectionsReducer(state: McpConnections, action: McpConnecti
           ...s,
           lastSeenAt: action.at,
           running: s.running.filter(r => r.callId !== action.callId),
-          lastTool: { name: run.tool, at: action.at, ok: action.ok, ms: action.at - run.since },
+          lastTool: { name: run.tool, at: action.at, ok: action.ok, ms: action.at - run.since, args: run.args },
         };
       });
 
