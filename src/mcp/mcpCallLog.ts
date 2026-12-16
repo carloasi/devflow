@@ -57,7 +57,18 @@ export const SLOW_MS = 10_000;
 
 export type CallLogAction =
   | { type: 'start'; entry: Omit<McpCallEntry, 'outcome'> }
-  | { type: 'end'; callId: string; at: number; ok: boolean; error?: string; code?: ErrorCode; hint?: string; result?: string }
+  | {
+      type: 'end';
+      callId: string;
+      at: number;
+      ok: boolean;
+      error?: string;
+      code?: ErrorCode;
+      hint?: string;
+      result?: string;
+      /** Força o resultado (ex.: o usuário negou — não é "error", é "rejected"). */
+      outcome?: CallOutcome;
+    }
   | { type: 'timeout'; callId: string; at: number }
   | { type: 'rejected'; at: number; client: string; reason: string }
   | { type: 'reset' };
@@ -96,7 +107,7 @@ export function callLogReducer(state: McpCallLog, action: CallLogAction): McpCal
         // O erro era o do TIMEOUT; o resultado real o substitui.
         ...(late ? { error: undefined, code: undefined, hint: undefined } : {}),
         ms,
-        outcome: action.ok ? 'ok' : 'error',
+        outcome: action.outcome ?? (action.ok ? 'ok' : 'error'),
         ...(late ? { lateAfterTimeout: true } : {}),
         ...(action.result ? { result: action.result } : {}),
         ...(action.ok ? {} : { error: action.error, code: action.code, hint: action.hint }),

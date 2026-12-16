@@ -455,14 +455,39 @@ export function useMcpServer(getContext: () => McpContext, options: UseMcpServer
           const client = call.meta.clientTag === 'azul-engai'
             ? 'Azul EngAI'
             : friendlyClientName(infoName ?? parseUserAgent(call.meta.userAgent).name);
-          const answer = await approveConnection({ client, userAgent: call.meta.userAgent ?? undefined });
+          // Sem isto, a tentativa de conexão (a pergunta "X quer se conectar") nunca
+          // aparecia na Activity — só as chamadas de tools/call eram registradas lá, e
+          // nem aprovada nem negada deixava rastro nenhum do "alguém tentou entrar".
+          const startedAt = Date.now();
+          dispatchCall({
+            type: 'start',
+            entry: {
+              callId: call.callId,
+              at: startedAt,
+              sessionKey: sessionKey(call.meta),
+              client,
+              tool: 'connect',
+              ...loggedArgs(getContextRef.current(), { clientInfo: params?.clientInfo, userAgent: call.meta.userAgent }),
+            },
+          });
+          const answer = await approveConnection({ client, userAgent: call.meta.userAgent ?? undefined, callId: call.callId });
           if (answer === 'deny') {
             if (call.meta.sessionId) {
               invoke('mcp_end_session', { sessionId: call.meta.sessionId }).catch(() => {});
               dispatchConnection({ type: 'closed', sessionId: call.meta.sessionId, at: Date.now(), endedHere: true });
             }
+            dispatchCall({
+              type: 'end',
+              callId: call.callId,
+              at: Date.now(),
+              ok: false,
+              outcome: 'rejected',
+              code: 'NOT_ALLOWED',
+              error: `The user did not allow ${client} to connect.`,
+            });
             return fail(-32001, `DevFlow refused this connection: the user did not allow ${client} to connect. Nothing was done.`);
           }
+          dispatchCall({ type: 'end', callId: call.callId, at: Date.now(), ok: true });
         }
         return ok({
           // Devolve a versão que o cliente pediu quando a conhecemos; fixa em

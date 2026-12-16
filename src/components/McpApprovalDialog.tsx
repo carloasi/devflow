@@ -66,9 +66,13 @@ export function McpApprovalDialog() {
         <div className="flex min-h-0 flex-col gap-2 overflow-y-auto px-4 py-3">
           {!isConnect && <p className="text-[11px] text-pm-text-muted break-words">{t.who(prompt.client, prompt.tool)}</p>}
           {isConnect ? (
-            prompt.userAgent && (
-              <code className="rounded-md border border-pm-border bg-pm-bg px-2.5 py-2 text-[12px] break-all">{prompt.userAgent}</code>
-            )
+            <>
+              <p className="text-[11px] text-pm-text-muted break-words">{t.connectWho(prompt.client)}</p>
+              {prompt.userAgent && (
+                <code className="rounded-md border border-pm-border bg-pm-bg px-2.5 py-2 text-[12px] break-all">{prompt.userAgent}</code>
+              )}
+              {prompt.callId && <p className="text-[11px] text-pm-text-muted break-words">{t.connectLog(prompt.callId)}</p>}
+            </>
           ) : isRun ? (
             <div className="flex flex-col gap-0.5 rounded-md border border-pm-border bg-pm-bg px-2.5 py-2 text-[12.5px] break-words">
               <span className="font-semibold">{prompt.request}</span>

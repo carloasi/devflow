@@ -280,6 +280,8 @@ const en = {
     originsHint: 'DevFlow asks the first time an agent sends to an address. The ones you always allow are listed here.',
     forget: 'Remove',
     connectTitle: (client: string) => `${client} wants to connect`,
+    connectWho: (client: string) => `Asked by ${client}`,
+    connectLog: (callId: string) => `Logged as call #${callId} in Settings → Claude Code (MCP) → Activity.`,
     connectText:
       'Once connected, it can see this workspace and its requests, and run them if you allow that too. Allow only an agent you opened yourself — if you did not expect this, deny it.',
     allowConnect: 'Allow',
@@ -543,6 +545,8 @@ const ptBR: McpStrings = {
     originsHint: 'O DevFlow pergunta na primeira vez que um agente envia para um endereço. Os que você liberou para sempre ficam aqui.',
     forget: 'Remover',
     connectTitle: (client: string) => `${client} quer se conectar`,
+    connectWho: (client: string) => `Pedido por ${client}`,
+    connectLog: (callId: string) => `Registrado como a chamada #${callId} em Configurações → Claude Code (MCP) → Atividade.`,
     connectText:
       'Depois de conectado, ele vê este workspace e as requests dele, e roda, se você permitir isso também. Permita só um agente que você mesmo abriu — se não esperava por isso, negue.',
     allowConnect: 'Permitir',

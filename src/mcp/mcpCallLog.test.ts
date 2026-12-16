@@ -76,6 +76,12 @@ describe('redutor', () => {
     expect(s.stats.get_request).toEqual({ calls: 2, errors: 1, totalMs: 1500, maxMs: 1200 });
   });
 
+  it('"end" com outcome força o resultado (negado pelo usuário é "rejected", não "error")', () => {
+    let s = callLogReducer(EMPTY_CALL_LOG, { type: 'start', entry: { callId: '1', at: 0, sessionKey: 's', client: 'Claude Code', tool: 'connect', args: '' } });
+    s = callLogReducer(s, { type: 'end', callId: '1', at: 100, ok: false, outcome: 'rejected', code: 'NOT_ALLOWED', error: 'The user did not allow Claude Code to connect.' });
+    expect(s.entries[0]).toMatchObject({ outcome: 'rejected', code: 'NOT_ALLOWED' });
+  });
+
   it('texto pra colar num chat traz id, ferramenta, resultado e erro', () => {
     const text = formatCall(
       { callId: '7', at: 0, sessionKey: 's', client: 'Claude Code', tool: 'create_flow', args: 'name: "F"', outcome: 'error', code: 'VALIDATION', error: 'bad', hint: 'fix', ms: 5 },

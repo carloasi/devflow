@@ -99,6 +99,8 @@ export interface ApprovalPrompt {
   scripts?: ScriptToApprove[];
   /** kind 'connect': o User-Agent que o cliente mandou. */
   userAgent?: string;
+  /** kind 'connect': o mesmo número que vai pro registro de Atividade (ver McpActivityLog). */
+  callId?: string;
 }
 
 type Pending = ApprovalPrompt & { answer: (answer: ApprovalAnswer) => void };
@@ -199,8 +201,11 @@ function walk(items: CollectionItem[], visit: (item: CollectionItem) => void) {
  * nenhuma ferramenta — o chamador encerra a sessão (mcp_end_session), e as
  * próximas chamadas dela recebem 404 do Rust.
  */
-export function approveConnection(who: { client: string; userAgent?: string }, signal?: AbortSignal): Promise<ApprovalAnswer> {
-  return ask({ kind: 'connect', client: who.client, tool: 'connect', userAgent: who.userAgent }, signal);
+export function approveConnection(
+  who: { client: string; userAgent?: string; callId?: string },
+  signal?: AbortSignal
+): Promise<ApprovalAnswer> {
+  return ask({ kind: 'connect', client: who.client, tool: 'connect', userAgent: who.userAgent, callId: who.callId }, signal);
 }
 
 // ── Escritas do agente ──
