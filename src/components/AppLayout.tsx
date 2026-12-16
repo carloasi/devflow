@@ -306,6 +306,9 @@ function getResponseSize(response: ApiResponse): number {
   const headers = response.headers || {};
   const contentLength = (headers as any)['content-length'] ?? (headers as any)['Content-Length'];
   if (contentLength && !isNaN(Number(contentLength))) return Number(contentLength);
+  // rawBody é o texto como o servidor mandou — JSON.stringify(parsedBody) reescreve
+  // número (99.90 vira 99.9) e subestimava o tamanho (ver lib/responseText.ts).
+  if (typeof response.rawBody === 'string') return new TextEncoder().encode(response.rawBody).length;
   const body = response.parsedBody;
   if (body == null) return 0;
   const text = typeof body === 'string' ? body : JSON.stringify(body);
