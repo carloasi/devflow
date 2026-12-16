@@ -238,6 +238,10 @@ function Side({ label, entry, redact, onOpen }: {
 }) {
   const o = entry?.outcome
   const error = o?.errorMessage ?? o?.scriptError
+  // Pulado mas com motivo de falha (teste do pre-request, scriptError): mostra
+  // o Status e o erro também, senão a mensagem sumia atrás de "Skipped by the
+  // script" — stepRan é false nos dois casos (ver runPairCompare.ts).
+  const ran = stepRan(entry) || (!!entry && hasFailureReason(entry))
   return (
     <div className="min-w-0 rounded-md border border-pm-border px-2.5 py-1.5 text-[11px]">
       <div className="flex items-center gap-2">
@@ -253,11 +257,11 @@ function Side({ label, entry, redact, onOpen }: {
           </button>
         )}
       </div>
-      {stepRan(entry) ? (
+      {ran ? (
         <>
           <div className="text-pm-text">
-            <Status entry={entry} /> · {entry.outcome.responseTime} ms
-            {entry.outcome.tests.length > 0 && <> · {entry.outcome.tests.filter(t => t.passed).length}/{entry.outcome.tests.length} tests</>}
+            <Status entry={entry} /> · {entry!.outcome!.responseTime} ms
+            {entry!.outcome!.tests.length > 0 && <> · {entry!.outcome!.tests.filter(t => t.passed).length}/{entry!.outcome!.tests.length} tests</>}
           </div>
           {error && <div className="mt-0.5 break-words text-[#ff7b7b]">{redact(error)}</div>}
         </>
