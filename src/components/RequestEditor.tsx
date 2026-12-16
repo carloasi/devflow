@@ -326,7 +326,11 @@ export function RequestEditor({
 
     if (!varName) return true;
 
-    const existingIndex = activeEnv.values.findIndex(v => v.key === varName && v.enabled);
+    // A habilitada recebe o valor; sem nenhuma, a primeira desabilitada com
+    // essa key reativa, em vez de criar uma duplicata (mesma regra de sempre
+    // — ver lib/envWrite).
+    const enabledIndex = activeEnv.values.findIndex(v => v.key === varName && v.enabled);
+    const existingIndex = enabledIndex !== -1 ? enabledIndex : activeEnv.values.findIndex(v => v.key === varName);
     if (existingIndex === -1) {
       const newValue: EnvironmentValue = {
         id: crypto.randomUUID(),
@@ -337,18 +341,23 @@ export function RequestEditor({
       };
       updateEnvironment({ ...activeEnv, values: [...activeEnv.values, newValue] });
       toast.success(`Variable "${varName}" created in "${activeEnv.name}".`);
-    } else if (kvMatch) {
-      // Variável já existe e a seleção era um par "chave": valor — atualiza
-      // o valor pro que acabou de ser selecionado (em vez de manter o valor
-      // antigo intocado), guardando o valor anterior no histórico.
+    } else {
       const existing = activeEnv.values[existingIndex];
-      if (existing.value !== initialValue) {
-        recordPreviousVariableValue(varName, existing.value);
-        const updatedValues = activeEnv.values.map((v, i) =>
-          i === existingIndex ? { ...v, value: initialValue } : v
-        );
+      if (kvMatch) {
+        // Variável já existe e a seleção era um par "chave": valor — atualiza
+        // o valor pro que acabou de ser selecionado (em vez de manter o valor
+        // antigo intocado), guardando o valor anterior no histórico.
+        if (existing.value !== initialValue || !existing.enabled) {
+          recordPreviousVariableValue(varName, existing.value);
+          const updatedValues = activeEnv.values.map((v, i) =>
+            i === existingIndex ? { ...v, value: initialValue, enabled: true } : v
+          );
+          updateEnvironment({ ...activeEnv, values: updatedValues });
+          toast.success(`Variable "${varName}" updated in "${activeEnv.name}".`);
+        }
+      } else if (!existing.enabled) {
+        const updatedValues = activeEnv.values.map((v, i) => (i === existingIndex ? { ...v, enabled: true } : v));
         updateEnvironment({ ...activeEnv, values: updatedValues });
-        toast.success(`Variable "${varName}" updated in "${activeEnv.name}".`);
       }
     }
 

@@ -599,7 +599,11 @@ export default function HttpBodyEditor({
       return true;
     }
 
-    const existingIndex = activeEnv.values.findIndex(v => v.key === picked.name && v.enabled);
+    // A habilitada recebe o valor; sem nenhuma, a primeira desabilitada com
+    // essa key reativa, em vez de criar uma duplicata (mesma regra de sempre
+    // — ver lib/envWrite).
+    const enabledIndex = activeEnv.values.findIndex(v => v.key === picked.name && v.enabled);
+    const existingIndex = enabledIndex !== -1 ? enabledIndex : activeEnv.values.findIndex(v => v.key === picked.name);
     if (existingIndex === -1) {
       const newValue: EnvironmentValue = {
         id: crypto.randomUUID(),
@@ -609,15 +613,23 @@ export default function HttpBodyEditor({
         enabled: true,
       };
       updateEnvironment({ ...activeEnv, values: [...activeEnv.values, newValue] });
-    } else if (picked.value !== null && activeEnv.values[existingIndex].value !== picked.value) {
-      // Já existe — fica com o valor que acabou de ser selecionado, e o
-      // anterior vai pro histórico (ver "Show history" no popover).
-      const value = picked.value;
-      recordPreviousVariableValue(picked.name, activeEnv.values[existingIndex].value);
-      updateEnvironment({
-        ...activeEnv,
-        values: activeEnv.values.map((v, i) => (i === existingIndex ? { ...v, value } : v)),
-      });
+    } else {
+      const existing = activeEnv.values[existingIndex];
+      if (picked.value !== null && existing.value !== picked.value) {
+        // Já existe — fica com o valor que acabou de ser selecionado, e o
+        // anterior vai pro histórico (ver "Show history" no popover).
+        const value = picked.value;
+        recordPreviousVariableValue(picked.name, existing.value);
+        updateEnvironment({
+          ...activeEnv,
+          values: activeEnv.values.map((v, i) => (i === existingIndex ? { ...v, value, enabled: true } : v)),
+        });
+      } else if (!existing.enabled) {
+        updateEnvironment({
+          ...activeEnv,
+          values: activeEnv.values.map((v, i) => (i === existingIndex ? { ...v, enabled: true } : v)),
+        });
+      }
     }
 
     ed.executeEdits('create-variable-from-selection', [{ range: selection, text: picked.replacement }]);
