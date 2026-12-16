@@ -1258,6 +1258,7 @@ export default function AppLayout() {
   const [panelSizes, setPanelSizes] = useState<Record<string, number>>({});
   const RESPONSE_LAYOUT_STORAGE_KEY = 'postman_clone_response_layout';
   const [responseLayout, setResponseLayout] = useState<'bottom' | 'side'>('bottom');
+  const [confirmClearResponse, setConfirmClearResponse] = useState(false);
   const [tabSessions, setTabSessions] = useState<TabSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   // Tab Group -> Flow: enquanto não-null, a sidebar entra em "modo escolher
@@ -1412,6 +1413,9 @@ const aiDebugResult = activeRequestState.debugResult;
   useEffect(() => { environmentsRef.current = environments; }, [environments]);
   useEffect(() => { markersRef.current = markers; }, [markers]);
   useEffect(() => { activeTabIdRef.current = activeTabId; }, [activeTabId]);
+  // Troca de aba não pode deixar um "Clear?" pendente — senão um clique na
+  // aba nova, sem querer no mesmo lugar, apaga a resposta dela.
+  useEffect(() => { setConfirmClearResponse(false); }, [activeTabId]);
   useEffect(() => { selectedEnvIdRef.current = selectedEnvId; }, [selectedEnvId]);
 
 
@@ -3907,6 +3911,7 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
 const handleClearResponseBody = useCallback(() => {
   if (!activeTab?.response) return;
   updateActiveTab({ response: null, responseTime: 0, testResults: [] });
+  setConfirmClearResponse(false);
 }, [activeTab, updateActiveTab]);
 
 const handleLoadResponseFromHistory = useCallback((entry: ResponseHistoryEntry) => {
@@ -7546,13 +7551,33 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
 
               </>)}
 
-              <button
-                onClick={handleClearResponseBody}
-                title="Clear response"
-                className="h-6 w-6 flex items-center justify-center rounded-md text-pm-text-muted hover:text-pm-text hover:bg-pm-hover transition-colors cursor-pointer"
-              >
-                <Trash2 size={13} />
-              </button>
+              {confirmClearResponse ? (
+                <span className="flex items-center gap-1 text-[10px] text-pm-text-muted">
+                  Clear?
+                  <button
+                    type="button"
+                    onClick={handleClearResponseBody}
+                    className="rounded bg-rose-500/80 px-1.5 py-0.5 font-semibold text-white hover:bg-rose-500 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearResponse(false)}
+                    className="rounded px-1.5 py-0.5 hover:bg-pm-hover hover:text-pm-text cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </span>
+              ) : (
+                <button
+                  onClick={() => setConfirmClearResponse(true)}
+                  title="Clear response"
+                  className="h-6 w-6 flex items-center justify-center rounded-md text-pm-text-muted hover:text-pm-text hover:bg-pm-hover transition-colors cursor-pointer"
+                >
+                  <Trash2 size={13} />
+                </button>
+              )}
 
               {!omittedBody && (
               <button
