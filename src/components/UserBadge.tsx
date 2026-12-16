@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { Settings, LogOut, Copy, Check, ChevronDown, ImagePlus, RotateCcw } from "lucide-react";
@@ -91,8 +91,11 @@ export default function UserBadge({ onOpenSettings }: UserBadgeProps) {
     })();
   }, []);
 
-  // Posiciona o menu abaixo do badge, alinhado à direita
-  useEffect(() => {
+  // Posiciona o menu abaixo do badge, alinhado à direita. useLayoutEffect, não
+  // useEffect: antes o menu nascia em top:0/left:0 (estado inicial) e só
+  // pulava pra posição certa no frame seguinte — com a animação de entrada já
+  // tocando ali, o menu visualmente "vinha deslizando" do canto da tela.
+  useLayoutEffect(() => {
     if (!menuOpen || !badgeRef.current) return;
     const rect = badgeRef.current.getBoundingClientRect();
     setMenuPos({
@@ -183,9 +186,18 @@ export default function UserBadge({ onOpenSettings }: UserBadgeProps) {
       // PNG, não JPEG: o avatar é pequeno, e o JPEG a 128px deixa artefato
       // visível em imagem com texto ou linhas finas.
       const dataUrl = canvas.toDataURL("image/png");
-      localStorage.setItem(CUSTOM_PHOTO_KEY, dataUrl);
       setCustomPhoto(dataUrl);
-      setMenuOpen(false);
+      // Cota cheia é erro de ARMAZENAR, não de ler a imagem — mesma regra do
+      // handlePickPreset: o avatar troca na tela de qualquer forma, só não
+      // sobrevive ao restart. Fora do try acima: um erro aqui não pode cair
+      // no catch de "não deu pra ler o arquivo". O menu só fecha quando salvou
+      // (senão o aviso de cota cheia fecharia junto com ele).
+      if (!safeSetItem(CUSTOM_PHOTO_KEY, dataUrl)) {
+        setAvatarError("Not enough local storage to remember this avatar.");
+      } else {
+        setAvatarError(null);
+        setMenuOpen(false);
+      }
     } catch (err) {
       setAvatarError("Could not read that image.");
       console.error("Erro ao processar avatar:", err);
