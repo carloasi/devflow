@@ -490,6 +490,22 @@ function postmanDescription(value: unknown): string | undefined {
   return clean || undefined;
 }
 
+// O arquivo é editável à mão no repositório (ver comentário logo abaixo em
+// convertPostmanItem sobre markers/markerNotes) — um "null" perdido numa
+// lista de itens não pode derrubar o import inteiro com uma exceção; pula só
+// esse item, com aviso.
+function convertPostmanItems(list: any[], warnings: string[], inheritedAuth?: unknown): CollectionItem[] {
+  const items: CollectionItem[] = [];
+  list.forEach((raw, index) => {
+    if (!raw || typeof raw !== 'object') {
+      warnings.push(`Item ${index + 1} is empty or malformed and was skipped.`);
+      return;
+    }
+    items.push(convertPostmanItem(raw, warnings, inheritedAuth));
+  });
+  return items;
+}
+
 function convertPostmanItem(raw: any, warnings: string[], inheritedAuth?: unknown): CollectionItem {
   // Pasta = tem "item" (mesmo vazio) e não tem "request". Antes só contava
   // como pasta se tivesse filhos, e uma pasta vazia virava request sem URL.
@@ -535,7 +551,7 @@ function convertPostmanItem(raw: any, warnings: string[], inheritedAuth?: unknow
       ...(description ? { description } : {}),
       ...(markers.length ? { markers } : {}),
       ...(noteEntries.length ? { markerNotes } : {}),
-      item:    (raw.item as any[]).map(child => convertPostmanItem(child, warnings, folderAuth)),
+      item:    convertPostmanItems(raw.item as any[], warnings, folderAuth),
       method:  undefined,
       request: undefined,
     } as unknown as CollectionItem;
@@ -573,7 +589,12 @@ function convertPostmanItem(raw: any, warnings: string[], inheritedAuth?: unknow
 // ─── Conversor: ambiente Postman → EnvironmentItem ────────────────────────────
 
 function convertPostmanEnvironment(raw: any): EnvironmentItem {
-  const values: EnvVariable[] = ((raw.values ?? raw.variables ?? []) as any[]).map(
+  // Mesma razão do guard em parseCollectionsArray: arquivo editável à mão,
+  // um "null" aqui (environment ou variável) não pode quebrar o import.
+  raw = raw && typeof raw === 'object' ? raw : {};
+  const values: EnvVariable[] = ((raw.values ?? raw.variables ?? []) as any[])
+    .filter((v): v is Record<string, unknown> => !!v && typeof v === 'object')
+    .map(
     (v: any) => ({
       key:     String(v.key   ?? v.name  ?? ''),
       value:   String(v.value ?? ''),
@@ -596,11 +617,22 @@ function convertPostmanEnvironment(raw: any): EnvironmentItem {
 // ─── Decide se o item já é CollectionItem interno ou precisa conversão ─────────
 
 function parseCollectionsArray(arr: any[], warnings: string[]): CollectionItem[] {
-  return arr.map(item =>
-    item.type === 'folder' || item.type === 'request'
-      ? (item as CollectionItem)
-      : convertPostmanItem(item, warnings)
-  );
+  // O arquivo é editável à mão no repositório (ver comentário em
+  // convertPostmanItem) — um "null" perdido no array não pode derrubar o
+  // import inteiro com uma exceção; pula só esse item, com aviso.
+  const items: CollectionItem[] = [];
+  arr.forEach((item, index) => {
+    if (!item || typeof item !== 'object') {
+      warnings.push(`Item ${index + 1} is empty or malformed and was skipped.`);
+      return;
+    }
+    items.push(
+      item.type === 'folder' || item.type === 'request'
+        ? (item as CollectionItem)
+        : convertPostmanItem(item, warnings)
+    );
+  });
+  return items;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -670,7 +702,7 @@ export function parsePostmanImport(raw: unknown): ImportResult {
       const infoDescription = postmanDescription(info['description']);
       // Auth definida na collection vale pra toda request que herda.
       const collectionAuth = ownAuth(col['auth']);
-      collections = items.map(item => convertPostmanItem(item, warnings, collectionAuth));
+      collections = convertPostmanItems(items, warnings, collectionAuth);
       summary     = `Collection "${String(info['name'] ?? 'unnamed')}" — ${collections.length} item(s).`;
       return {
         collections, environments: null, summary, warnings,
@@ -695,7 +727,7 @@ export function parsePostmanImport(raw: unknown): ImportResult {
     // ── 4. Array puro ─────────────────────────────────────────────────────────
     if (Array.isArray(raw)) {
       const first = (raw as any[])[0];
-      if (first !== undefined && 'values' in first && 'name' in first) {
+      if (first && typeof first === 'object' && 'values' in first && 'name' in first) {
         environments = (raw as any[]).map(convertPostmanEnvironment);
         summary      = `${environments.length} environment(s) imported.`;
       } else {

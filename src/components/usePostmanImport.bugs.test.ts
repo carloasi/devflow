@@ -86,3 +86,24 @@ describe('import Postman: o que o DevFlow não suporta vira aviso', () => {
     expect(text).toMatch(/collection.*script/i);
   });
 });
+
+describe('import Postman: elemento null no array não derruba o import inteiro', () => {
+  it('pula o item null da collection e avisa, importando o resto', () => {
+    const result = parsePostmanImport(collection([
+      null,
+      { name: 'R', request: { url: 'https://x' } },
+    ]));
+    expect(result.collections).toHaveLength(1);
+    expect(result.collections![0].name).toBe('R');
+    expect(result.warnings.join('\n')).toMatch(/Item 1.*skipped/);
+  });
+
+  it('array puro com null no meio: environments e collections, nenhum quebra', () => {
+    const asEnvs = parsePostmanImport([{ name: 'E', values: [] }, null]);
+    expect(asEnvs.environments).toHaveLength(2);
+    expect(asEnvs.environments![1].name).toBe('Unnamed Environment');
+
+    const asCollections = parsePostmanImport([null, { type: 'request', name: 'R' }] as unknown[]);
+    expect(asCollections.collections).toHaveLength(1);
+  });
+});
