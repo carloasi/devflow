@@ -10,6 +10,7 @@ import { outcomeFailed } from './runVerdict';
 //
 // Deliberadamente estreito. Só conta como transitório:
 // - a request não chegou a responder (rede, timeout, conexão recusada);
+// - 429 — limite de requisições, com o Retry-After dizendo quanto esperar;
 // - 502 / 503 / 504 — o gateway não conseguiu falar com o serviço.
 // Um 500, um 400 (mesmo Navitaire.Request.Failed) ou um teste que falhou NÃO
 // são refeitos: o serviço respondeu, e repetir um pagamento que talvez tenha
