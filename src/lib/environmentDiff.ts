@@ -170,6 +170,14 @@ export function applyEnvironmentChanges(
     values.forEach((v, i) => {
       if (v.key && v.enabled && !localIndex.has(v.key)) localIndex.set(v.key, i);
     });
+    // Sem nenhuma habilitada, a primeira entrada com a key (mesmo
+    // desabilitada) reativa — mesma regra de lib/envWrite. Sem este
+    // fallback, uma "added" que já existe localmente só desabilitada virava
+    // uma segunda entrada da mesma key em vez de reativar a arquivada.
+    const anyIndex = new Map<string, number>();
+    values.forEach((v, i) => {
+      if (v.key && !anyIndex.has(v.key)) anyIndex.set(v.key, i);
+    });
 
     const valueFor = (key: string, fallback: string) => {
       const edited = overrides[nodeId(envId, key)]?.value;
@@ -178,7 +186,7 @@ export function applyEnvironmentChanges(
 
     for (const [key, remoteValue] of remoteValues) {
       if (!selected.has(nodeId(envId, key))) continue;
-      const at = localIndex.get(key);
+      const at = localIndex.get(key) ?? anyIndex.get(key);
       const next = valueFor(key, String(remoteValue.value ?? ''));
       if (at === undefined) {
         values.push({ ...remoteValue, id: crypto.randomUUID(), value: next, enabled: true });
@@ -189,6 +197,7 @@ export function applyEnvironmentChanges(
           value: next,
           description: remoteValue.description ?? values[at].description,
           type: remoteValue.type ?? values[at].type,
+          enabled: true,
         };
       }
     }

@@ -120,6 +120,17 @@ describe('applyEnvironmentChanges', () => {
     expect(valueOf(result, 'urlUser')).toBe('remoto');
   });
 
+  // Só desabilitada entra como "added" no diff (nenhuma habilitada bate); sem o
+  // fallback pra qualquer entrada da key, aceitar criava uma SEGUNDA entrada
+  // em vez de reativar a arquivada.
+  it('aceitar uma "added" que já existe só desabilitada reativa em vez de duplicar', () => {
+    const soArquivada = [env('e1', '5by5', [v('apiKey', 'arquivado', { enabled: false, id: 'arq' })])];
+    const comNova = [env('e1', '5by5', [v('apiKey', 'novo')])];
+    const result = applyEnvironmentChanges(soArquivada, comNova, new Set(['e1:apiKey']));
+    expect(result[0].values.filter(x => x.key === 'apiKey')).toHaveLength(1);
+    expect(valueOf(result, 'apiKey')).toBe('novo');
+  });
+
   it('preserva o id local da entrada alterada', () => {
     const result = applyEnvironmentChanges(local, remote, new Set(['e1:urlUser']));
     expect(result[0].values.find(x => x.key === 'urlUser')?.id).toBe('urlUser-id');
