@@ -101,6 +101,7 @@ export default function HttpBodyEditor({
   const [tempVarValue, setTempVarValue] = useState('');
   const [originalTokenValue, setOriginalTokenValue] = useState<string | undefined>(undefined);
   const [showHistory, setShowHistory] = useState(false);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   // Sessão de popover aberto: começa sempre escondido, mesmo reabrindo a
   // mesma variável secret de novo.
   const [revealedEditing, setRevealedEditing] = useState(false);
@@ -363,6 +364,7 @@ export default function HttpBodyEditor({
   const handleClearHistory = useCallback(() => {
     if (!editingKey || !activeEnv) return;
     clearVariableValueHistory(editingKey);
+    setConfirmClearHistory(false);
   }, [editingKey, activeEnv, clearVariableValueHistory]);
 
   const openEditorForKey = useCallback((key: string, clientX: number, clientY: number, offset?: number) => {
@@ -391,6 +393,7 @@ export default function HttpBodyEditor({
     setOriginalTokenValue(getPreviousVariableValue(key) ?? initialValue);
     setCopiedHistoryIndex(null);
     setShowHistory(false);
+    setConfirmClearHistory(false);
     setRevealedEditing(false);
   }, [activeEnv, activeValues, seedPreviousVariableValueIfMissing, getPreviousVariableValue]);
 
@@ -421,6 +424,7 @@ export default function HttpBodyEditor({
       hasEditedInSessionRef.current = false;
       setOriginalTokenValue(getPreviousVariableValue(key) ?? newValue);
       setShowHistory(false);
+      setConfirmClearHistory(false);
     }
   }, [activeEnv, activeValues, editingKey, updateEnvironment, getPreviousVariableValue]);
 
@@ -1504,17 +1508,35 @@ export default function HttpBodyEditor({
                       )}
                     </button>
 
-                    {showHistory && (
+                    {showHistory && (confirmClearHistory ? (
+                      <span className="flex items-center gap-1 text-[10px] text-pm-text-muted">
+                        Clear all?
+                        <button
+                          type="button"
+                          onClick={handleClearHistory}
+                          className="rounded bg-rose-500/80 px-1.5 py-0.5 font-semibold text-white hover:bg-rose-500 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearHistory(false)}
+                          className="rounded px-1.5 py-0.5 hover:bg-pm-hover hover:text-pm-text cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </span>
+                    ) : (
                       <button
                         type="button"
-                        onClick={handleClearHistory}
+                        onClick={() => setConfirmClearHistory(true)}
                         title="Clear this variable's whole history"
                         className="flex items-center gap-1 px-1 py-0.5 rounded text-[10px] text-pm-text-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                       >
                         <Trash2 size={10} />
                         Clear all
                       </button>
-                    )}
+                    ))}
                   </div>
 
                   <div

@@ -116,6 +116,7 @@ export const UrlInputWithVariables: React.FC<UrlInputProps> = ({
   const [suggestionQuery, setSuggestionQuery]     = useState('');
   const [suggestionIndex, setSuggestionIndex]     = useState(0);
   const [showHistory, setShowHistory] = useState(false);
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   // Sessão de popover aberto: começa sempre escondido, mesmo reabrindo a
   // mesma variável secret de novo.
   const [revealedEditing, setRevealedEditing] = useState(false);
@@ -362,6 +363,7 @@ const handleSelectDuplicate = (key: string, index: number) => {
     hasEditedInSessionRef.current = false;
     setOriginalTokenValue(getPreviousVariableValue(key) ?? newValue);
     setShowHistory(false);
+    setConfirmClearHistory(false);
   }
 };
 
@@ -439,6 +441,7 @@ const openTokenEditor = (
 
   setCopiedHistoryIndex(null);
   setShowHistory(false);
+  setConfirmClearHistory(false);
   setRevealedEditing(false);
 };
 
@@ -554,6 +557,7 @@ const handleRemoveHistoryValue = useCallback((histValue: string) => {
 const handleClearHistory = useCallback(() => {
   if (!editingToken || editingToken.type !== 'env' || !activeEnv) return;
   clearVariableValueHistory(editingToken.key);
+  setConfirmClearHistory(false);
 }, [editingToken, activeEnv, clearVariableValueHistory]);
 
 // Últimas atualizações da variável (mais recente primeiro, no máximo 5) —
@@ -1331,17 +1335,35 @@ useLayoutEffect(() => {
                   {/* Limpar tudo só aparece com o histórico aberto: fechado,
                       o clique erraria o alvo (o botão de expandir é logo ao
                       lado) e apagaria sem o usuário ver o que perdeu. */}
-                  {showHistory && canEditHistory && (
+                  {showHistory && canEditHistory && (confirmClearHistory ? (
+                    <span className="flex items-center gap-1 text-[10px] text-pm-text-muted">
+                      Clear all?
+                      <button
+                        type="button"
+                        onClick={handleClearHistory}
+                        className="rounded bg-rose-500/80 px-1.5 py-0.5 font-semibold text-white hover:bg-rose-500 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearHistory(false)}
+                        className="rounded px-1.5 py-0.5 hover:bg-pm-hover hover:text-pm-text cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </span>
+                  ) : (
                     <button
                       type="button"
-                      onClick={handleClearHistory}
+                      onClick={() => setConfirmClearHistory(true)}
                       title="Clear this variable's whole history"
                       className="flex items-center gap-1 px-1 py-0.5 rounded text-[10px] text-pm-text-muted hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                     >
                       <Trash2 size={10} />
                       Clear all
                     </button>
-                  )}
+                  ))}
                 </div>
 
                 <div
