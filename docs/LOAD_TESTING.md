@@ -20,8 +20,8 @@ Chosen at the top of the panel:
   iterations of the flow, then stopping.
 - **Ramp (stages)** — a sequence of stages, each one a target VU count and how
   long to hold or climb to it. For gradual ramp-up, a plateau and ramp-down.
-  Stage VUs and duration are editable; adding, removing and reordering stages
-  is not supported yet.
+  Stages can be added, removed, and their VUs and duration edited; reordering
+  them is not supported yet.
 
 Engine limits: **2,000 VUs**, **3,600 s** per run, **100,000 iterations per
 VU**, **20 ramp stages**, **30 requests** in a flow, **10 thresholds**.
