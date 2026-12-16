@@ -153,7 +153,46 @@ describe('scanTree', () => {
       req('r1', 'x', { headers: [{ key: 'Authorization', value: 'Bearer abc123xyz', enabled: true }] }),
     ]);
     expect(found).toHaveLength(1);
-    expect(found[0].location).toEqual({ type: 'header', key: 'Authorization' });
+    expect(found[0].location).toEqual({ type: 'header', key: 'Authorization', index: 0 });
+  });
+
+  // Antes, dois headers com o mesmo nome e valores diferentes: achar só pelo
+  // nome fazia a 1ª extração sobrescrever os dois, e a 2ª decisão era pulada
+  // (lia de volta "{{...}}" e achava que já estava resolvido) — o segundo
+  // segredo se perdia sem nunca virar variável.
+  it('dois headers com o mesmo nome e valores diferentes viram achados distintos', () => {
+    const found = scanTree([
+      req('r1', 'x', {
+        headers: [
+          { key: 'X-Api-Key', value: 'valor-antigo-123', enabled: false },
+          { key: 'X-Api-Key', value: 'valor-novo-456789', enabled: true },
+        ],
+      }),
+    ]);
+    expect(found).toHaveLength(2);
+    expect(found.map(f => f.location)).toEqual([
+      { type: 'header', key: 'X-Api-Key', index: 0 },
+      { type: 'header', key: 'X-Api-Key', index: 1 },
+    ]);
+
+    const applied = applySecretActions(
+      [req('r1', 'x', { headers: [
+        { key: 'X-Api-Key', value: 'valor-antigo-123', enabled: false },
+        { key: 'X-Api-Key', value: 'valor-novo-456789', enabled: true },
+      ] })],
+      [
+        { finding: found[0], action: { type: 'extract', variable: 'apiKey' } },
+        { finding: found[1], action: { type: 'extract', variable: 'apiKey' } },
+      ]
+    );
+    const headers = applied.roots[0].request!.headers!;
+    expect(headers[0].value).not.toBe(headers[1].value);
+    expect(applied.variables).toEqual(
+      expect.arrayContaining([
+        { key: 'apiKey', value: 'valor-antigo-123' },
+        { key: 'apiKey2', value: 'valor-novo-456789' },
+      ])
+    );
   });
 
   // Redigir todo header tiraria Content-Type e Accept sem ganhar segurança.

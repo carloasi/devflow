@@ -51,10 +51,13 @@ export interface SecretFinding {
   location:
     | { type: 'auth'; field: 'token' | 'password' | 'value' }
     | { type: 'oauth2'; key: string }
-    | { type: 'header'; key: string }
+    // index: a ocorrência entre os headers com esse NOME (0, 1, 2...) — dois
+    // headers podem ter o mesmo nome (um novo, um antigo desabilitado) com
+    // valores diferentes; achar só pelo nome misturava os dois.
+    | { type: 'header'; key: string; index: number }
     // Header da RESPOSTA salva num Example — diferente de `header` (que é da
     // request): mora em `item.example.headers`, não em `item.request.headers`.
-    | { type: 'exampleHeader'; key: string };
+    | { type: 'exampleHeader'; key: string; index: number };
   /** O valor mascarado — o original nunca sai daqui. */
   preview: string;
   /** Só para JWT: expirou? `null` quando não dá pra ler o `exp`. */
@@ -77,8 +80,9 @@ export interface SecretFinding {
  * e o índice na lista muda quando um achado some depois de corrigido.
  */
 export function findingKey(f: Pick<SecretFinding, 'requestId' | 'location'>): string {
-  const where = f.location.type === 'auth' ? f.location.field : f.location.key;
-  return `${f.requestId}::${f.location.type}::${where}`;
+  const loc = f.location;
+  const where = loc.type === 'auth' ? loc.field : loc.type === 'oauth2' ? loc.key : `${loc.key}#${loc.index}`;
+  return `${f.requestId}::${loc.type}::${where}`;
 }
 
 export function isVarReference(value: string): boolean {
@@ -246,9 +250,14 @@ function scanRequest(item: CollectionItem, path: string[]): SecretFinding[] {
     }
   }
 
+  const seen = new Map<string, number>();
   for (const header of req.headers ?? []) {
+    const index = seen.get(header.key) ?? 0;
+    seen.set(header.key, index + 1);
     if (!SECRET_KEY_REGEX.test(header.key) || !isLiteral(header.value)) continue;
-    out.push(buildFinding(item, path, 'header', { type: 'header', key: header.key }, header.value, header.key));
+    out.push(
+      buildFinding(item, path, 'header', { type: 'header', key: header.key, index }, header.value, header.key)
+    );
   }
 
   return out;
@@ -264,10 +273,20 @@ function scanRequest(item: CollectionItem, path: string[]): SecretFinding[] {
  */
 function scanExampleHeaders(item: CollectionItem, path: string[]): SecretFinding[] {
   const out: SecretFinding[] = [];
+  const seen = new Map<string, number>();
   for (const header of item.example?.headers ?? []) {
+    const index = seen.get(header.key) ?? 0;
+    seen.set(header.key, index + 1);
     if (!SECRET_KEY_REGEX.test(header.key) || !isLiteral(header.value)) continue;
     out.push(
-      buildFinding(item, path, 'header', { type: 'exampleHeader', key: header.key }, header.value, header.key)
+      buildFinding(
+        item,
+        path,
+        'header',
+        { type: 'exampleHeader', key: header.key, index },
+        header.value,
+        header.key
+      )
     );
   }
   return out;
@@ -371,9 +390,23 @@ function pickVariableName(base: string, value: string, taken: Map<string, string
   }
 }
 
+/** A ocorrência `index` (0-based) entre os itens com esse `key`, ou -1. */
+function nthWithKey<T extends { key: string }>(list: T[], key: string, index: number): number {
+  let count = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].key === key) {
+      if (count === index) return i;
+      count++;
+    }
+  }
+  return -1;
+}
+
 function readAt(item: CollectionItem, location: SecretFinding['location']): string {
   if (location.type === 'exampleHeader') {
-    return item.example?.headers?.find(h => h.key === location.key)?.value ?? '';
+    const headers = item.example?.headers ?? [];
+    const i = nthWithKey(headers, location.key, location.index);
+    return i === -1 ? '' : headers[i].value;
   }
 
   const req = item.request;
@@ -382,7 +415,9 @@ function readAt(item: CollectionItem, location: SecretFinding['location']): stri
   if (location.type === 'oauth2') {
     return req.auth?.oauth2?.find(e => e.key === location.key)?.value ?? '';
   }
-  return req.headers?.find(h => h.key === location.key)?.value ?? '';
+  const headers = req.headers ?? [];
+  const i = nthWithKey(headers, location.key, location.index);
+  return i === -1 ? '' : headers[i].value;
 }
 
 function writeAt(
@@ -392,11 +427,13 @@ function writeAt(
 ): CollectionItem {
   if (location.type === 'exampleHeader') {
     if (!item.example) return item;
+    const i = nthWithKey(item.example.headers, location.key, location.index);
+    if (i === -1) return item;
     return {
       ...item,
       example: {
         ...item.example,
-        headers: item.example.headers.map(h => (h.key === location.key ? { ...h, value: next } : h)),
+        headers: item.example.headers.map((h, idx) => (idx === i ? { ...h, value: next } : h)),
       },
     };
   }
@@ -423,11 +460,14 @@ function writeAt(
     };
   }
 
+  const headers = req.headers ?? [];
+  const i = nthWithKey(headers, location.key, location.index);
+  if (i === -1) return item;
   return {
     ...item,
     request: {
       ...req,
-      headers: (req.headers ?? []).map(h => (h.key === location.key ? { ...h, value: next } : h)),
+      headers: headers.map((h, idx) => (idx === i ? { ...h, value: next } : h)),
     },
   };
 }
