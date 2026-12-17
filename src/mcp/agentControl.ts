@@ -164,6 +164,16 @@ function descendantIds(node: CollectionItem | undefined): string[] {
   return out;
 }
 
+/** Nível de `id` na árvore (raiz = 0), ou -1 se não está nela. */
+function depthOf(tree: CollectionItem[], id: string, depth = 0): number {
+  for (const item of tree) {
+    if (item.id === id) return depth;
+    const inside = item.item?.length ? depthOf(item.item, id, depth + 1) : -1;
+    if (inside !== -1) return inside;
+  }
+  return -1;
+}
+
 /** Volta os itens da entrada para como estavam antes dela, sobre a árvore atual. */
 export function undoEntry(current: CollectionItem[], entry: JournalEntry): UndoResult {
   const now = signatures(current);
@@ -173,10 +183,16 @@ export function undoEntry(current: CollectionItem[], entry: JournalEntry): UndoR
   const reverted: string[] = [];
   const skipped: string[] = [];
   const isFolder = (id: string) => (findNode(entry.after, id) ?? findNode(entry.before, id))?.type === 'folder';
-  // Requests primeiro; pastas depois, das mais fundas pras de cima.
+  // Requests primeiro; pastas depois, das mais fundas pras de cima — pelo
+  // nível (não pela quantidade de descendentes: uma pasta movida pode ter
+  // poucos descendentes e ainda assim precisar sair antes dos dois pais,
+  // senão o pai que a recebeu é visto com "algo mudou dentro" e pulado à
+  // toa). Nível maior entre antes e depois: uma pasta movida pra mais raso
+  // ainda sai antes de onde ela estava.
+  const depth = (id: string) => Math.max(depthOf(entry.before, id), depthOf(entry.after, id));
   const ordered = [
     ...entry.affected.filter(id => !isFolder(id)),
-    ...entry.affected.filter(isFolder).sort((a, b) => descendantIds(findNode(entry.after, b)).length - descendantIds(findNode(entry.after, a)).length),
+    ...entry.affected.filter(isFolder).sort((a, b) => depth(b) - depth(a)),
   ];
   for (const id of ordered) {
     if (now.get(id) !== afterSig.get(id)) {

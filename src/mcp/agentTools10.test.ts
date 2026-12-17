@@ -201,6 +201,15 @@ describe('diário e desfazer', () => {
     const a = (partial.tree[0].item ?? []).find(i => i.id === 'a')!;
     expect(a.request!.url).toBe('/mexido-depois');
   });
+
+  it('desfazer move_item de subpasta não deixa a pasta de destino como "pulada" à toa', () => {
+    const beforeMove = [folder('p1', 'P1', [folder('m', 'M', [req('r', 'R')])]), folder('p2', 'P2', [])];
+    const afterMove = [folder('p1', 'P1', []), folder('p2', 'P2', [folder('m', 'M', [req('r', 'R')])])];
+    const moveEntry: JournalEntry = { callId: '8', tool: 'move_item', client: 's', at: 1, before: beforeMove, after: afterMove, affected: affectedIds(beforeMove, afterMove) };
+    const undo = undoEntry(afterMove, moveEntry);
+    expect(undo.tree).toEqual(beforeMove);
+    expect(undo.skipped).toEqual([]);
+  });
 });
 
 describe('permissões', () => {
