@@ -258,26 +258,30 @@ export function validateFlow(
     for (const name of consumes) {
       const first = producedBy.get(name);
       if (pre.has(name) || (first !== undefined && first < index)) continue;
-      if (env.has(name)) {
-        // Existe no environment, mas vazia (credencial, URL não preenchida): antes passava
-        // no check e só falhava no run ("Invalid URL", 401). Só o nome, nunca o valor.
-        if (emptyInEnv.has(name) && first === undefined) {
-          empty.add(name);
-          problems.push({
-            level: 'warning',
-            code: 'empty-variable',
-            variable: name,
-            message: `{{${name}}} exists in the environment but is empty, and no step sets it — the user has to fill it in DevFlow.`,
-          });
-        }
-        continue;
-      }
+      // Vazia no environment não é "disponível": um produtor mais à frente
+      // deste MESMO flow continua um erro de ordem (antes o env.has sozinho
+      // fazia o check sair calado — e só falhava no run, muito depois).
+      const emptyNow = env.has(name) && emptyInEnv.has(name);
+      if (env.has(name) && !emptyNow) continue;
       if (first !== undefined && first >= index) {
         problems.push({
           level: 'error',
           code: 'produced-later',
           variable: name,
           message: `{{${name}}} is only produced by step ${first + 1} ("${steps[first].name}"), after this one.`,
+        });
+        continue;
+      }
+      if (emptyNow) {
+        // Existe no environment, mas vazia (credencial, URL não preenchida) e
+        // nenhum passo a produz: só falhava no run ("Invalid URL", 401). Só o
+        // nome, nunca o valor.
+        empty.add(name);
+        problems.push({
+          level: 'warning',
+          code: 'empty-variable',
+          variable: name,
+          message: `{{${name}}} exists in the environment but is empty, and no step sets it — the user has to fill it in DevFlow.`,
         });
         continue;
       }

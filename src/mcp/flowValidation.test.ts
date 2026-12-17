@@ -43,6 +43,23 @@ describe('validateFlow', () => {
     expect(codes(r, 0)).toEqual(['produced-later:recordLocator']);
   });
 
+  it('variável vazia no environment, mas produzida só depois: ainda é produced-later', () => {
+    const r = validateFlow(
+      [step('01', { body: '{"k":"{{recordLocator}}"}', bodyType: 'raw' }), step('02', post('pm.environment.set("recordLocator", 1);'))],
+      ['baseUrl', 'recordLocator'],
+      { emptyEnvNames: ['recordLocator'] }
+    );
+    expect(codes(r, 0)).toEqual(['produced-later:recordLocator']);
+  });
+
+  it('variável com valor de verdade no environment, mesmo produzida depois: ok', () => {
+    const r = validateFlow(
+      [step('01', { body: '{"k":"{{recordLocator}}"}', bodyType: 'raw' }), step('02', post('pm.environment.set("recordLocator", 1);'))],
+      ['baseUrl', 'recordLocator']
+    );
+    expect(codes(r, 0)).toEqual([]);
+  });
+
   it('o que o pre-request grava vale no próprio passo; body "none" não conta', () => {
     const r = validateFlow(
       [
