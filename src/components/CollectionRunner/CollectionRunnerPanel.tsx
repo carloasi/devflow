@@ -62,6 +62,8 @@ import { RunAgainInDialog, type RerunStep } from './RunAgainInDialog'
 import { RunComparePanel } from './RunComparePanel'
 import { buildWaterfall, formatDuration } from './runWaterfall'
 import { collectRunVariables } from './runVariables'
+import { RunVariablesTable } from './RunVariablesTable'
+import { RunVariablesDialog } from './RunVariablesDialog'
 import { MissingVariablesDialog } from '@/components/MissingVariablesDialog'
 import { checkMissingVariables, variablesSetBefore } from '@/lib/missingVariables'
 import { popoverSide, type PopoverSide } from '@/lib/popoverSide'
@@ -542,6 +544,9 @@ export function CollectionRunnerPanel({
   // do teclado (↑↓ Enter).
   // (resultFilter e resultQuery ficam lá em cima, com a troca de pasta.)
   const [showVariables, setShowVariables] = useState(false)
+  // Modal de fim de run, com a mesma tabela — pedido separado do toggle
+  // acima (que fica no topo da lista, nem sempre visível quando o run acaba).
+  const [showVariablesModal, setShowVariablesModal] = useState(false)
   const [focusedEntryId, setFocusedEntryId] = useState<string | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   // Pasta com flows dentro (subpastas do primeiro nível): agrupa o resultado
@@ -2400,8 +2405,8 @@ export function CollectionRunnerPanel({
   }, [flowStats])
 
   const runVariables = useMemo(
-    () => (showVariables ? collectRunVariables(entries, dataSet?.columns) : []),
-    [entries, showVariables, dataSet]
+    () => (showVariables || showVariablesModal ? collectRunVariables(entries, dataSet?.columns) : []),
+    [entries, showVariables, showVariablesModal, dataSet]
   )
 
   // Refaz só o que falhou: com tabela, as linhas que falharam; sem, a partir
@@ -3410,50 +3415,7 @@ export function CollectionRunnerPanel({
             )}
             {showVariables && entries.length > 0 && (
               <div className="shrink-0 max-h-56 overflow-y-auto border-b border-pm-border px-4 py-2">
-                {runVariables.length === 0 ? (
-                  <p className="text-[11px] text-pm-text-muted">No variables used or set in this run.</p>
-                ) : (
-                  <table className="w-full text-[11px]">
-                    <thead className="text-pm-text-muted">
-                      <tr>
-                        <th className="text-left font-normal pb-1">Variable</th>
-                        <th className="text-left font-normal pb-1">Value set in the run</th>
-                        <th className="text-left font-normal pb-1">Set by</th>
-                        <th className="text-left font-normal pb-1">Used by</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {runVariables.map(v => (
-                        <tr key={v.key} className="border-t border-pm-border/40 align-top">
-                          <td className="py-1 pr-2 font-mono text-pm-text">{v.key}</td>
-                          <td className="py-1 pr-2 font-mono text-pm-text-secondary max-w-[180px] truncate" title={v.value}>
-                            {v.removed ? <span className="text-pm-text-muted">removed</span> : v.value ?? <span className="text-pm-text-muted">—</span>}
-                          </td>
-                          <td className="py-1 pr-2">
-                            {v.setBy ? (
-                              <span className="text-pm-text-secondary">{v.setBy}{v.setCount > 1 ? ` (×${v.setCount})` : ''}</span>
-                            ) : v.fromData ? (
-                              <span
-                                title="A column of the data file: each case uses the value of its row"
-                                className="rounded bg-violet-500/15 px-1.5 py-px text-[10px] font-semibold text-violet-300"
-                              >
-                                from data file
-                              </span>
-                            ) : (
-                              <span
-                                title="No step of this run sets it: the value comes from the environment — it may be left over from an earlier run"
-                                className="rounded bg-amber-500/15 px-1.5 py-px text-[10px] font-semibold text-amber-400"
-                              >
-                                from environment
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-1 text-pm-text-muted">{v.usedBy.length ? v.usedBy.join(', ') : '—'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
+                <RunVariablesTable variables={runVariables} />
               </div>
             )}
 
@@ -5083,6 +5045,15 @@ export function CollectionRunnerPanel({
                     </button>
                   )}
                   {!running && summary.done > 0 && (
+                    <button
+                      onClick={() => setShowVariablesModal(true)}
+                      title="Every variable of this run: who set it, who used it, its value (secrets hidden)"
+                      className="flex items-center gap-1 whitespace-nowrap text-pm-text-muted hover:text-pm-text transition-colors cursor-pointer"
+                    >
+                      <Braces size={11} /> Variables
+                    </button>
+                  )}
+                  {!running && summary.done > 0 && (
                     <ReportsMenu
                       items={[
                         {
@@ -5181,6 +5152,12 @@ export function CollectionRunnerPanel({
       </DialogContent>
       {/* Dentro do Dialog do Runner: um Dialog irmão, fora dele, ficaria
           atrás do painel (modal={false} não sobe camada). */}
+      <RunVariablesDialog
+        open={open && showVariablesModal}
+        title={item?.name ?? 'Run'}
+        variables={runVariables}
+        onClose={() => setShowVariablesModal(false)}
+      />
       <MissingVariablesDialog
         open={open && checkVarsMode !== null}
         title={item?.name ?? 'Run'}
