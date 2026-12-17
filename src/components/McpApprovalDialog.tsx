@@ -65,7 +65,11 @@ function ConnectToast({ prompt }: { prompt: ApprovalPrompt }) {
         {prompt.userAgent && (
           <code className="rounded-md border border-pm-border bg-pm-bg px-2.5 py-2 text-[11.5px] break-all">{prompt.userAgent}</code>
         )}
-        {prompt.callId && <p className="text-[11px] text-pm-text-muted break-words">{t.connectLog(prompt.callId)}</p>}
+        {prompt.callId && (
+          <p className="text-[11px] text-pm-text-muted break-words">
+            {t.connectLog([prompt.callId, ...(prompt.extraCallIds ?? [])])}
+          </p>
+        )}
         <p className="text-[11.5px] text-pm-text-secondary leading-relaxed">{t.connectText}</p>
       </div>
 

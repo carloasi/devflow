@@ -64,10 +64,33 @@ export function forgetOrigin(origin: string) {
   update({ ...current(), origins: current().origins.filter(o => o !== origin) });
 }
 
+/** Identifica a fonte de uma conexão: mesmo cliente e User-Agent — não a
+ *  sessão (que muda a cada conexão nova, mesmo do mesmo app). */
+function connectionKey(client: string, userAgent?: string): string {
+  return `${client}|${userAgent ?? ''}`;
+}
+
+/** Fontes já aprovadas NESTA sessão do DevFlow (não sobrevive a fechar o
+ *  app — diferente dos endereços liberados "para sempre", que são visíveis
+ *  e removíveis em Settings; aqui não tem como desfazer, então fica só até
+ *  fechar). */
+const approvedConnections = new Set<string>();
+/** Uma pergunta de conexão em voo por fonte: enquanto o usuário não
+ *  respondeu, clientes MCP tentam de novo (retry do `initialize`, `claude mcp
+ *  list`, várias sessões abertas ao mesmo tempo) — sem isto, cada tentativa
+ *  abria o próprio cartão, e aprovar o primeiro não fechava os outros. */
+const askingConnection = new Map<string, Promise<ApprovalAnswer>>();
+/** O id do cartão em aberto de cada fonte — pra anexar o callId de quem
+ *  chegou depois (ver approveConnection). */
+const askingConnectionPromptId = new Map<string, number>();
+
 /** Só pra testes: relê o storage. */
 export function resetApprovals() {
   saved = null;
   queue = [];
+  approvedConnections.clear();
+  askingConnection.clear();
+  askingConnectionPromptId.clear();
   emit();
 }
 
@@ -101,6 +124,10 @@ export interface ApprovalPrompt {
   userAgent?: string;
   /** kind 'connect': o mesmo número que vai pro registro de Atividade (ver McpActivityLog). */
   callId?: string;
+  /** kind 'connect': outras chamadas da MESMA fonte que chegaram enquanto esta
+   *  ainda esperava resposta (ver approveConnection) — a resposta vale pra
+   *  todas, não só pra `callId`. */
+  extraCallIds?: string[];
 }
 
 type Pending = ApprovalPrompt & { answer: (answer: ApprovalAnswer) => void };
@@ -205,7 +232,39 @@ export function approveConnection(
   who: { client: string; userAgent?: string; callId?: string },
   signal?: AbortSignal
 ): Promise<ApprovalAnswer> {
-  return ask({ kind: 'connect', client: who.client, tool: 'connect', userAgent: who.userAgent, callId: who.callId }, signal);
+  const key = connectionKey(who.client, who.userAgent);
+  // Já aprovada antes (nesta sessão do DevFlow): a próxima conexão da MESMA
+  // fonte (cliente + User-Agent) não pergunta de novo — só uma sessão nova
+  // mesmo, sem relação com a de agora (ver sessionKey, que já troca a cada
+  // "initialize").
+  if (approvedConnections.has(key)) return Promise.resolve('once');
+  // Uma só pergunta por fonte: uma segunda conexão chegando enquanto a
+  // primeira ainda está no ar espera a MESMA resposta, em vez de abrir outro
+  // cartão igual — mas o callId dela entra no cartão (extraCallIds), pra
+  // Activity mostrar que esse "sim" também valeu pra ela.
+  const asking = askingConnection.get(key);
+  if (asking) {
+    const promptId = askingConnectionPromptId.get(key);
+    if (promptId !== undefined && who.callId) {
+      queue = queue.map(p => (p.id === promptId ? { ...p, extraCallIds: [...(p.extraCallIds ?? []), who.callId!] } : p));
+      emit();
+    }
+    return asking;
+  }
+  const basePromise = ask({ kind: 'connect', client: who.client, tool: 'connect', userAgent: who.userAgent, callId: who.callId }, signal);
+  // ask() grava na queue de forma síncrona antes de devolver a promise.
+  const promptId = queue[queue.length - 1]?.id;
+  if (promptId !== undefined) askingConnectionPromptId.set(key, promptId);
+  const promise = basePromise.then(answer => {
+    if (answer !== 'deny') approvedConnections.add(key);
+    return answer;
+  });
+  askingConnection.set(key, promise);
+  promise.finally(() => {
+    askingConnection.delete(key);
+    askingConnectionPromptId.delete(key);
+  });
+  return promise;
 }
 
 // ── Escritas do agente ──

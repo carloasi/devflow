@@ -183,6 +183,49 @@ describe('conexão de um agente novo', () => {
     await answerNext('deny')
     expect(await asking).toBe('deny')
   })
+
+  it('aprovada uma vez, a próxima conexão da mesma fonte não pergunta de novo', async () => {
+    const first = approveConnection({ client: 'Claude Code', userAgent: 'claude-code/2.1.0' })
+    await answerNext('once')
+    await first
+
+    expect(await approveConnection({ client: 'Claude Code', userAgent: 'claude-code/2.1.0' })).toBe('once')
+    expect(currentPrompt()).toBeNull()
+  })
+
+  it('User-Agent diferente é outra fonte: pergunta de novo', async () => {
+    const first = approveConnection({ client: 'Claude Code', userAgent: 'claude-code/2.1.0' })
+    await answerNext('once')
+    await first
+
+    const asking = approveConnection({ client: 'Claude Code', userAgent: 'claude-code/3.0.0' })
+    expect(await answerNext('once')).toMatchObject({ client: 'Claude Code', userAgent: 'claude-code/3.0.0' })
+    expect(await asking).toBe('once')
+  })
+
+  it('negada não é lembrada: a próxima conexão pergunta de novo', async () => {
+    const first = approveConnection({ client: 'Mystery client' })
+    await answerNext('deny')
+    await first
+
+    const asking = approveConnection({ client: 'Mystery client' })
+    expect(await answerNext('deny')).toMatchObject({ client: 'Mystery client' })
+    expect(await asking).toBe('deny')
+  })
+
+  it('duas conexões da mesma fonte chegando juntas: só uma pergunta, as duas saem aprovadas', async () => {
+    const a = approveConnection({ client: 'Claude Code', userAgent: 'claude-code/2.1.0', callId: '10' })
+    const b = approveConnection({ client: 'Claude Code', userAgent: 'claude-code/2.1.0', callId: '11' })
+
+    await vi.waitFor(() => expect(currentPrompt()?.extraCallIds).toEqual(['11']))
+    expect(currentPrompt()).toMatchObject({ callId: '10', extraCallIds: ['11'] })
+
+    answerPrompt(currentPrompt()!.id, 'once')
+    expect(currentPrompt()).toBeNull()
+
+    expect(await a).toBe('once')
+    expect(await b).toBe('once')
+  })
 })
 
 describe('credencial mantida e endereço trocado', () => {
