@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Bot, Bug, Database, Globe, Languages, Palette, Puzzle, Shield, SlidersHorizontal, X } from 'lucide-react';
+import { Bot, Bug, Database, Globe, Keyboard, Languages, Palette, Puzzle, Shield, SlidersHorizontal, X } from 'lucide-react';
 import { SecuritySettingsSection } from './SecuritySettingsSection';
 import { DataSettingsSection } from './DataSettingsSection';
 import type { CollectionItem } from '@/app/types/CollectionItem';
@@ -12,6 +12,7 @@ import { NetworkSettingsSection } from './NetworkSettingsSection';
 import { McpSettingsSection } from './McpSettingsSection';
 import { ExtensionsSettingsSection } from './ExtensionsSettingsSection';
 import { AdvancedSettingsSection } from './AdvancedSettingsSection';
+import { ShortcutsSettingsSection } from './ShortcutsSettingsSection';
 import { useSyncDiffStrings } from '@/lib/i18n/syncDiffStrings';
 import { UseMcpServerResult } from '@/mcp/useMcpServer';
 import { UseExtensionHostResult } from '@/extensions/useExtensionHost';
@@ -43,7 +44,7 @@ interface SettingsModalProps {
   onReplaceAllFromGitHub?: () => Promise<void>;
 }
 
-export type SectionId = 'appearance' | 'language' | 'security' | 'network' | 'mcp' | 'extensions' | 'data' | 'advanced' | 'report';
+export type SectionId = 'appearance' | 'language' | 'security' | 'network' | 'mcp' | 'extensions' | 'data' | 'shortcuts' | 'advanced' | 'report';
 
 const LAST_SECTION_KEY = 'devflow_settings_section';
 
@@ -85,6 +86,7 @@ export function SettingsModal({ isOpen, onClose, requestedSection, mcp, extensio
       ? [{ id: 'extensions' as const, label: 'Extensions', icon: <Puzzle size={14} />, render: () => <ExtensionsSettingsSection host={extensionHost} /> }]
       : []),
     { id: 'data', label: 'Data', icon: <Database size={14} />, render: () => <DataSettingsSection /> },
+    { id: 'shortcuts', label: 'Shortcuts', icon: <Keyboard size={14} />, render: () => <ShortcutsSettingsSection /> },
     {
       id: 'advanced',
       label: syncText.scAdvanced,

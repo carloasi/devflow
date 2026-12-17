@@ -15,6 +15,9 @@ use secure_storage::{save_secret, get_secret, delete_secret};
 mod user_photo;
 use user_photo::get_windows_user_photo;
 
+mod screen_recorder;
+use screen_recorder::{discard_recording, pause_screen_recording, save_recording, start_screen_recording, stop_screen_recording, RecorderState};
+
 mod load_test;
 use load_test::{load_test_flow_vus_in_use, start_load_test, stop_load_test, LoadTestRegistry};
 
@@ -1229,6 +1232,7 @@ pub fn run() {
         .manage(CookieJarState::default())
         .manage(RunCookieJarState::default())
         .manage(HttpCancelRegistry::default())
+        .manage(RecorderState::default())
         .invoke_handler(tauri::generate_handler![
             make_http_request,
             cancel_http_request,
@@ -1293,6 +1297,11 @@ pub fn run() {
             grpc_stream_send,
             grpc_stream_end,
             grpc_stream_cancel,
+            start_screen_recording,
+            pause_screen_recording,
+            stop_screen_recording,
+            save_recording,
+            discard_recording,
         ])
         .setup(|app| {
             #[cfg(debug_assertions)]

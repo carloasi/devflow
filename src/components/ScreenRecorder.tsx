@@ -1,0 +1,517 @@
+'use client';
+
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { save } from '@tauri-apps/plugin-dialog';
+import { dirname, join } from '@tauri-apps/api/path';
+import { currentMonitor, type Monitor } from '@tauri-apps/api/window';
+import { listen } from '@tauri-apps/api/event';
+import { normalizeRect, scaleRect } from './ScreenshotScrim';
+import { DEFAULT_SCRIM_SHORTCUTS, loadScrimShortcuts, matchesCombo, type ScrimShortcuts } from '@/lib/scrimShortcuts';
+import { loadDefaultVideoFolder, saveDefaultVideoFolder } from '@/lib/scrimVideoFolder';
+import { loadVideoQuality } from '@/lib/scrimVideoQuality';
+
+// ─────────────────────────────────────────────────────────────────────────
+// F9 → "Gravar vídeo": arrasta pra escolher a região da tela (igual o Print
+// Scrim), depois grava só aquela área da janela do DevFlow direto em MP4, via
+// comandos Rust (Windows Graphics Capture + Media Foundation, screen_recorder.rs
+// no backend). Sem getDisplayMedia/MediaRecorder: não aparece a caixa do
+// Windows perguntando qual janela/tela compartilhar, e o MP4 sai nativo, sem
+// depender do WebView2 saber codificar isso. Grava direto num arquivo
+// temporário (o VideoEncoder precisa do caminho de saída já no início) e só
+// pergunta onde salvar DEPOIS de parar — move o temporário pro destino
+// escolhido (save_recording) ou descarta (discard_recording) se cancelar.
+//
+// onClose/onError vêm do AppLayout como closures novas a cada render dele —
+// por isso nenhum efeito aqui depende delas (só refs, atualizadas a cada
+// render sem precisar de efeito pra isso): clicar em qualquer coisa que
+// faça o AppLayout re-renderizar (ex. selecionar um item na árvore) não pode
+// reiniciar o efeito de gravação e encerrar o vídeo no meio.
+// ─────────────────────────────────────────────────────────────────────────
+
+export interface ScreenRecorderProps {
+  onClose: () => void;
+  onError?: (message: string) => void;
+}
+
+type Phase = 'choosing-source' | 'selecting' | 'selecting-region' | 'starting' | 'recording' | 'paused' | 'stopping' | 'saving' | 'done' | 'error';
+type CaptureMode = 'window' | 'fullScreen';
+type RegionArg = { x: number; y: number; width: number; height: number };
+type BarWindow = { close: () => Promise<void>; emit: (event: string, payload?: unknown) => Promise<void> };
+type RegionWindow = { close: () => Promise<void> };
+
+interface Point {
+  x: number;
+  y: number;
+}
+
+function timestampForFileName(): string {
+  return new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+}
+
+export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
+  const onCloseRef = useRef(onClose);
+  const onErrorRef = useRef(onError);
+  onCloseRef.current = onClose;
+  onErrorRef.current = onError;
+
+  const [phase, setPhase] = useState<Phase>('choosing-source');
+  const [start, setStart] = useState<Point | null>(null);
+  const [current, setCurrent] = useState<Point | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const [shortcuts, setShortcuts] = useState<ScrimShortcuts>(DEFAULT_SCRIM_SHORTCUTS);
+  // A barrinha (janela separada) falhou ao abrir: sem ela o usuário fica sem
+  // controle nenhum pra pausar/parar fora do atalho de teclado (que exige
+  // foco no DevFlow) — nesse caso mostra um fallback mínimo na própria
+  // janela principal em vez de renderizar null durante a gravação.
+  const [barFailed, setBarFailed] = useState(false);
+
+  const rect = start && current ? normalizeRect(start, current) : null;
+
+  const startRef = useRef(0);
+  const totalPausedRef = useRef(0);
+  const pausedSinceRef = useRef<number | null>(null);
+  const recordingRef = useRef(false);
+  const tempPathRef = useRef<string | null>(null);
+  const barWindowRef = useRef<BarWindow | null>(null);
+  const togglePauseRef = useRef<() => void>(() => {});
+  const handleStopRef = useRef<() => void>(() => {});
+  const regionWindowRef = useRef<RegionWindow | null>(null);
+  const regionMonitorRef = useRef<{ x: number; y: number } | null>(null);
+  const onRegionSelectedRef = useRef<(r: RegionArg) => void>(() => {});
+  const onRegionCancelRef = useRef<() => void>(() => {});
+  // Monitor "ativo" (onde o DevFlow estava focado) pego assim que o usuário
+  // escolhe a fonte, ANTES de abrir o overlay de seleção de área — que rouba
+  // o foco. Reaproveitado por openBarWindow pra decidir onde pôr a barrinha;
+  // sem isso, perguntar de novo "qual é o monitor atual" só depois de fechar
+  // o overlay podia pegar o monitor errado (foco ainda voltando pro DevFlow).
+  const activeMonitorRef = useRef<Monitor | null>(null);
+
+  useEffect(() => {
+    void loadScrimShortcuts().then(setShortcuts);
+  }, []);
+
+  // Barrinha de controle: janela separada (recorder-bar/page.tsx) em vez de
+  // um overlay dentro da própria janela do DevFlow, pra dar pra arrastar e,
+  // com contentProtected na criação, não aparecer no vídeo gravado (um
+  // overlay de DOM normal apareceria, já que faz parte do que é renderizado
+  // na tela). Aberta só enquanto grava (fecha em stop/erro/desmontagem).
+  const closeBarWindow = () => {
+    const win = barWindowRef.current;
+    barWindowRef.current = null;
+    if (win) void win.close().catch(() => {});
+  };
+
+  // Devolve se a barrinha realmente abriu (tauri://created) — falso em erro
+  // ou se, depois de 2s, nem criou nem deu erro (trata como falha também,
+  // pra sempre cair no fallback em vez de deixar a gravação sem controle).
+  const openBarWindow = async (): Promise<boolean> => {
+    const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+    const label = `recorder-bar-${Date.now()}`;
+    const width = 160;
+    const height = 44;
+    let position: { x: number; y: number } | null = null;
+    const monitor = activeMonitorRef.current;
+    if (monitor) {
+      const { position: workPosPhysical, size: workSizePhysical } = monitor.workArea;
+      const workPosLogical = workPosPhysical.toLogical(monitor.scaleFactor);
+      const workSizeLogical = workSizePhysical.toLogical(monitor.scaleFactor);
+      position = { x: Math.round(workPosLogical.x + (workSizeLogical.width - width) / 2), y: Math.round(workPosLogical.y + 12) };
+    }
+    const win = new WebviewWindow(label, {
+      url: '/recorder-bar',
+      width,
+      height,
+      minWidth: width,
+      minHeight: height,
+      resizable: false,
+      decorations: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      shadow: false,
+      focus: false,
+      contentProtected: true,
+      ...(position ? { x: position.x, y: position.y } : { center: true }),
+    });
+    barWindowRef.current = win;
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const settle = (ok: boolean) => { if (!settled) { settled = true; resolve(ok); } };
+      win.once('tauri://created', () => settle(true));
+      win.once('tauri://error', (e) => { console.error('Gravação de tela: falha ao abrir a barrinha', e); settle(false); });
+      setTimeout(() => settle(true), 2000);
+    });
+  };
+
+  // Overlay de seleção de área pro modo "Tela toda" (recorder-region/page.tsx):
+  // janela transparente cobrindo o monitor inteiro (não só a área útil —
+  // a gravação inclui a barra de tarefas), pra arrastar fora da janela do
+  // DevFlow também. Fecha sozinha? Não — quem fecha é sempre a principal,
+  // tanto numa seleção válida quanto no cancelamento (Esc) ou se o usuário
+  // fechar essa janela na marra (Alt+F4 — daí o onRegionCancel reaproveitado
+  // no tauri://destroyed).
+  const closeRegionWindow = () => {
+    const win = regionWindowRef.current;
+    regionWindowRef.current = null;
+    if (win) void win.close().catch(() => {});
+  };
+
+  const openRegionSelectWindow = async () => {
+    const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+    const monitor = await currentMonitor();
+    if (!monitor) throw new Error('Monitor do DevFlow não encontrado.');
+    regionMonitorRef.current = { x: monitor.position.x, y: monitor.position.y };
+    const posLogical = monitor.position.toLogical(monitor.scaleFactor);
+    const sizeLogical = monitor.size.toLogical(monitor.scaleFactor);
+    const label = `recorder-region-${Date.now()}`;
+    const win = new WebviewWindow(label, {
+      url: '/recorder-region',
+      x: posLogical.x,
+      y: posLogical.y,
+      width: sizeLogical.width,
+      height: sizeLogical.height,
+      resizable: false,
+      decorations: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      shadow: false,
+      transparent: true,
+      focus: true,
+      contentProtected: true,
+    });
+    win.once('tauri://error', (e) => console.error('Gravação de tela: falha ao abrir a seleção de área', e));
+    win.once('tauri://destroyed', () => {
+      if (regionWindowRef.current) { regionWindowRef.current = null; onRegionCancelRef.current(); }
+    });
+    regionWindowRef.current = win;
+  };
+
+  // Escuta os cliques de pausar/parar da barrinha — via refs (não pelos
+  // handlers direto), senão o listener (deps: []) ficaria preso na closure
+  // da primeira renderização, com phase ainda 'choosing-source'.
+  useEffect(() => {
+    const unlistenPause = listen('recorder-bar:pause', () => togglePauseRef.current());
+    const unlistenStop = listen('recorder-bar:stop', () => handleStopRef.current());
+    return () => {
+      void unlistenPause.then(f => f());
+      void unlistenStop.then(f => f());
+    };
+  }, []);
+
+  // Mesma ideia pro overlay de seleção de área no modo "Tela toda"
+  // (recorder-region/page.tsx): área escolhida ou Esc chegam por evento.
+  useEffect(() => {
+    const unlistenSelected = listen<RegionArg>('recorder-region:selected', (e) => onRegionSelectedRef.current(e.payload));
+    const unlistenCancel = listen('recorder-region:cancel', () => onRegionCancelRef.current());
+    return () => {
+      void unlistenSelected.then(f => f());
+      void unlistenCancel.then(f => f());
+    };
+  }, []);
+
+  // Só desmonta de verdade quando o componente some da árvore (ScrimMode
+  // deixa de ser 'video'), nunca por re-render do pai — por isso deps: [].
+  useEffect(() => {
+    return () => {
+      closeBarWindow();
+      closeRegionWindow();
+      if (recordingRef.current) {
+        recordingRef.current = false;
+        void invoke('stop_screen_recording')
+          .then(path => { void invoke('discard_recording', { tempPath: path }).catch(() => {}); })
+          .catch(() => {});
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (phase !== 'recording') return;
+    const id = setInterval(() => setElapsedMs(Date.now() - startRef.current - totalPausedRef.current), 250);
+    return () => clearInterval(id);
+  }, [phase]);
+
+  // Mantém a barrinha (janela separada) com o tempo/estado atual.
+  useEffect(() => {
+    const win = barWindowRef.current;
+    if (!win || (phase !== 'recording' && phase !== 'paused')) return;
+    const seconds = Math.floor(elapsedMs / 1000);
+    void win.emit('recorder-bar:state', {
+      phase,
+      mm: String(Math.floor(seconds / 60)).padStart(2, '0'),
+      ss: String(seconds % 60).padStart(2, '0'),
+      pauseHint: `${phase === 'recording' ? 'Pausar' : 'Retomar'} (${shortcuts.pause})`,
+      stopHint: `Parar e salvar (${shortcuts.cancel})`,
+    }).catch(() => {});
+  }, [phase, elapsedMs, shortcuts]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // Escape sempre cancela (saída de emergência), além do atalho
+      // configurável — padrão também é Escape.
+      const isCancel = e.key === 'Escape' || matchesCombo(e, shortcuts.cancel);
+      if (isCancel && (phase === 'choosing-source' || phase === 'selecting' || phase === 'selecting-region' || phase === 'starting')) { onCloseRef.current(); return; }
+      if (isCancel && (phase === 'recording' || phase === 'paused')) { void handleStop(); return; }
+      if (matchesCombo(e, shortcuts.pause) && (phase === 'recording' || phase === 'paused')) {
+        e.preventDefault();
+        void togglePause();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, shortcuts]);
+
+  // ── Fase 1: escolher a região (igual o Print Scrim) ────────────────────
+  const handleMouseDown = (e: ReactMouseEvent) => {
+    if (phase !== 'selecting') return;
+    setStart({ x: e.clientX, y: e.clientY });
+    setCurrent({ x: e.clientX, y: e.clientY });
+  };
+
+  const handleMouseMove = (e: ReactMouseEvent) => {
+    if (phase !== 'selecting' || !start) return;
+    setCurrent({ x: e.clientX, y: e.clientY });
+  };
+
+  const handleMouseUp = () => {
+    if (phase !== 'selecting') return;
+    if (!rect || rect.w < 8 || rect.h < 8) {
+      setStart(null);
+      setCurrent(null);
+      return;
+    }
+    const scale = window.devicePixelRatio || 1;
+    const physical = scaleRect(rect, scale, scale);
+    void beginRecording('window', { x: physical.x, y: physical.y, width: physical.w, height: physical.h });
+  };
+
+  // Escolha inicial: janela do DevFlow (com seleção de região, igual o Print
+  // Scrim), a tela toda sem recorte (mostra o que estiver na frente do
+  // DevFlow também) ou uma área dessa tela toda — nesse caso a seleção não
+  // pode ser o overlay de DOM de dentro do DevFlow (só enxerga a própria
+  // janela do app), então abre uma janela transparente cobrindo o monitor
+  // inteiro (recorder-region/page.tsx) só pra arrastar.
+  const chooseSource = (mode: CaptureMode, pickRegion?: boolean) => {
+    // Pega o monitor ATUAL (DevFlow ainda com foco) antes de qualquer coisa
+    // async rolar — em especial antes de abrir o overlay de seleção de área,
+    // que rouba o foco; currentMonitor() depois disso podia devolver o
+    // monitor errado pra barrinha.
+    void currentMonitor()
+      .then((m) => { activeMonitorRef.current = m; })
+      .catch((e) => console.error('Gravação de tela: não foi possível identificar o monitor atual', e));
+    if (mode === 'window') { setPhase('selecting'); return; }
+    if (!pickRegion) { void beginRecording('fullScreen'); return; }
+    onRegionSelectedRef.current = (region) => {
+      const origin = regionMonitorRef.current;
+      closeRegionWindow();
+      if (!origin) return;
+      void beginRecording('fullScreen', { x: region.x - origin.x, y: region.y - origin.y, width: region.width, height: region.height });
+    };
+    onRegionCancelRef.current = () => { closeRegionWindow(); onCloseRef.current(); };
+    setPhase('selecting-region');
+    openRegionSelectWindow().catch((e) => {
+      console.error('Gravação de tela: falha ao abrir a seleção de área', e);
+      setError('Não deu pra abrir a seleção de área.');
+      setPhase('error');
+    });
+  };
+
+  const beginRecording = async (mode: CaptureMode, region?: RegionArg) => {
+    setPhase('starting');
+    try {
+      const quality = await loadVideoQuality();
+      const tempPath = await invoke<string>('start_screen_recording', { mode, region, quality });
+      tempPathRef.current = tempPath;
+      recordingRef.current = true;
+      startRef.current = Date.now();
+      const barOk = await openBarWindow();
+      setBarFailed(!barOk);
+      if (!barOk) {
+        closeBarWindow();
+        try { onErrorRef.current?.('A barrinha de controle da gravação não abriu — use os botões aqui mesmo pra pausar/parar.'); } catch { /* nada a fazer */ }
+      }
+      setPhase('recording');
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('Gravação de tela: falha ao iniciar', e);
+      closeBarWindow();
+      setError(`Não deu pra começar a gravar: ${message}`);
+      setPhase('error');
+      try { onErrorRef.current?.(`Falha ao iniciar a gravação: ${message}`); } catch { /* nada a fazer */ }
+    }
+  };
+
+  const togglePause = async () => {
+    if (phase === 'recording') {
+      setPhase('paused');
+      pausedSinceRef.current = Date.now();
+      try {
+        await invoke('pause_screen_recording', { paused: true });
+      } catch (e) {
+        console.error('Gravação de tela: falha ao pausar', e);
+      }
+    } else if (phase === 'paused') {
+      if (pausedSinceRef.current !== null) {
+        totalPausedRef.current += Date.now() - pausedSinceRef.current;
+        pausedSinceRef.current = null;
+      }
+      setPhase('recording');
+      try {
+        await invoke('pause_screen_recording', { paused: false });
+      } catch (e) {
+        console.error('Gravação de tela: falha ao retomar', e);
+      }
+    }
+  };
+
+  const handleStop = async () => {
+    setPhase('stopping');
+    recordingRef.current = false;
+    closeBarWindow();
+    try {
+      const tempPath = await invoke<string>('stop_screen_recording');
+      tempPathRef.current = tempPath;
+
+      // Pasta padrão já definida (Settings → Shortcuts, ou escolhida numa
+      // gravação anterior): salva direto ali, sem perguntar de novo.
+      const fileName = `devflow-${timestampForFileName()}.mp4`;
+      const defaultFolder = await loadDefaultVideoFolder();
+      let destPath: string | null = defaultFolder ? await join(defaultFolder, fileName) : null;
+
+      if (!destPath) {
+        setPhase('saving');
+        destPath = await save({ defaultPath: fileName, filters: [{ name: 'MP4', extensions: ['mp4'] }] });
+        if (destPath) {
+          // Primeira vez: a pasta escolhida agora vira o padrão.
+          await saveDefaultVideoFolder(await dirname(destPath));
+        }
+      }
+
+      if (!destPath) {
+        await invoke('discard_recording', { tempPath }).catch(() => {});
+        onCloseRef.current();
+        return;
+      }
+      await invoke('save_recording', { tempPath, destPath });
+      setPhase('done');
+      setTimeout(() => onCloseRef.current(), 1200);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('Gravação de tela: falha ao parar/salvar', e);
+      setError(`Não deu pra finalizar o vídeo: ${message}`);
+      setPhase('error');
+      try { onErrorRef.current?.(`Falha ao finalizar a gravação: ${message}`); } catch { /* nada a fazer */ }
+    }
+  };
+
+  togglePauseRef.current = () => void togglePause();
+  handleStopRef.current = () => void handleStop();
+
+  if (phase === 'choosing-source') {
+    return (
+      <div
+        className="fixed inset-0 z-[20000] flex items-center justify-center bg-black/40"
+        onClick={() => onCloseRef.current()}
+      >
+        <div
+          onClick={e => e.stopPropagation()}
+          className="flex items-center gap-2 rounded-md border border-pm-border bg-pm-surface p-3 shadow-xl"
+        >
+          <button
+            onClick={() => chooseSource('window')}
+            className="flex flex-col items-start gap-0.5 rounded px-3 py-2 text-left text-[13px] font-medium text-pm-text hover:bg-pm-hover"
+          >
+            Janela do DevFlow
+            <span className="text-[11px] font-normal text-pm-text-muted">Deixa escolher a área, igual o print</span>
+          </button>
+          <button
+            onClick={() => chooseSource('fullScreen')}
+            className="flex flex-col items-start gap-0.5 rounded px-3 py-2 text-left text-[13px] font-medium text-pm-text hover:bg-pm-hover"
+          >
+            Tela toda
+            <span className="text-[11px] font-normal text-pm-text-muted">Mostra o que estiver na frente do DevFlow também</span>
+          </button>
+          <button
+            onClick={() => chooseSource('fullScreen', true)}
+            className="flex flex-col items-start gap-0.5 rounded px-3 py-2 text-left text-[13px] font-medium text-pm-text hover:bg-pm-hover"
+          >
+            Área da tela
+            <span className="text-[11px] font-normal text-pm-text-muted">Arrasta pra escolher o tamanho, em qualquer lugar da tela</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'selecting') {
+    return (
+      <div
+        className="fixed inset-0 select-none"
+        style={{ zIndex: 20000, cursor: 'crosshair' }}
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+      >
+        <div
+          className="absolute border border-pm-accent"
+          style={
+            rect
+              ? { left: rect.x, top: rect.y, width: rect.w, height: rect.h, boxShadow: '0 0 0 9999px rgba(0,0,0,0.45)' }
+              : { inset: 0, boxShadow: 'none', background: 'rgba(0,0,0,0.25)' }
+          }
+        />
+        <p className="absolute left-1/2 top-4 -translate-x-1/2 rounded-md border border-pm-border bg-pm-surface px-3 py-2 text-[12px] text-pm-text-secondary shadow-lg">
+          Arraste pra escolher a área a gravar... {shortcuts.cancel} cancela.
+        </p>
+      </div>
+    );
+  }
+
+  // 'selecting-region': quem mostra a seleção é a janela separada
+  // (recorder-region/page.tsx) cobrindo o monitor — nada pra desenhar aqui
+  // (e desenhar algo region aqui duplicaria o escurecido por cima do
+  // DevFlow). 'starting'/'recording'/'paused': já estão sendo capturados
+  // (ou quase), então qualquer coisa desenhada na própria janela do DevFlow
+  // apareceria no vídeo — é a barrinha (janela separada, com
+  // contentProtected) que mostra tempo/pausar/parar nessas fases.
+  if (phase === 'selecting-region' || phase === 'starting') return null;
+  if ((phase === 'recording' || phase === 'paused') && !barFailed) return null;
+
+  // Fallback: a barrinha não abriu, então mostra os controles aqui mesmo —
+  // ainda que isso signifique que eles apareçam no vídeo — já que não ter
+  // controle nenhum pra parar a gravação é bem pior.
+  if (phase === 'recording' || phase === 'paused') {
+    const seconds = Math.floor(elapsedMs / 1000);
+    const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
+    const ss = String(seconds % 60).padStart(2, '0');
+    return (
+      <div className="fixed left-1/2 top-4 z-[20000] flex -translate-x-1/2 items-center gap-2 rounded-md border border-pm-border bg-pm-surface px-3 py-2 shadow-lg">
+        <span className={`h-2 w-2 rounded-full ${phase === 'recording' ? 'bg-red-500' : 'bg-pm-text-muted'}`} />
+        <span className="text-[12px] text-pm-text-secondary">{mm}:{ss}</span>
+        <button onClick={() => void togglePause()} className="rounded px-2 py-1 text-[12px] text-pm-text-secondary hover:bg-pm-hover">
+          {phase === 'recording' ? 'Pausar' : 'Retomar'}
+        </button>
+        <button onClick={() => void handleStop()} className="rounded px-2 py-1 text-[12px] font-medium text-white bg-pm-accent hover:opacity-90">
+          Parar
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fixed left-1/2 top-4 z-[20000] -translate-x-1/2 rounded-md border border-pm-border bg-pm-surface px-3 py-2 shadow-lg">
+      {phase === 'stopping' && <p className="text-[12px] text-pm-text-secondary">Finalizando...</p>}
+      {phase === 'saving' && <p className="text-[12px] text-pm-text-secondary">Escolha onde salvar o vídeo...</p>}
+      {phase === 'done' && <p className="text-[12px] text-pm-text-secondary">Vídeo salvo.</p>}
+      {phase === 'error' && (
+        <div className="flex items-center gap-2">
+          <p className="max-w-[60vw] break-words text-[12px] text-red-400">{error}</p>
+          <button onClick={() => onCloseRef.current()} className="rounded px-2 py-1 text-[12px] text-pm-text-secondary hover:bg-pm-hover">
+            Fechar
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

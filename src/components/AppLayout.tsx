@@ -46,6 +46,15 @@ import { useClaudeChat } from '@/claude/useClaudeChat';
 import { ClaudeChatPanel } from '@/claude/ClaudeChatPanel';
 import { useExtensionHost } from '@/extensions/useExtensionHost';
 import { ExtensionSlot } from '@/extensions/ExtensionSlot';
+import { ScreenshotScrim } from './ScreenshotScrim';
+import { ScreenRecorder } from './ScreenRecorder';
+import {
+  DEFAULT_SCRIM_SHORTCUTS,
+  loadScrimShortcuts,
+  matchesCombo,
+  SCRIM_SHORTCUTS_CHANGED_EVENT,
+  type ScrimShortcuts,
+} from '@/lib/scrimShortcuts';
 import { RequestEditor } from './RequestEditor';
 import { ApiResponse, DataResponse } from '@/app/types/DataResponse';
 import { AuthorizationDetails, normalizeAuthType } from '@/app/types/AuthorizationDetails';
@@ -1220,6 +1229,9 @@ export default function AppLayout() {
   const [isCurlModalOpen,    setIsCurlModalOpen]    = useState(false);
   const [isSendDropdownOpen, setIsSendDropdownOpen] = useState(false);
   const [importToast,        setImportToast]        = useState<ImportResult | null>(null);
+  // F9: escolhe entre print (copia pra área de transferência, não salva nem
+  // anexa nada) e gravação de tela (salva em MP4, ver ScreenRecorder).
+  const [scrimMode, setScrimMode] = useState<'none' | 'photo' | 'video'>('none');
   const [envVersion, setEnvVersion] = useState(0);
   //const abortControllerRef = useRef<AbortController | null>(null);
   const sendDropdownRef    = useRef<HTMLDivElement>(null);
@@ -2741,6 +2753,35 @@ const handleSaveActiveTab = useCallback(() => {
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
   }, [handleSaveActiveTab]);
+
+  // Atalhos configuráveis (Settings → Shortcuts) pro Print Scrim e a
+  // gravação de tela. Os padrões usam F9/Shift+F9, não Ctrl+Shift+S nem
+  // Ctrl+Alt+S: o Edge/WebView2 (que o Tauri usa no Windows) reserva vários
+  // Ctrl(+Alt/Shift)+<letra> pros próprios atalhos dele (Web Capture,
+  // devtools, etc.), e o app não desliga os atalhos de navegador do
+  // WebView2 — colidiam. Tecla de função não é reservada por navegador nenhum.
+  const [scrimShortcuts, setScrimShortcuts] = useState<ScrimShortcuts>(DEFAULT_SCRIM_SHORTCUTS);
+  useEffect(() => {
+    void loadScrimShortcuts().then(setScrimShortcuts);
+    const onChange = () => { void loadScrimShortcuts().then(setScrimShortcuts); };
+    window.addEventListener(SCRIM_SHORTCUTS_CHANGED_EVENT, onChange);
+    return () => window.removeEventListener(SCRIM_SHORTCUTS_CHANGED_EVENT, onChange);
+  }, []);
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (scrimMode !== 'none') return; // já tem um print/gravação aberto
+      if (settingsOpen) return; // na tela de Settings (ex. capturando um atalho novo), não aciona
+      if (matchesCombo(e, scrimShortcuts.screenshot)) {
+        e.preventDefault();
+        setScrimMode('photo');
+      } else if (matchesCombo(e, scrimShortcuts.startRecording)) {
+        e.preventDefault();
+        setScrimMode('video');
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [scrimMode, scrimShortcuts, settingsOpen]);
 
   // Ctrl+Tab / Ctrl+Shift+Tab (Cmd no macOS) — cicla entre as abas abertas,
   // igual navegador/VSCode. Ctrl+Shift+Tab vai pra trás.
@@ -8498,6 +8539,21 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
 
 {/* Agente pedindo pra enviar a um endereço novo ou rodar um script dele. */}
 <McpApprovalDialog />
+
+{/* Print e gravação de tela: atalhos configuráveis em Settings → Shortcuts
+    (padrão F9 / Shift+F9). */}
+{scrimMode === 'photo' && (
+  <ScreenshotScrim
+    onClose={() => setScrimMode('none')}
+    onError={message => pushLog('error', `Print scrim: ${message}`, { source: 'system' })}
+  />
+)}
+{scrimMode === 'video' && (
+  <ScreenRecorder
+    onClose={() => setScrimMode('none')}
+    onError={message => pushLog('error', `Gravação de tela: ${message}`, { source: 'system' })}
+  />
+)}
 
 {/* Central de Sincronização: abre pelo indicador da barra (store
     lib/sync/syncCenterStore). */}

@@ -70,6 +70,11 @@ tauri-plugin-single-instance = "2"
 winreg = "0.52"
 # Aviso antes de existir janela (storage_crypto.rs). Já vinha com o plugin de diálogo.
 rfd = { version = "0.16", default-features = false }
+# Gravação de tela sem a caixa de seleção do navegador (screen_recorder.rs):
+# captura a própria janela via Windows Graphics Capture, a mesma API que o
+# getDisplayMedia usa por baixo — só que sem o picker, porque é o app pedindo
+# pra capturar a si mesmo, não uma página web pedindo pra capturar outra coisa.
+windows-capture = "2.0.1"
 
 # Só pros testes: certificado autoassinado pro servidor gRPC local do teste
 # de "ignorar certificado inválido" (grpc.rs).

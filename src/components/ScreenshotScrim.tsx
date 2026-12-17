@@ -1,0 +1,762 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+// html2canvas-pro (não o html2canvas puro): a versão original não entende
+// funções de cor modernas (oklch/oklab, usadas pelo Tailwind v4) e falhava
+// ao capturar a tela com "unsupported color function oklab".
+import html2canvas from 'html2canvas-pro';
+import { Image as TauriImage } from '@tauri-apps/api/image';
+import { writeImage, writeText } from '@tauri-apps/plugin-clipboard-manager';
+import { save } from '@tauri-apps/plugin-dialog';
+import { writeFile } from '@tauri-apps/plugin-fs';
+import { ArrowRight, MousePointer2, Square, Type } from 'lucide-react';
+import { DEFAULT_SCRIM_SHORTCUTS, loadScrimShortcuts, matchesCombo } from '@/lib/scrimShortcuts';
+
+// ─────────────────────────────────────────────────────────────────────────
+// F9: tira uma "foto" da janela do DevFlow (não da tela toda — só
+// o que está renderizado no app, via html2canvas), deixa escolher uma área
+// arrastando o mouse e, dentro dela, desenhar retângulo/seta/texto por cima
+// antes de copiar. Copia já achatado numa imagem só (não dá pra editar de
+// novo depois). Nada é salvo em disco nem anexado a nada aqui.
+// ─────────────────────────────────────────────────────────────────────────
+
+interface Point {
+  x: number;
+  y: number;
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type Shape =
+  | { type: 'rect'; x: number; y: number; w: number; h: number; color: string; strokeWidth: number }
+  | { type: 'arrow'; x1: number; y1: number; x2: number; y2: number; color: string; strokeWidth: number }
+  | { type: 'text'; x: number; y: number; text: string; color: string };
+
+type Tool = 'select' | 'rect' | 'arrow' | 'text';
+
+type DragState =
+  | { mode: 'move'; index: number; start: Point; orig: Shape }
+  | { mode: 'resize-rect'; index: number; anchor: Point }
+  | { mode: 'resize-arrow'; index: number; which: 1 | 2 };
+
+const DEFAULT_COLOR = '#ef4444';
+const COLORS = ['#ef4444', '#f59e0b', '#22c55e', '#3b82f6', '#a855f7', '#ffffff'];
+const STROKE_WIDTHS = [2, 4, 6];
+
+/** Dois pontos quaisquer (arrastar pode ir em qualquer direção) → retângulo normalizado. */
+export function normalizeRect(start: Point, current: Point): Rect {
+  return {
+    x: Math.min(start.x, current.x),
+    y: Math.min(start.y, current.y),
+    w: Math.abs(current.x - start.x),
+    h: Math.abs(current.y - start.y),
+  };
+}
+
+/** Retângulo em px de CSS → px do canvas capturado (html2canvas escala por devicePixelRatio). */
+export function scaleRect(rect: Rect, scaleX: number, scaleY: number): Rect {
+  return {
+    x: Math.round(rect.x * scaleX),
+    y: Math.round(rect.y * scaleY),
+    w: Math.round(rect.w * scaleX),
+    h: Math.round(rect.h * scaleY),
+  };
+}
+
+/** As duas pontas da "farpa" da seta, apontando pra (x2,y2) vindo de (x1,y1). */
+export function arrowHeadPoints(x1: number, y1: number, x2: number, y2: number, size = 10): [Point, Point] {
+  const angle = Math.atan2(y2 - y1, x2 - x1);
+  const spread = Math.PI / 7; // ~25.7°, farpa nem muito aberta nem muito fechada
+  return [
+    { x: x2 - size * Math.cos(angle - spread), y: y2 - size * Math.sin(angle - spread) },
+    { x: x2 - size * Math.cos(angle + spread), y: y2 - size * Math.sin(angle + spread) },
+  ];
+}
+
+function distanceToSegment(p: Point, a: Point, b: Point): number {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  const t = lenSq === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+/** Pra selecionar uma forma já desenhada clicando em cima dela (ferramenta "select"). */
+function hitTestShape(shape: Shape, p: Point): boolean {
+  if (shape.type === 'rect') {
+    return p.x >= shape.x && p.x <= shape.x + shape.w && p.y >= shape.y && p.y <= shape.y + shape.h;
+  }
+  if (shape.type === 'arrow') {
+    return distanceToSegment(p, { x: shape.x1, y: shape.y1 }, { x: shape.x2, y: shape.y2 }) <= 8;
+  }
+  // Texto: não tem medida real sem um canvas à mão — aproxima pela quantidade de caracteres.
+  const w = shape.text.length * 8 + 4;
+  return p.x >= shape.x && p.x <= shape.x + w && p.y >= shape.y && p.y <= shape.y + 20;
+}
+
+function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, scaleX: number, scaleY: number) {
+  const scale = (scaleX + scaleY) / 2;
+  ctx.strokeStyle = shape.color;
+  ctx.fillStyle = shape.color;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (shape.type === 'rect') {
+    ctx.lineWidth = Math.max(1, shape.strokeWidth * scale);
+    ctx.strokeRect(shape.x * scaleX, shape.y * scaleY, shape.w * scaleX, shape.h * scaleY);
+  } else if (shape.type === 'arrow') {
+    ctx.lineWidth = Math.max(1, shape.strokeWidth * scale);
+    const x1 = shape.x1 * scaleX, y1 = shape.y1 * scaleY, x2 = shape.x2 * scaleX, y2 = shape.y2 * scaleY;
+    // Farpa cresce com a espessura (não só +6 fixo), senão uma linha grossa
+    // acaba espetando por fora de uma ponta pequena demais pra ela.
+    const headSize = Math.max(10, shape.strokeWidth * 4) * scale;
+    const [p1, p2] = arrowHeadPoints(x1, y1, x2, y2, headSize);
+    // A haste para antes da ponta (na base da farpa), senão ela "atravessa"
+    // o triângulo quando a linha é grossa.
+    const backX = (p1.x + p2.x) / 2, backY = (p1.y + p2.y) / 2;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(backX, backY);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(p1.x, p1.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.closePath();
+    ctx.fill();
+  } else {
+    ctx.font = `600 ${14 * scale}px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`;
+    ctx.textBaseline = 'top';
+    ctx.fillText(shape.text, shape.x * scaleX, shape.y * scaleY);
+  }
+}
+
+export function drawShapes(ctx: CanvasRenderingContext2D, shapes: Shape[], scaleX = 1, scaleY = 1) {
+  shapes.forEach(s => drawShape(ctx, s, scaleX, scaleY));
+}
+
+/** Quando a área de seleção se move/redimensiona pelo canto de cima ou da
+ *  esquerda, a origem local muda — desloca as formas pra ficarem coladas no
+ *  mesmo lugar da "foto", não no mesmo lugar da janela de seleção. */
+function shiftShape(s: Shape, dx: number, dy: number): Shape {
+  if (s.type === 'rect') return { ...s, x: s.x + dx, y: s.y + dy };
+  if (s.type === 'arrow') return { ...s, x1: s.x1 + dx, y1: s.y1 + dy, x2: s.x2 + dx, y2: s.y2 + dy };
+  return { ...s, x: s.x + dx, y: s.y + dy };
+}
+
+export interface ScreenshotScrimProps {
+  onClose: () => void;
+  /** Manda o erro pro log da Activity também — se até copiar a MENSAGEM de
+   *  erro como texto estiver falhando, a tela que já sabemos funcionar (e
+   *  tem seu próprio "copiar tudo") é mais confiável que tentar de novo aqui. */
+  onError?: (message: string) => void;
+}
+
+export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
+  const [snapshot, setSnapshot] = useState<HTMLCanvasElement | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  // Fase 1 (selecting): arrastar escolhe a área. Fase 2 (editing): área fixa,
+  // dá pra desenhar em cima antes de copiar.
+  const [cancelCombo, setCancelCombo] = useState(DEFAULT_SCRIM_SHORTCUTS.cancel);
+  useEffect(() => { void loadScrimShortcuts().then(s => setCancelCombo(s.cancel)); }, []);
+
+  const [phase, setPhase] = useState<'selecting' | 'editing'>('selecting');
+  const [start, setStart] = useState<Point | null>(null);
+  const [current, setCurrent] = useState<Point | null>(null);
+  const rect = start && current ? normalizeRect(start, current) : null;
+
+  const [tool, setTool] = useState<Tool>('select');
+  const [color, setColor] = useState(DEFAULT_COLOR);
+  const [strokeWidth, setStrokeWidth] = useState(STROKE_WIDTHS[0]);
+  const [shapes, setShapes] = useState<Shape[]>([]);
+  const [draft, setDraft] = useState<Shape | null>(null);
+  const [textInput, setTextInput] = useState<Point | null>(null);
+  const annotStartRef = useRef<Point | null>(null);
+  const annotCanvasRef = useRef<HTMLCanvasElement>(null);
+
+  // Edição de forma já colocada: selecionar (clicar com a ferramenta
+  // "select"), depois arrastar o corpo pra mover ou uma alça pra redimensionar.
+  const [selected, setSelected] = useState<number | null>(null);
+  const dragRef = useRef<DragState | null>(null);
+
+  // Redimensionar/mover a própria área de seleção (o retângulo do print),
+  // não uma forma — arrastando uma de suas alças (ver rectHandleDown).
+  const rectDragRef = useRef<{ anchor: Point; oldRect: Rect } | null>(null);
+
+  // A barra de ferramentas reflete a cor/espessura da forma selecionada, não
+  // só o valor "pro próximo desenho" — assim os botões acendem certo.
+  useEffect(() => {
+    if (selected === null) return;
+    const s = shapes[selected];
+    if (!s) return;
+    setColor(s.color);
+    if (s.type !== 'text') setStrokeWidth(s.strokeWidth);
+  }, [selected, shapes]);
+
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  // Captura assim que monta — ignora a própria raiz (data-screenshot-scrim),
+  // senão a tela escura/instruções/barra de ferramentas apareceriam na
+  // "foto" por baixo delas.
+  useEffect(() => {
+    let cancelled = false;
+    html2canvas(document.body, {
+      backgroundColor: null,
+      ignoreElements: el => el === rootRef.current,
+    })
+      .then(canvas => {
+        if (!cancelled) setSnapshot(canvas);
+      })
+      .catch(e => {
+        if (cancelled) return;
+        const message = e?.message ?? String(e);
+        console.error('Print scrim: falha ao capturar a tela', e);
+        setError(`Não deu pra tirar a foto da tela: ${message}`);
+        try { onError?.(`Falha ao capturar a tela: ${message}`); } catch { /* nada a fazer */ }
+      });
+    return () => { cancelled = true; };
+  }, [onError]);
+
+  // Redesenha a prévia (formas prontas + a que está sendo arrastada agora)
+  // toda vez que alguma delas muda.
+  useEffect(() => {
+    if (phase !== 'editing' || !rect) return;
+    const canvas = annotCanvasRef.current;
+    if (!canvas) return;
+    canvas.width = rect.w;
+    canvas.height = rect.h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    drawShapes(ctx, draft ? [...shapes, draft] : shapes);
+  }, [phase, rect, shapes, draft]);
+
+  // Mover/redimensionar uma forma selecionada — em nível de window, não só
+  // dentro da área da seleção, porque arrastar uma alça pode levar o mouse
+  // pra fora dela.
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      const rd = rectDragRef.current;
+      if (rd) {
+        const mouse = { x: e.clientX, y: e.clientY };
+        const newRect = normalizeRect(rd.anchor, mouse);
+        const dx = newRect.x - rd.oldRect.x, dy = newRect.y - rd.oldRect.y;
+        setStart(rd.anchor);
+        setCurrent(mouse);
+        if (dx !== 0 || dy !== 0) {
+          setShapes(prev => prev.map(s => shiftShape(s, -dx, -dy)));
+        }
+        rectDragRef.current = { ...rd, oldRect: newRect };
+        return;
+      }
+      const drag = dragRef.current;
+      if (!drag || !rect) return;
+      const p = { x: e.clientX - rect.x, y: e.clientY - rect.y };
+      setShapes(prev =>
+        prev.map((s, i) => {
+          if (i !== drag.index) return s;
+          if (drag.mode === 'move') {
+            const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+            const orig = drag.orig;
+            if (orig.type === 'rect') return { ...orig, x: orig.x + dx, y: orig.y + dy };
+            if (orig.type === 'arrow') return { ...orig, x1: orig.x1 + dx, y1: orig.y1 + dy, x2: orig.x2 + dx, y2: orig.y2 + dy };
+            return { ...orig, x: orig.x + dx, y: orig.y + dy };
+          }
+          if (drag.mode === 'resize-rect' && s.type === 'rect') {
+            return { ...s, ...normalizeRect(drag.anchor, p) };
+          }
+          if (drag.mode === 'resize-arrow' && s.type === 'arrow') {
+            return drag.which === 1 ? { ...s, x1: p.x, y1: p.y } : { ...s, x2: p.x, y2: p.y };
+          }
+          return s;
+        })
+      );
+    };
+    const onUp = () => { dragRef.current = null; rectDragRef.current = null; };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [rect]);
+
+  // Recorte final (área escolhida + formas desenhadas em cima), compartilhado
+  // entre copiar (clipboard) e salvar (arquivo).
+  const buildCroppedCanvas = useCallback((): HTMLCanvasElement | null => {
+    if (!snapshot || !rect) return null;
+    // O canvas do html2canvas pode ter escala diferente da viewport (telas
+    // HiDPI) — converte o retângulo (em px de CSS) pra px do canvas.
+    const { x: sx, y: sy, w: sw, h: sh } = scaleRect(
+      rect,
+      snapshot.width / window.innerWidth,
+      snapshot.height / window.innerHeight
+    );
+
+    const crop = document.createElement('canvas');
+    crop.width = sw;
+    crop.height = sh;
+    const ctx = crop.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(snapshot, sx, sy, sw, sh, 0, 0, sw, sh);
+    // Formas foram desenhadas em px locais da seleção (0,0 = canto dela) —
+    // mesma escala aplicada ao recorte, pra baterem com o que foi visto.
+    drawShapes(ctx, shapes, sw / rect.w, sh / rect.h);
+    return crop;
+  }, [snapshot, rect, shapes]);
+
+  const handleFinalize = useCallback(async () => {
+    const crop = buildCroppedCanvas();
+    if (!crop) { onClose(); return; }
+    const ctx = crop.getContext('2d');
+    if (!ctx) { onClose(); return; }
+    const sw = crop.width, sh = crop.height;
+
+    let lastError: unknown = null;
+    try {
+      const rgba = ctx.getImageData(0, 0, sw, sh).data;
+      const image = await TauriImage.new(new Uint8Array(rgba), sw, sh);
+      await writeImage(image);
+      setCopied(true);
+      setTimeout(onClose, 500);
+      return;
+    } catch (e) {
+      lastError = e;
+    }
+
+    // Plugin do Tauri falhou (permissão, plataforma, etc.) — tenta a API de
+    // Clipboard padrão do navegador antes de desistir; alguns WebViews aceitam
+    // ClipboardItem com PNG direto, sem passar pelo plugin.
+    try {
+      const blob: Blob = await new Promise((resolve, reject) =>
+        crop.toBlob(b => (b ? resolve(b) : reject(new Error('toBlob falhou'))), 'image/png')
+      );
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      setCopied(true);
+      setTimeout(onClose, 500);
+    } catch (e) {
+      // Fica visível um instante (senão parece que travou) e fecha sozinho —
+      // Esc também fecha antes disso, se o usuário preferir.
+      const first = lastError instanceof Error ? lastError.message : String(lastError);
+      const second = e instanceof Error ? e.message : String(e);
+      console.error('Print scrim: falha ao copiar', lastError, e);
+      const message = `Não deu pra copiar (tentei copiar esta mensagem como texto, e ela também foi pro Console do app): ${first} / ${second}`;
+      setError(message);
+      // onError primeiro e isolado: é o caminho mais confiável (Console já
+      // funciona) — um erro síncrono no writeText (plugin indisponível, por
+      // exemplo) não pode impedir ele de rodar.
+      try { onError?.(message); } catch { /* nada a fazer */ }
+      try { writeText(message).catch(() => {}); } catch { /* nada a fazer */ }
+    }
+  }, [buildCroppedCanvas, onClose, onError]);
+
+  const handleSave = useCallback(async () => {
+    const crop = buildCroppedCanvas();
+    if (!crop) return;
+    const fileName = `devflow-print-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`;
+    try {
+      const destPath = await save({ defaultPath: fileName, filters: [{ name: 'PNG', extensions: ['png'] }] });
+      if (!destPath) return; // cancelou o diálogo
+      const blob: Blob = await new Promise((resolve, reject) =>
+        crop.toBlob(b => (b ? resolve(b) : reject(new Error('toBlob falhou'))), 'image/png')
+      );
+      await writeFile(destPath, new Uint8Array(await blob.arrayBuffer()));
+      setSaved(true);
+      setTimeout(onClose, 800);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('Print scrim: falha ao salvar', e);
+      setError(`Não deu pra salvar o arquivo: ${message}`);
+      try { onError?.(`Falha ao salvar o print: ${message}`); } catch { /* nada a fazer */ }
+    }
+  }, [buildCroppedCanvas, onClose, onError]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // Escape sempre cancela, além do atalho configurável (padrão já é
+      // Escape) — se o usuário remapear pra outra tecla, Escape continua
+      // funcionando como saída de emergência.
+      if (e.key === 'Escape' || matchesCombo(e, cancelCombo)) { onClose(); return; }
+      if (e.key === 'Enter' && phase === 'editing' && !textInput) {
+        e.preventDefault();
+        void handleFinalize();
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selected !== null && !textInput) {
+        e.preventDefault();
+        setShapes(prev => prev.filter((_, i) => i !== selected));
+        setSelected(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose, phase, textInput, handleFinalize, selected, cancelCombo]);
+
+  // ── Fase 1: escolher a área ────────────────────────────────────────────
+  const handleMouseDown = (e: ReactMouseEvent) => {
+    if (!snapshot || phase !== 'selecting') return;
+    setStart({ x: e.clientX, y: e.clientY });
+    setCurrent({ x: e.clientX, y: e.clientY });
+  };
+
+  const handleMouseMove = (e: ReactMouseEvent) => {
+    if (!start || phase !== 'selecting') return;
+    setCurrent({ x: e.clientX, y: e.clientY });
+  };
+
+  const handleMouseUp = () => {
+    if (phase !== 'selecting') return;
+    if (!rect || rect.w < 4 || rect.h < 4) {
+      setStart(null);
+      setCurrent(null);
+      return;
+    }
+    setPhase('editing');
+  };
+
+  // ── Fase 2: desenhar em cima da área escolhida ─────────────────────────
+  const handleAnnotMouseDown = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const bounds = e.currentTarget.getBoundingClientRect();
+    const p = { x: e.clientX - bounds.left, y: e.clientY - bounds.top };
+
+    // Clicar em cima de uma forma já desenhada sempre seleciona ela (cor,
+    // espessura, mover/redimensionar), não só com a ferramenta "Selecionar"
+    // ativa — senão editar uma seta recém-desenhada exigia trocar de
+    // ferramenta e clicar nela de novo.
+    for (let i = shapes.length - 1; i >= 0; i--) {
+      if (hitTestShape(shapes[i], p)) {
+        setTool('select');
+        setSelected(i);
+        dragRef.current = { mode: 'move', index: i, start: p, orig: shapes[i] };
+        return;
+      }
+    }
+
+    if (tool === 'select') {
+      setSelected(null);
+      return;
+    }
+    setSelected(null);
+    if (tool === 'text') {
+      setTextInput(p);
+      return;
+    }
+    annotStartRef.current = p;
+    setDraft(
+      tool === 'rect'
+        ? { type: 'rect', x: p.x, y: p.y, w: 0, h: 0, color, strokeWidth }
+        : { type: 'arrow', x1: p.x, y1: p.y, x2: p.x, y2: p.y, color, strokeWidth }
+    );
+  };
+
+  const handleAnnotMouseMove = (e: ReactMouseEvent<HTMLDivElement>) => {
+    const origin = annotStartRef.current;
+    if (!origin || !draft) return;
+    const bounds = e.currentTarget.getBoundingClientRect();
+    const p = { x: e.clientX - bounds.left, y: e.clientY - bounds.top };
+    setDraft(
+      draft.type === 'rect'
+        ? { ...draft, ...normalizeRect(origin, p) }
+        : draft.type === 'arrow'
+        ? { ...draft, x1: origin.x, y1: origin.y, x2: p.x, y2: p.y }
+        : draft
+    );
+  };
+
+  const handleAnnotMouseUp = () => {
+    if (draft) {
+      setShapes(prev => [...prev, draft]);
+      // Já seleciona a forma recém-desenhada — dá pra trocar cor/espessura
+      // na hora, sem precisar clicar em "Selecionar" e nela de novo.
+      setSelected(shapes.length);
+      setTool('select');
+    }
+    setDraft(null);
+    annotStartRef.current = null;
+  };
+
+  const commitText = (value: string) => {
+    if (textInput && value.trim()) {
+      setShapes(prev => [...prev, { type: 'text', x: textInput.x, y: textInput.y, text: value.trim(), color }]);
+      setSelected(shapes.length);
+      setTool('select');
+    }
+    setTextInput(null);
+  };
+
+  const rectHandleDown = (anchor: Point) => {
+    if (!rect) return;
+    rectDragRef.current = { anchor, oldRect: rect };
+  };
+
+  const showToolbar = phase === 'editing' && !copied && !saved && !error;
+  // Espessura de linha não existe pra texto — some da barra quando a
+  // ferramenta ativa, ou a forma selecionada, for de texto.
+  const selectedShapeKind = selected !== null ? shapes[selected]?.type : tool;
+
+  return (
+    <div
+      ref={rootRef}
+      data-screenshot-scrim
+      className="fixed inset-0 select-none"
+      style={{ zIndex: 20000, cursor: !snapshot ? 'wait' : phase === 'selecting' ? 'crosshair' : 'default' }}
+      onMouseDown={handleMouseDown}
+      onMouseMove={handleMouseMove}
+      onMouseUp={handleMouseUp}
+    >
+      {snapshot && (
+        <img src={snapshot.toDataURL()} alt="" className="absolute inset-0 h-full w-full" draggable={false} />
+      )}
+
+      {/* Área fora da seleção escurecida; dentro dela, a "foto" aparece normal
+          (o box-shadow gigante faz as vezes de um recorte sem clip-path). */}
+      <div
+        className="absolute border border-pm-accent"
+        style={
+          rect
+            ? { left: rect.x, top: rect.y, width: rect.w, height: rect.h, boxShadow: '0 0 0 9999px rgba(0,0,0,0.55)' }
+            : { inset: 0, boxShadow: 'none', background: 'rgba(0,0,0,0.35)' }
+        }
+      />
+
+      {phase === 'editing' && rect && (
+        <>
+          <div
+            onMouseDown={e => { e.stopPropagation(); rectHandleDown({ x: rect.x + rect.w, y: rect.y + rect.h }); }}
+            className="absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-pm-accent bg-pm-surface"
+            style={{ left: rect.x, top: rect.y, cursor: 'nwse-resize', zIndex: 20010 }}
+          />
+          <div
+            onMouseDown={e => { e.stopPropagation(); rectHandleDown({ x: rect.x, y: rect.y + rect.h }); }}
+            className="absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-pm-accent bg-pm-surface"
+            style={{ left: rect.x + rect.w, top: rect.y, cursor: 'nesw-resize', zIndex: 20010 }}
+          />
+          <div
+            onMouseDown={e => { e.stopPropagation(); rectHandleDown({ x: rect.x + rect.w, y: rect.y }); }}
+            className="absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-pm-accent bg-pm-surface"
+            style={{ left: rect.x, top: rect.y + rect.h, cursor: 'nesw-resize', zIndex: 20010 }}
+          />
+          <div
+            onMouseDown={e => { e.stopPropagation(); rectHandleDown({ x: rect.x, y: rect.y }); }}
+            className="absolute h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-pm-accent bg-pm-surface"
+            style={{ left: rect.x + rect.w, top: rect.y + rect.h, cursor: 'nwse-resize', zIndex: 20010 }}
+          />
+        </>
+      )}
+
+      {phase === 'editing' && rect && (
+        <div
+          className="absolute"
+          style={{
+            left: rect.x,
+            top: rect.y,
+            width: rect.w,
+            height: rect.h,
+            cursor: tool === 'select' ? 'default' : tool === 'text' ? 'text' : 'crosshair',
+          }}
+          onMouseDown={handleAnnotMouseDown}
+          onMouseMove={handleAnnotMouseMove}
+          onMouseUp={handleAnnotMouseUp}
+        >
+          <canvas ref={annotCanvasRef} className="absolute inset-0" style={{ width: rect.w, height: rect.h }} />
+          {tool === 'select' && selected !== null && shapes[selected] && (
+            <>
+              <SelectionOutline shape={shapes[selected]} />
+              <ResizeHandles
+                shape={shapes[selected]}
+                onHandleDown={(mode, extra) => {
+                  if (mode === 'resize-rect') dragRef.current = { mode, index: selected, anchor: extra as Point };
+                  else dragRef.current = { mode, index: selected, which: extra as 1 | 2 };
+                }}
+              />
+            </>
+          )}
+          {textInput && (
+            <input
+              autoFocus
+              placeholder="Texto..."
+              className="absolute min-w-[80px] rounded border border-pm-accent bg-pm-surface px-1 py-0.5 text-[13px] text-pm-text outline-none"
+              style={{ left: textInput.x, top: textInput.y - 2 }}
+              onBlur={e => commitText(e.currentTarget.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      {showToolbar && (
+        <div
+          className="absolute left-1/2 top-4 flex -translate-x-1/2 items-center gap-1 rounded-md border border-pm-border bg-pm-surface px-1.5 py-1 shadow-lg"
+          onMouseDown={e => e.stopPropagation()}
+        >
+          <ToolButton active={tool === 'select'} onClick={() => setTool('select')} title="Selecionar">
+            <MousePointer2 size={14} />
+          </ToolButton>
+          <ToolButton active={tool === 'rect'} onClick={() => { setSelected(null); setTool('rect'); }} title="Retângulo">
+            <Square size={14} />
+          </ToolButton>
+          <ToolButton active={tool === 'arrow'} onClick={() => { setSelected(null); setTool('arrow'); }} title="Seta">
+            <ArrowRight size={14} />
+          </ToolButton>
+          <ToolButton active={tool === 'text'} onClick={() => { setSelected(null); setTool('text'); }} title="Texto">
+            <Type size={14} />
+          </ToolButton>
+          <div className="mx-1 h-4 w-px bg-pm-border" />
+          <div className="flex items-center gap-0.5">
+            {COLORS.map(c => (
+              <button
+                key={c}
+                onClick={() => {
+                  setColor(c);
+                  if (selected !== null) setShapes(prev => prev.map((s, i) => (i === selected ? { ...s, color: c } : s)));
+                }}
+                title={c}
+                className={`h-4 w-4 rounded-full border ${color === c ? 'ring-2 ring-pm-accent ring-offset-1 ring-offset-pm-surface' : 'border-pm-border'}`}
+                style={{ backgroundColor: c }}
+              />
+            ))}
+          </div>
+          {selectedShapeKind !== 'text' && (
+            <>
+              <div className="mx-1 h-4 w-px bg-pm-border" />
+              <div className="flex items-center gap-0.5">
+                {STROKE_WIDTHS.map(w => (
+                  <button
+                    key={w}
+                    onClick={() => {
+                      setStrokeWidth(w);
+                      if (selected !== null) {
+                        setShapes(prev => prev.map((s, i) => (i === selected && s.type !== 'text' ? { ...s, strokeWidth: w } : s)));
+                      }
+                    }}
+                    title={`Espessura ${w}px`}
+                    className={`flex h-6 w-6 items-center justify-center rounded ${strokeWidth === w ? 'bg-pm-row-active' : 'hover:bg-pm-hover'}`}
+                  >
+                    <span className="rounded-full bg-pm-text-secondary" style={{ width: w + 2, height: w + 2 }} />
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          <div className="mx-1 h-4 w-px bg-pm-border" />
+          <button
+            onClick={() => void handleFinalize()}
+            className="rounded px-2 py-1 text-[12px] font-semibold text-white bg-pm-accent hover:opacity-90"
+          >
+            Copiar
+          </button>
+          <button
+            onClick={() => void handleSave()}
+            className="rounded px-2 py-1 text-[12px] font-medium text-pm-text-secondary border border-pm-border hover:bg-pm-hover"
+          >
+            Salvar
+          </button>
+          <button onClick={onClose} className="rounded px-2 py-1 text-[12px] text-pm-text-secondary hover:bg-pm-hover">
+            Cancelar
+          </button>
+        </div>
+      )}
+
+      {phase === 'selecting' && !rect && (
+        <p className="absolute left-1/2 top-6 -translate-x-1/2 rounded-md border border-pm-border bg-pm-surface px-3 py-1.5 text-[12px] text-pm-text-secondary shadow-lg">
+          {snapshot ? 'Arraste para selecionar a área. Esc para cancelar.' : 'Capturando...'}
+        </p>
+      )}
+      {copied && (
+        <p className="absolute left-1/2 top-6 -translate-x-1/2 rounded-md border border-pm-border bg-pm-surface px-3 py-1.5 text-[12px] text-pm-text-secondary shadow-lg">
+          Copiado para a área de transferência.
+        </p>
+      )}
+      {saved && (
+        <p className="absolute left-1/2 top-6 -translate-x-1/2 rounded-md border border-pm-border bg-pm-surface px-3 py-1.5 text-[12px] text-pm-text-secondary shadow-lg">
+          Imagem salva.
+        </p>
+      )}
+      {error && (
+        <p className="absolute left-1/2 top-6 max-w-[80vw] -translate-x-1/2 rounded-md border border-pm-border bg-pm-surface px-3 py-1.5 text-[12px] text-red-400 shadow-lg break-words">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ToolButton({ active, onClick, title, children }: { active: boolean; onClick: () => void; title: string; children: ReactNode }) {
+  return (
+    <button
+      onClick={onClick}
+      title={title}
+      className={`rounded p-1.5 ${active ? 'bg-pm-row-active text-pm-text' : 'text-pm-text-muted hover:bg-pm-hover hover:text-pm-text-secondary'}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Contorno tracejado em volta da forma selecionada, pra ficar claro o que vai
+ *  mover/mudar de cor. */
+function SelectionOutline({ shape }: { shape: Shape }) {
+  let box: Rect;
+  if (shape.type === 'rect') {
+    box = shape;
+  } else if (shape.type === 'arrow') {
+    box = normalizeRect({ x: shape.x1, y: shape.y1 }, { x: shape.x2, y: shape.y2 });
+  } else {
+    box = { x: shape.x, y: shape.y, w: shape.text.length * 8 + 4, h: 20 };
+  }
+  const pad = 4;
+  return (
+    <div
+      className="pointer-events-none absolute rounded-sm border border-dashed border-pm-accent"
+      style={{ left: box.x - pad, top: box.y - pad, width: box.w + pad * 2, height: box.h + pad * 2 }}
+    />
+  );
+}
+
+/** Alças pra redimensionar a forma selecionada (retângulo: 4 cantos; seta: as
+ *  duas pontas). Texto não redimensiona, só move (arrastando o corpo). */
+function ResizeHandles({
+  shape,
+  onHandleDown,
+}: {
+  shape: Shape;
+  onHandleDown: (mode: 'resize-rect' | 'resize-arrow', extra: Point | 1 | 2) => void;
+}) {
+  const handle = (x: number, y: number, cursor: string, onDown: () => void, key: string) => (
+    <div
+      key={key}
+      onMouseDown={e => { e.stopPropagation(); onDown(); }}
+      className="absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-sm border border-pm-accent bg-pm-surface"
+      style={{ left: x, top: y, cursor }}
+    />
+  );
+
+  if (shape.type === 'rect') {
+    const { x, y, w, h } = shape;
+    return (
+      <>
+        {handle(x, y, 'nwse-resize', () => onHandleDown('resize-rect', { x: x + w, y: y + h }), 'nw')}
+        {handle(x + w, y, 'nesw-resize', () => onHandleDown('resize-rect', { x, y: y + h }), 'ne')}
+        {handle(x, y + h, 'nesw-resize', () => onHandleDown('resize-rect', { x: x + w, y }), 'sw')}
+        {handle(x + w, y + h, 'nwse-resize', () => onHandleDown('resize-rect', { x, y }), 'se')}
+      </>
+    );
+  }
+  if (shape.type === 'arrow') {
+    return (
+      <>
+        {handle(shape.x1, shape.y1, 'move', () => onHandleDown('resize-arrow', 1), 'p1')}
+        {handle(shape.x2, shape.y2, 'move', () => onHandleDown('resize-arrow', 2), 'p2')}
+      </>
+    );
+  }
+  return null;
+}
