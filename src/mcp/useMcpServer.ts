@@ -490,6 +490,7 @@ export function useMcpServer(getContext: () => McpContext, options: UseMcpServer
             });
             return fail(-32001, `DevFlow refused this connection: the user did not allow ${client} to connect. Nothing was done.`);
           }
+          dispatchConnection({ type: 'approved', key: sessionKey(call.meta) });
           dispatchCall({ type: 'end', callId: call.callId, at: Date.now(), ok: true });
         }
         return ok({

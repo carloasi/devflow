@@ -34,6 +34,8 @@ export interface McpSession {
   endedHere?: boolean;
   /** A última chamada veio com o token anterior (aceito por 24 h depois de regenerar). */
   usesOldToken?: boolean;
+  /** O "initialize" chegou mas o usuário ainda não respondeu o alerta de conexão. */
+  pendingApproval?: boolean;
 }
 
 export interface McpRejection {
@@ -69,6 +71,8 @@ export type McpConnectionAction =
   | { type: 'toolStart'; key: string; callId: string; tool: string; at: number; args?: string }
   | { type: 'toolEnd'; key: string; callId: string; ok: boolean; at: number }
   | { type: 'closed'; sessionId: string; at: number; endedHere?: boolean }
+  /** O usuário respondeu o alerta de conexão (ou ele nem apareceu: "perguntar antes de conectar" desligado). */
+  | { type: 'approved'; key: string }
   | { type: 'rejected'; reason: 'missing' | 'wrong' | 'rotated' | 'revoked'; userAgent?: string | null; at: number }
   | { type: 'reset' }
   /** Sessões abertas a partir de `since` sem nenhuma chamada de ferramenta (o health check do `claude mcp list`). */
@@ -188,6 +192,8 @@ export function mcpConnectionsReducer(state: McpConnections, action: McpConnecti
           calls: isCall ? 1 : 0,
           running: [],
           ...(action.meta.oldToken ? { usesOldToken: true } : {}),
+          // O painel nunca pergunta; os outros só até o usuário responder o alerta.
+          ...(isInit && action.meta.clientTag !== 'panel' ? { pendingApproval: true } : {}),
         };
         return { ...state, sessions: prune([created, ...others], action.at) };
       }
@@ -226,6 +232,9 @@ export function mcpConnectionsReducer(state: McpConnections, action: McpConnecti
         };
       });
 
+    case 'approved':
+      return updateSession(state, action.key, s => ({ ...s, pendingApproval: undefined }));
+
     case 'closed':
       return updateSession(state, action.sessionId, s => ({
         ...s,
@@ -246,14 +255,16 @@ export function mcpConnectionsReducer(state: McpConnections, action: McpConnecti
   }
 }
 
-/** Só sessão com Mcp-Session-Id dá pra encerrar (a chave "ua:" agrupa por User-Agent). */
+/** Só sessão com Mcp-Session-Id dá pra encerrar (a chave "ua:" agrupa por User-Agent).
+ *  Aguardando aprovação, não: negar ali é pelo próprio alerta de conexão. */
 export function canEndSession(session: McpSession): boolean {
-  return !session.key.startsWith('ua:') && session.closedAt === undefined;
+  return !session.key.startsWith('ua:') && session.closedAt === undefined && !session.pendingApproval;
 }
 
-export type McpSessionStatus = 'running' | 'active' | 'idle' | 'closed';
+export type McpSessionStatus = 'pending' | 'running' | 'active' | 'idle' | 'closed';
 
 export function sessionStatus(session: McpSession, now: number): McpSessionStatus {
+  if (session.pendingApproval) return 'pending';
   if (session.running.length > 0) return 'running';
   if (session.closedAt !== undefined) return 'closed';
   return now - session.lastSeenAt < ACTIVE_WINDOW_MS ? 'active' : 'idle';

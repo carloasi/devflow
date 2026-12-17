@@ -115,6 +115,8 @@ describe('sessões do painel do DevFlow', () => {
       });
     }
     s = mcpConnectionsReducer(s, { type: 'request', meta: { sessionId: 'cc' }, method: 'initialize', clientInfo: { name: 'claude-code' }, at: 1010 });
+    // "cc" só conta como conectada depois de aprovada (ver mcpConnections.test.ts).
+    s = mcpConnectionsReducer(s, { type: 'approved', key: 'cc' });
     const connected = connectedSessions(s, 2000);
     expect(connected.map(x => x.key).sort()).toEqual(['cc', 'p3']);
   });

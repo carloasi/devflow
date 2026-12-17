@@ -115,6 +115,7 @@ const en = {
   active: (n: number) => `${n} active`,
   noSessions:
     'No client has called the server since it started. After adding it, start a new Claude Code session — the server shows up under /mcp and here, on its first call.',
+  statusPending: 'waiting for approval',
   statusRunning: (tool: string, more: number, time: string) => `running ${tool}${more ? ` (+${more})` : ''} · ${time}`,
   statusEndedHere: (ago: string) => `ended here · ${ago}`,
   statusDisconnected: (ago: string) => `disconnected · ${ago}`,
@@ -392,6 +393,7 @@ const ptBR: McpStrings = {
   active: (n: number) => `${n} ${plural(n, 'ativa', 'ativas')}`,
   noSessions:
     'Nenhum cliente chamou o servidor desde que ele subiu. Depois de registrar, abra uma sessão nova do Claude Code — o servidor aparece no /mcp e aqui, na primeira chamada.',
+  statusPending: 'aguardando aprovação',
   statusRunning: (tool: string, more: number, time: string) => `rodando ${tool}${more ? ` (+${more})` : ''} · ${time}`,
   statusEndedHere: (ago: string) => `encerrada aqui · ${ago}`,
   statusDisconnected: (ago: string) => `desconectada · ${ago}`,

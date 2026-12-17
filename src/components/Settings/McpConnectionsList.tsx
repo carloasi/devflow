@@ -19,6 +19,7 @@ export function useNow(intervalMs = 5_000): number {
 }
 
 const DOT: Record<ReturnType<typeof sessionStatus>, string> = {
+  pending: 'bg-amber-400 animate-pulse',
   running: 'bg-sky-400 animate-pulse',
   active: 'bg-emerald-400',
   idle: 'bg-pm-text-muted/50',
@@ -27,6 +28,7 @@ const DOT: Record<ReturnType<typeof sessionStatus>, string> = {
 
 function statusText(session: McpSession, now: number, t: McpStrings): string {
   const status = sessionStatus(session, now);
+  if (status === 'pending') return t.statusPending;
   if (status === 'running') {
     const run = session.running[0];
     return t.statusRunning(run.tool, session.running.length - 1, t.duration(now - run.since));

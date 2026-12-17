@@ -31,7 +31,22 @@ describe('sessões MCP', () => {
     ]);
     expect(state.sessions).toHaveLength(1);
     expect(state.sessions[0]).toMatchObject({ key: 's1', clientName: 'Claude Code', clientVersion: '2.1.3', calls: 0 });
-    expect(sessionStatus(state.sessions[0], T0 + 1000)).toBe('active');
+    // Antes de o usuário responder o alerta de conexão: "pending", não "active".
+    expect(sessionStatus(state.sessions[0], T0 + 1000)).toBe('pending');
+    const approved = run([{ type: 'approved', key: 's1' }], state);
+    expect(sessionStatus(approved.sessions[0], T0 + 1000)).toBe('active');
+  });
+
+  it('aguardando aprovação: não é "active" nem dá pra Disconnect; "approved" libera', () => {
+    const state = run([
+      { type: 'request', meta: { sessionId: 's1' }, method: 'initialize', clientInfo: { name: 'claude-code' }, at: T0 },
+    ]);
+    expect(state.sessions[0].pendingApproval).toBe(true);
+    expect(canEndSession(state.sessions[0])).toBe(false);
+    expect(connectedSessions(state, T0 + 10)).toEqual([]);
+    const approved = run([{ type: 'approved', key: 's1' }], state);
+    expect(approved.sessions[0].pendingApproval).toBeUndefined();
+    expect(canEndSession(approved.sessions[0])).toBe(true);
   });
 
   it('ferramenta em andamento e depois concluída', () => {
