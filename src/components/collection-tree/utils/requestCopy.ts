@@ -1,6 +1,6 @@
 import { CollectionItem } from '@/app/types/CollectionItem'
 import { sanitizeJsonBodyForSend } from '@/lib/sanitizeJsonBody'
-import { curlHeader, curlMethodFlag } from '@/lib/codeSnippets'
+import { curlDataFlag, curlHeader, curlMethodFlag } from '@/lib/codeSnippets'
 import { replacePathParams } from '@/lib/pathParams'
 import { buildGrpcurlCommand } from '@/components/Grpc/grpcurl'
 import { emptyGrpcRequest } from '@/app/types/Grpc'
@@ -47,12 +47,10 @@ const shellQuote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`
 export function buildItemCurl(item: CollectionItem, env: Record<string, string>): string {
   const req = item.request
   const method = item.method || 'GET'
-  const parts = [`curl --location ${shellQuote(buildItemUrl(item, env))}`]
-
   const bodyType = req?.bodyType ?? (req?.body ? 'raw' : 'none')
   const withBody = bodyType !== 'none' && !!req?.body?.trim()
   const methodFlag = curlMethodFlag(method, withBody)
-  if (methodFlag) parts.push(methodFlag)
+  const parts = [`curl --location${methodFlag ? ` ${methodFlag}` : ''} ${shellQuote(buildItemUrl(item, env))}`]
 
   let hasAuthorizationHeader = false
   for (const h of req?.headers ?? []) {
@@ -78,8 +76,9 @@ export function buildItemCurl(item: CollectionItem, env: Record<string, string>)
   }
 
   if (withBody) {
-    parts.push(`--data-raw ${shellQuote(sanitizeJsonBodyForSend(replaceEnv(req!.body!, env)))}`)
+    const body = sanitizeJsonBodyForSend(replaceEnv(req!.body!, env))
+    parts.push(`${curlDataFlag(body)} ${shellQuote(body)}`)
   }
 
-  return parts.join(' \\\n  ')
+  return parts.join(' \\\n')
 }

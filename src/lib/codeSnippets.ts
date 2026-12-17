@@ -56,10 +56,16 @@ function psSingleQuote(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
-/** A parte do método no cURL: o -d sozinho viraria POST, e -X HEAD espera um body. */
+/**
+ * A parte do método no cURL, no mesmo padrão que o "Generate Code" do Postman
+ * usa: -d sozinho já implica POST (--request POST vira redundante e some),
+ * -X HEAD esperaria um body que não vem (daí --head), e os outros verbos
+ * (PUT/DELETE/PATCH/GET-com-body) sempre levam --request.
+ */
 export function curlMethodFlag(method: string, withBody: boolean): string | null {
   const name = method.toUpperCase();
   if (name === 'HEAD' && !withBody) return '--head';
+  if (name === 'POST' && withBody) return null;
   return name !== 'GET' || withBody ? `--request ${name}` : null;
 }
 
@@ -68,15 +74,19 @@ export function curlHeader(key: string, value: string): string {
   return value.trim() ? `${key}: ${value}` : `${key};`;
 }
 
+/** --data-raw só quando precisa: um body com "@" faria o curl ler de arquivo com --data. */
+export function curlDataFlag(body: string): string {
+  return body.includes('@') ? '--data-raw' : '--data';
+}
+
 function curlSnippet(req: SnippetRequest): string {
-  const parts = [`curl --location ${shellSingleQuote(req.url)}`];
   const methodFlag = curlMethodFlag(req.method, hasBody(req));
-  if (methodFlag) parts.push(methodFlag);
+  const parts = [`curl --location${methodFlag ? ` ${methodFlag}` : ''} ${shellSingleQuote(req.url)}`];
   for (const [key, value] of Object.entries(req.headers)) {
     parts.push(`--header ${shellSingleQuote(curlHeader(key, value))}`);
   }
-  if (hasBody(req)) parts.push(`--data-raw ${shellSingleQuote(req.body!)}`);
-  return parts.join(' \\\n  ');
+  if (hasBody(req)) parts.push(`${curlDataFlag(req.body!)} ${shellSingleQuote(req.body!)}`);
+  return parts.join(' \\\n');
 }
 
 function javascriptSnippet(req: SnippetRequest): string {

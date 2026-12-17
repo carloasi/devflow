@@ -59,7 +59,7 @@ describe('generateSnippet', () => {
     });
 
     it('o corpo sobrevive ao round-trip do shell', () => {
-      expect(shellUnquote(token(curl.split('--data-raw ')[1]))).toBe(nasty.body);
+      expect(shellUnquote(token(curl.split('--data ')[1]))).toBe(nasty.body);
     });
 
     it('header com aspas sobrevive', () => {
@@ -67,8 +67,11 @@ describe('generateSnippet', () => {
       expect(shellUnquote(token(line.replace('--header ', '')))).toBe(`X-Note: ${nasty.headers['X-Note']}`);
     });
 
-    it('usa o método em maiúsculo e omite --request em GET', () => {
-      expect(curl).toContain('--request POST');
+    // Igual ao "Generate Code" do Postman: --data já implica POST, então
+    // --request POST junto com body é redundante e some; sem body (e em GET)
+    // ele continua aparecendo.
+    it('omite --request quando o body já implica o método (POST) ou é GET', () => {
+      expect(curl).not.toContain('--request');
       expect(generateSnippet(simple, 'curl')).not.toContain('--request');
     });
   });
@@ -145,6 +148,26 @@ describe('o snippet faz a mesma chamada', () => {
     const curl = generateSnippet({ ...simple, method: 'HEAD' }, 'curl');
     expect(curl).toContain('--head');
     expect(curl).not.toContain('--request');
+  });
+
+  it('cURL: POST sem body precisa de --request (senão o curl manda GET)', () => {
+    const curl = generateSnippet({ method: 'POST', url: 'https://x', headers: {} }, 'curl');
+    expect(curl).toContain('--request POST');
+  });
+
+  // Mesmo padrão do "Generate Code" do Postman: --location e --request na
+  // mesma linha da URL, e as linhas seguintes sem indentação.
+  it('cURL: segue o formato do Postman (--location --request na 1ª linha, sem indentação)', () => {
+    const curl = generateSnippet({ method: 'PUT', url: 'https://x', headers: { Accept: '*/*' }, body }, 'curl');
+    expect(curl.split('\n')[0]).toBe(`curl --location --request PUT 'https://x' \\`);
+    expect(curl).toContain("\n--header 'Accept: */*' \\");
+    expect(curl).toContain("\n--data '{\"a\":1}'");
+  });
+
+  // Com "@" o curl leria de um arquivo com --data; --data-raw evita isso.
+  it("cURL: body com '@' usa --data-raw em vez de --data", () => {
+    const curl = generateSnippet({ method: 'POST', url: 'https://x', headers: {}, body: 'user@example.com' }, 'curl');
+    expect(curl).toContain("--data-raw 'user@example.com'");
   });
 
   it('PowerShell: sem o header Connection, que o 5.1 recusa', () => {
