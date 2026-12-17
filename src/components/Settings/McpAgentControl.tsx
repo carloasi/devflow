@@ -39,6 +39,7 @@ export function McpAgentControl({ mcp }: { mcp: UseMcpServerResult }) {
             <legend className="pt-1 text-[10.5px] font-semibold text-pm-text-muted">{title}</legend>
             {(
               [
+                ['askConnect', t.control.askConnect, t.control.askConnectHint],
                 ['edit', t.control.allowEdit, t.control.allowEditHint],
                 ['run', t.control.allowRun, t.control.allowRunHint],
                 ['askRun', t.control.askRun, t.control.askRunHint],

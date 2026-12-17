@@ -234,6 +234,8 @@ const en = {
   // Controle do agente
   control: {
     title: 'Agent permissions and changes',
+    askConnect: 'Ask before connecting',
+    askConnectHint: 'the first contact of each session; off = it connects right away',
     allowEdit: 'Edit the tree',
     allowEditHint: 'create, change, move and delete requests and folders',
     allowRun: 'Run requests',
@@ -500,6 +502,8 @@ const ptBR: McpStrings = {
 
   control: {
     title: 'Permissões e alterações do agente',
+    askConnect: 'Perguntar antes de conectar',
+    askConnectHint: 'o primeiro contato de cada sessão; desligado = conecta direto',
     allowEdit: 'Editar a árvore',
     allowEditHint: 'criar, alterar, mover e apagar requests e pastas',
     allowRun: 'Executar requests',

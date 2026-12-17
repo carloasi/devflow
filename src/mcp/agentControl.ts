@@ -33,6 +33,8 @@ export interface AgentPermissions {
   run: boolean;
   /** Pergunta no DevFlow antes de cada execução. */
   askRun?: boolean;
+  /** Pergunta antes de aceitar a conexão (o "initialize"). Desligado = entra direto. Ligado se ausente. */
+  askConnect?: boolean;
   /** Troca dado pessoal das respostas por "•••(email 1)" (ver personalData). Ligado se ausente. */
   hidePersonal?: boolean;
 }
@@ -49,8 +51,8 @@ export interface ClientPermissions {
 
 const PERMISSIONS_KEY = 'devflow_mcp_permissions';
 export const DEFAULT_PERMISSIONS: ClientPermissions = {
-  others: { edit: true, run: true, askRun: false, hidePersonal: true },
-  azul: { edit: true, run: true, askRun: true, hidePersonal: true },
+  others: { edit: true, run: true, askRun: false, askConnect: true, hidePersonal: true },
+  azul: { edit: true, run: true, askRun: true, askConnect: true, hidePersonal: true },
 };
 
 export function loadPermissions(): ClientPermissions {
@@ -61,6 +63,7 @@ export function loadPermissions(): ClientPermissions {
       edit: (value ?? parsed).edit !== false,
       run: (value ?? parsed).run !== false,
       askRun: typeof value?.askRun === 'boolean' ? value.askRun : askRun,
+      askConnect: value?.askConnect !== false,
       hidePersonal: value?.hidePersonal !== false,
     });
     return { others: read(parsed.others, false), azul: read(parsed.azul, true) };

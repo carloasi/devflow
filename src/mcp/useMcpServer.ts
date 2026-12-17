@@ -470,7 +470,10 @@ export function useMcpServer(getContext: () => McpContext, options: UseMcpServer
               ...loggedArgs(getContextRef.current(), { clientInfo: params?.clientInfo, userAgent: call.meta.userAgent }),
             },
           });
-          const answer = await approveConnection({ client, userAgent: call.meta.userAgent ?? undefined, callId: call.callId });
+          const askConnect = permissionsRef.current[isLeanCall(call.meta) ? 'azul' : 'others'].askConnect !== false;
+          const answer = askConnect
+            ? await approveConnection({ client, userAgent: call.meta.userAgent ?? undefined, callId: call.callId })
+            : 'once';
           if (answer === 'deny') {
             if (call.meta.sessionId) {
               invoke('mcp_end_session', { sessionId: call.meta.sessionId }).catch(() => {});
