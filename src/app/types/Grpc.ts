@@ -110,4 +110,9 @@ export interface GrpcStreamState {
   events: GrpcStreamEvent[];
   // Eventos mais antigos descartados pelo limite da linha do tempo.
   droppedEvents: number;
+  // Quantos dos descartados eram "sent"/"message" — a numeração #1, #2... de
+  // cada direção continua de onde parou, em vez de reiniciar em #1 depois do
+  // descarte (ver GrpcStreamTimeline.tsx).
+  droppedSent: number;
+  droppedReceived: number;
 }

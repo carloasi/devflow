@@ -3710,12 +3710,15 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
           if (t.id !== tabId || !current || current.streamId !== payload.streamId) return t;
           const events = [...current.events, payload];
           const overflow = Math.max(0, events.length - MAX_STREAM_EVENTS);
+          const cut = overflow ? events.slice(0, overflow) : [];
           return {
             ...t,
             grpcStream: {
               ...current,
               events: overflow ? events.slice(overflow) : events,
               droppedEvents: current.droppedEvents + overflow,
+              droppedSent: current.droppedSent + cut.filter(e => e.kind === 'sent').length,
+              droppedReceived: current.droppedReceived + cut.filter(e => e.kind === 'message').length,
               active: finished ? false : current.active,
             },
           };
@@ -3751,6 +3754,8 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
       sendingClosed: kind === 'server',
       events: [],
       droppedEvents: 0,
+      droppedSent: 0,
+      droppedReceived: 0,
     };
     grpcStreamTabRef.current[streamId] = tab.id;
     const opening = { cancelled: false };

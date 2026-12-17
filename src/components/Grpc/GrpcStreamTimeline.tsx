@@ -103,13 +103,15 @@ export function GrpcStreamTimeline({ stream, tab }: Props) {
   // Número de cada mensagem dentro da sua direção (#1, #2... enviadas e
   // recebidas contadas separadas).
   const numbered = useMemo(() => {
-    let sent = 0;
-    let received = 0;
+    // Continua de onde os eventos descartados pararam — senão a numeração
+    // reiniciava em #1 depois do limite da linha do tempo (ver AppLayout.tsx).
+    let sent = stream.droppedSent;
+    let received = stream.droppedReceived;
     return stream.events.map(event => ({
       event,
       index: event.kind === 'sent' ? ++sent : event.kind === 'message' ? ++received : 0,
     }));
-  }, [stream.events]);
+  }, [stream.events, stream.droppedSent, stream.droppedReceived]);
 
   if (tab === 'metadata') {
     const headers = stream.events.find(e => e.kind === 'headers')?.metadata ?? [];
