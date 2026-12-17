@@ -351,6 +351,30 @@ fn redact_bearer(text: &str) -> String {
     out
 }
 
+/// Só o `mcp remove devflow -s local`: a pasta sumiu, mas é exatamente o
+/// comando cujo cwd decide qual entrada local sai do ~/.claude.json. Pra
+/// qualquer outro (list, add, remove de usuário) uma pasta inexistente
+/// continua erro — eles não têm por que depender de uma pasta de projeto.
+fn is_local_remove(args: &[String]) -> bool {
+    args.iter().map(String::as_str).collect::<Vec<_>>() == ["mcp", "remove", "devflow", "-s", "local"]
+}
+
+/// Pasta recriada só pra dar cwd a um `mcp remove -s local` cuja pasta já não
+/// existe mais: sem isto, a entrada local (que ganha da de usuário bem ali)
+/// ficava presa no ~/.claude.json pra sempre — a pasta sumida impedia o CLI
+/// de rodar, e sem rodar o CLI não tem outro jeito de tirar essa entrada.
+/// Sai da pasta no Drop, e só se ela continuar vazia: nunca apaga nada que o
+/// usuário tenha posto ali nesse meio tempo.
+struct TempProjectDir {
+    path: std::path::PathBuf,
+}
+
+impl Drop for TempProjectDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir(&self.path);
+    }
+}
+
 /// `claude mcp list|add|remove` no perfil do usuário (o do terminal, nunca o
 /// perfil isolado do painel): é assim que o botão "Connect Claude Code"
 /// registra o servidor sem o usuário copiar o token. Só esses três
@@ -367,9 +391,18 @@ pub async fn claude_mcp(
 
     let mut cmd = build_command(binary_path)?;
     cmd.args(&args);
+    // Mantido vivo até o fim da função: a pasta só é apagada de novo depois
+    // que o CLI terminar de ler/gravar o ~/.claude.json nela.
+    let mut _recreated_dir: Option<TempProjectDir> = None;
     if let Some(dir) = cwd.filter(|d| !d.trim().is_empty()) {
-        if !std::path::Path::new(&dir).is_dir() {
-            return Err(format!("Folder not found: {dir}"));
+        let path = std::path::Path::new(&dir);
+        if !path.is_dir() {
+            if !is_local_remove(&args) {
+                return Err(format!("Folder not found: {dir}"));
+            }
+            std::fs::create_dir_all(path)
+                .map_err(|e| format!("Could not recreate {dir} to remove the old entry: {e}"))?;
+            _recreated_dir = Some(TempProjectDir { path: path.to_path_buf() });
         }
         cmd.current_dir(dir);
     } else {
@@ -785,6 +818,18 @@ mod tests {
             "X-Other: 1",
         ])));
         assert!(!claude_mcp_args_allowed(&v(&["mcp", "get", "devflow"])));
+    }
+
+    #[test]
+    fn so_o_remove_local_pode_recriar_a_pasta_que_sumiu() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_local_remove(&v(&["mcp", "remove", "devflow", "-s", "local"])));
+        assert!(!is_local_remove(&v(&["mcp", "remove", "devflow", "-s", "user"])));
+        assert!(!is_local_remove(&v(&["mcp", "list"])));
+        assert!(!is_local_remove(&v(&[
+            "mcp", "add", "-s", "user", "--transport", "http", "devflow", "http://127.0.0.1:37650/mcp", "--header",
+            "Authorization: Bearer ab12CD",
+        ])));
     }
 
     #[test]
