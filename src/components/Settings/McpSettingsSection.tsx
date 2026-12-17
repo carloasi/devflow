@@ -54,41 +54,48 @@ export function McpSettingsSection({ mcp }: McpSettingsSectionProps) {
 
   return (
     <div className="mt-5 pt-5 border-t border-pm-border">
-      <h3 className="text-sm font-semibold text-pm-text mb-2">{t.title}</h3>
+      <div className="flex items-center justify-between gap-4 mb-2">
+        <h3 className="text-sm font-semibold text-pm-text">{t.title}</h3>
 
-      <div className="py-3">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <p className="text-sm font-medium text-pm-text">{t.serverName}</p>
-            <p className="text-xs text-pm-text-muted mt-0.5 max-w-[52ch]">{t.serverDescription}</p>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2">
-            {mcp.enabled && (
-              <button
-                type="button"
-                disabled={mcp.starting}
-                onClick={mcp.restart}
-                title={t.restartTitle}
-                className="flex h-8 items-center gap-1.5 rounded-md border border-pm-border bg-pm-hover px-3 text-xs font-semibold text-pm-text transition-colors hover:bg-pm-row-active cursor-pointer disabled:opacity-50 disabled:cursor-wait"
-              >
-                <RefreshCw size={12} />
-                {t.restart}
-              </button>
-            )}
+        <div className="flex shrink-0 items-center gap-2">
+          {mcp.enabled && (
             <button
               type="button"
               disabled={mcp.starting}
-              onClick={() => (mcp.enabled ? mcp.disable() : mcp.enable())}
-              className={`h-8 shrink-0 rounded-md px-3 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-wait ${
-                mcp.enabled
-                  ? 'border border-pm-border bg-pm-hover text-pm-text hover:bg-pm-row-active'
-                  : 'border-none bg-pm-accent text-white hover:brightness-110'
-              }`}
+              onClick={mcp.restart}
+              title={t.restartTitle}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-pm-text-muted transition-colors hover:bg-pm-hover hover:text-pm-text cursor-pointer disabled:opacity-50 disabled:cursor-wait"
             >
-              {mcp.starting ? t.starting : mcp.enabled ? t.turnOff : t.turnOn}
+              <RefreshCw size={13} />
             </button>
-          </div>
+          )}
+          {/* Liga/desliga como um switch (não mais um botão com texto): a
+              posição e a cor já dizem o estado, sem disputar espaço com o título. */}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={mcp.enabled}
+            disabled={mcp.starting}
+            onClick={() => (mcp.enabled ? mcp.disable() : mcp.enable())}
+            title={mcp.starting ? t.starting : mcp.enabled ? t.turnOff : t.turnOn}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 ease-in-out
+              ${mcp.enabled ? 'bg-pm-accent' : 'bg-pm-hover'}
+              ${mcp.starting ? 'opacity-50 cursor-wait' : 'cursor-pointer'}
+            `}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform duration-200 ease-in-out
+                ${mcp.enabled ? 'translate-x-6' : 'translate-x-1'}
+              `}
+            />
+          </button>
+        </div>
+      </div>
+
+      <div className="py-3">
+        <div>
+          <p className="text-sm font-medium text-pm-text">{t.serverName}</p>
+          <p className="text-xs text-pm-text-muted mt-0.5 max-w-[52ch]">{t.serverDescription}</p>
         </div>
 
         {mcp.error && <p className="mt-2 text-xs text-rose-400">{mcp.error}</p>}

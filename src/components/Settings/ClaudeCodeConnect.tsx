@@ -174,8 +174,9 @@ export function ClaudeCodeConnect({
   };
 
   return (
-    <div>
-      <p className="text-[11px] text-pm-text-muted mb-1.5 max-w-[60ch]">{t.connectIntro}</p>
+    <div className="rounded-md border border-pm-border px-3 py-2">
+      <p className="text-[11px] font-semibold text-pm-text-secondary">{t.claudeTitle}</p>
+      <p className="mt-0.5 text-[11px] text-pm-text-muted mb-1.5 max-w-[60ch]">{t.connectIntro}</p>
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"

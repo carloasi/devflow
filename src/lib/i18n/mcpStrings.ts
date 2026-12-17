@@ -71,6 +71,7 @@ const en = {
   cancel: 'Cancel',
 
   // Conectar / testar
+  claudeTitle: 'Claude Code',
   connectIntro:
     'Registers this server in your Claude Code (every folder) with the current port and token — no command to copy, the token never leaves the app. Open a new Claude Code session afterwards.',
   connect: 'Connect Claude Code',
@@ -349,6 +350,7 @@ const ptBR: McpStrings = {
   regenerateRevoke: 'Regenerar e revogar o antigo agora',
   cancel: 'Cancelar',
 
+  claudeTitle: 'Claude Code',
   connectIntro:
     'Registra este servidor no seu Claude Code (todas as pastas) com a porta e o token atuais — sem comando para copiar, e o token não sai do app. Depois, abra uma sessão nova do Claude Code.',
   connect: 'Conectar ao Claude Code',

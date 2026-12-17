@@ -1156,6 +1156,17 @@ export default function AppLayout() {
   // persiste collections não interprete aquilo como alteração local.
   const suppressPendingMarkRef = useRef(false);
   const suppressEnvPendingMarkRef = useRef(false);
+  // Marcada só ao trocar workspace: environments acabaram de vir do disco —
+  // regravar o que acabou de ser lido é I/O à toa, e nesse store
+  // (settings.devflow) uma gravação reescreve o arquivo inteiro, com os
+  // dados de TODOS os workspaces (ver store_set, lib.rs). Guarda o próprio
+  // array (não um bool): o efeito só pula quando `environments` ainda é
+  // ESSE array (===), nunca por engano uma edição de verdade que caiu depois
+  // — um bool preso em true pularia a próxima gravação real também. Nada
+  // equivalente pra collections: backfillExampleRequests sempre devolve um
+  // array novo (.map), então não dá pra distinguir por identidade "só
+  // recarreguei" de "backfill mudou algo que ainda não está salvo".
+  const skipNextEnvironmentsSaveRef = useRef<Environment[] | null>(null);
   // A árvore que o efeito de collections viu por último — o "antes" de uma
   // sincronização, pra saber quais abas abertas o merge mudou.
   const treeSeenRef = useRef<{ workspace: string; tree: CollectionItem[] } | null>(null);
@@ -1731,6 +1742,11 @@ const handleSelectWorkspace = useCallback(async (path: string) => {
     // volta a false antes desse efeito rodar, então não protege por si só).
     suppressPendingMarkRef.current = true;
         suppressEnvPendingMarkRef.current = true;
+    // E também não precisa regravar no disco o que acabou de ser lido de lá
+    // (environments: setCollections passa por backfillExampleRequests, que
+    // sempre devolve array novo — não dá pra pular com segurança por
+    // identidade, então collections continua salvando como antes).
+    skipNextEnvironmentsSaveRef.current = localData.environments;
     setCollections(backfillExampleRequests(localData.collections));
     setEnvironments(localData.environments);
     setMarkers(workspaceMarkers as Marker[]);
@@ -3064,8 +3080,12 @@ const handleRenameFromTree = (id: string, newName: string) => {
 
 useEffect(() => {
   if (!tabsHydrated.current || isSwitchingWorkspaceRef.current) return;
-  saveWorkspaceEnvironments(selectedWorkspace, environments)
-    .catch(err => console.error('Erro ao salvar environments:', err));
+  if (skipNextEnvironmentsSaveRef.current === environments) {
+    skipNextEnvironmentsSaveRef.current = null;
+  } else {
+    saveWorkspaceEnvironments(selectedWorkspace, environments)
+      .catch(err => console.error('Erro ao salvar environments:', err));
+  }
 
   // Environment editado também fica esperando push, e antes nada marcava
   // isso: só a árvore acendia o indicador. Quem só mexia numa variável via

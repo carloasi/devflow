@@ -43,20 +43,12 @@ export async function loadWorkspaceLocalData(
 
   }
 
-  const collections =
-    await storeGet<any[]>(
-      `gh_local_collections_${workspace}`
-    )
-    ||
-    [];
-
-
-  const environments =
-    await storeGet<any[]>(
-      `gh_local_environments_${workspace}`
-    )
-    ||
-    [];
+  const [collectionsRaw, environmentsRaw] = await Promise.all([
+    storeGet<any[]>(`gh_local_collections_${workspace}`),
+    storeGet<any[]>(`gh_local_environments_${workspace}`),
+  ]);
+  const collections = collectionsRaw || [];
+  const environments = environmentsRaw || [];
 
 
   return {
