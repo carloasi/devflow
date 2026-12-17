@@ -1431,6 +1431,13 @@ const aiDebugResult = activeRequestState.debugResult;
   // aba nova, sem querer no mesmo lugar, apaga a resposta dela.
   useEffect(() => { setConfirmClearResponse(false); }, [activeTabId]);
   useEffect(() => { selectedEnvIdRef.current = selectedEnvId; }, [selectedEnvId]);
+  // Única fonte do indicador de "pendente de push" pro workspace atual: cobre
+  // a abertura do app, trocar/criar/apagar workspace, tudo que muda
+  // `selectedWorkspace` — sem precisar de uma chamada explícita de
+  // setPendingPush em cada um desses lugares (e sem depender do efeito de
+  // auto-save de collections/environments rodar sem estar suprimido pra
+  // popular o estado, que é como funcionava antes).
+  useEffect(() => { setPendingPush(readPendingPush(selectedWorkspace)); }, [selectedWorkspace]);
 
 
 // Fecha o dropdown se clicar fora dele
@@ -1552,7 +1559,20 @@ useEffect(() => {
       // De outro workspace (gravada antes de a troca sair da sessão): não é a atual.
       const loadedSession = loadedSessions.find(s => s.id === loadedSessionId);
       setCurrentSessionId(loadedSession?.workspace && loadedSession.workspace !== initialWorkspace ? null : loadedSessionId);
-      setCollections(backfillExampleRequests(localData.collections));
+      // backfill antes de marcar a flag: se os dados do workspace vierem
+      // corrompidos, isto lança e cai no catch — com a flag já em true
+      // antes disso, ficaria presa e engoliria a próxima edição de verdade.
+      const fixedCollections = backfillExampleRequests(localData.collections);
+      // Environments: isso é o estado inicial vindo do disco, não uma edição
+      // do usuário — sem isso, o efeito de auto-save marcava tudo como
+      // "pendente de push" assim que o app abria (baseline de comparação
+      // começa vazio nesse primeiro run). Collections não tem a flag
+      // equivalente de propósito: o primeiro run também reconcilia cada
+      // collection com a base sincronizada (loadSyncBase mais abaixo no
+      // efeito) — suprimir tiraria essa única checagem.
+      suppressEnvPendingMarkRef.current = true;
+      skipNextEnvironmentsSaveRef.current = localData.environments;
+      setCollections(fixedCollections);
       setEnvironments(localData.environments);
       setMarkers(loadedMarkers as Marker[]);
     } catch (err) {
@@ -1736,10 +1756,16 @@ const handleSelectWorkspace = useCallback(async (path: string) => {
     setCurrentSessionId(null);
     setTabs(workspaceTabs);
     setActiveTabId(workspaceActiveId);
+    // backfill antes de marcar as flags: se os dados do workspace vierem
+    // corrompidos, isto lança e cai no catch — com as flags já em true
+    // antes disso, ficariam presas e engoliriam a próxima edição de verdade.
+    const fixedCollections = backfillExampleRequests(localData.collections);
     // Carregar os dados do workspace não é uma edição do usuário — sem isso
     // o efeito de auto-save marca o workspace recém-aberto como "pendente
     // de push" mesmo sem nenhuma alteração real (isSwitchingWorkspaceRef já
     // volta a false antes desse efeito rodar, então não protege por si só).
+    // O que está REALMENTE pendente desse workspace vem do efeito que
+    // recarrega `pendingPush` sempre que `selectedWorkspace` muda.
     suppressPendingMarkRef.current = true;
         suppressEnvPendingMarkRef.current = true;
     // E também não precisa regravar no disco o que acabou de ser lido de lá
@@ -1747,7 +1773,7 @@ const handleSelectWorkspace = useCallback(async (path: string) => {
     // sempre devolve array novo — não dá pra pular com segurança por
     // identidade, então collections continua salvando como antes).
     skipNextEnvironmentsSaveRef.current = localData.environments;
-    setCollections(backfillExampleRequests(localData.collections));
+    setCollections(fixedCollections);
     setEnvironments(localData.environments);
     setMarkers(workspaceMarkers as Marker[]);
     // Restauração autoritativa: usa o id salvo especificamente pra ESSE
