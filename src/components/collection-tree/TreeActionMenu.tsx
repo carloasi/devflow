@@ -396,6 +396,12 @@ export function TreeActionMenu({
                 value={draftDescription}
                 onChange={e => setDraftDescription(e.target.value)}
                 onKeyDown={e => {
+                  // Sem isto, o typeahead do Radix rouba as letras digitadas
+                  // (ver o mesmo cuidado no campo de busca de marcador abaixo).
+                  // Só pra tecla imprimível solta, sem modificador: atalhos
+                  // como Ctrl+Enter e Ctrl+Z precisam continuar subindo até a
+                  // janela — é o que CollectionTree.round4 confere.
+                  if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) e.stopPropagation()
                   // Enter quebra linha (é texto corrido); Ctrl/Cmd+Enter grava.
                   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) saveDescriptionAndClose()
                   if (e.key === 'Escape') {
