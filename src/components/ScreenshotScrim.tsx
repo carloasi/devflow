@@ -736,7 +736,9 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
                     }}
                     title={`Tamanho da fonte ${size}px`}
                     className={`flex h-6 w-6 items-center justify-center rounded text-pm-text-secondary ${fontSize === size ? 'bg-pm-row-active' : 'hover:bg-pm-hover'}`}
-                    style={{ fontSize: Math.min(size, 16) }}
+                    // Proporcional ao botão (24px), não capado: 18 e 24 não
+                    // podiam ficar com a mesma prévia de 16.
+                    style={{ fontSize: size * 0.75 }}
                   >
                     A
                   </button>
