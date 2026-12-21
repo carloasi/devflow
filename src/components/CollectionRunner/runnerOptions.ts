@@ -14,6 +14,13 @@
 
 export interface RunnerOptions {
   stopOnFailure: boolean;
+  /**
+   * Com vários flows (ou uma tabela de dados): por padrão um flow que falha
+   * só para ELE, e o próximo (independente) segue — ver o comentário em
+   * CollectionRunnerPanel sobre `independent`. Ligada, a falha de qualquer um
+   * para o run inteiro, como se fosse um passo solto.
+   */
+  stopAllOnFailure: boolean;
   retries: number;
   isolated: boolean;
   /**
@@ -26,7 +33,13 @@ export interface RunnerOptions {
 
 // Stop on failure ligado por padrão: num flow que cria dado, seguir depois de
 // uma falha só acumula reserva/pagamento órfão e esconde a causa.
-export const DEFAULT_RUNNER_OPTIONS: RunnerOptions = { stopOnFailure: true, retries: 0, isolated: false, retryPut: true };
+export const DEFAULT_RUNNER_OPTIONS: RunnerOptions = {
+  stopOnFailure: true,
+  stopAllOnFailure: false,
+  retries: 0,
+  isolated: false,
+  retryPut: true,
+};
 export const MAX_RETRIES = 3;
 
 const OPTIONS_KEY = 'devflow_runner_options';
@@ -39,6 +52,7 @@ export function loadRunnerOptions(): RunnerOptions {
     return {
       // Só desliga se a pessoa desligou (false gravado).
       stopOnFailure: parsed.stopOnFailure !== false,
+      stopAllOnFailure: parsed.stopAllOnFailure === true,
       retries: Number.isInteger(retries) ? Math.min(MAX_RETRIES, Math.max(0, retries)) : 0,
       isolated: parsed.isolated === true,
       retryPut: parsed.retryPut !== false,

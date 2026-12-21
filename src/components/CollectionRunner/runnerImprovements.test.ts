@@ -133,15 +133,15 @@ describe('opções do Runner guardadas', () => {
   beforeEach(() => localStorage.clear());
 
   it('salva e lê; valor estranho volta ao padrão', () => {
-    saveRunnerOptions({ stopOnFailure: true, retries: 2, isolated: true, retryPut: false });
-    expect(loadRunnerOptions()).toEqual({ stopOnFailure: true, retries: 2, isolated: true, retryPut: false });
+    saveRunnerOptions({ stopOnFailure: true, stopAllOnFailure: true, retries: 2, isolated: true, retryPut: false });
+    expect(loadRunnerOptions()).toEqual({ stopOnFailure: true, stopAllOnFailure: true, retries: 2, isolated: true, retryPut: false });
     localStorage.setItem('devflow_runner_options', JSON.stringify({ retries: 99, stopOnFailure: 'sim' }));
     // PUT refeito por padrão (era assim antes da opção existir).
-    expect(loadRunnerOptions()).toEqual({ stopOnFailure: true, retries: 3, isolated: false, retryPut: true });
+    expect(loadRunnerOptions()).toEqual({ stopOnFailure: true, stopAllOnFailure: false, retries: 3, isolated: false, retryPut: true });
     // Sem nada guardado: Stop on failure ligado; desligado só se a pessoa desligou.
     localStorage.clear();
     expect(loadRunnerOptions().stopOnFailure).toBe(true);
-    saveRunnerOptions({ stopOnFailure: false, retries: 0, isolated: false, retryPut: true });
+    saveRunnerOptions({ stopOnFailure: false, stopAllOnFailure: false, retries: 0, isolated: false, retryPut: true });
     expect(loadRunnerOptions().stopOnFailure).toBe(false);
   });
 

@@ -1827,7 +1827,9 @@ export function CollectionRunnerPanel({
         // está — cada flow costuma começar pelo próprio login).
         // Um passo solto na raiz não é um flow: a falha dele para o run (ou,
         // com tabela, a linha).
-        const independent = !!rows || (multiFlowRun && flowOf(entry) !== '')
+        // "Stop entire run": a pessoa quer que QUALQUER falha pare tudo, não
+        // só o flow/linha onde ela aconteceu.
+        const independent = !ctx.options.stopAllOnFailure && (!!rows || (multiFlowRun && flowOf(entry) !== ''))
         if (independent && j < runEntries.length && !stopRef.current) {
           idx = j - 1
           continue
@@ -2776,6 +2778,7 @@ export function CollectionRunnerPanel({
     !dataSet && iterations !== 1 ? `${iterations} iterations` : null,
     delayMs > 0 ? `${delayMs} ms delay` : null,
     options.stopOnFailure !== DEFAULT_RUNNER_OPTIONS.stopOnFailure ? (options.stopOnFailure ? 'stop on failure' : 'keeps going after a failure') : null,
+    options.stopAllOnFailure !== DEFAULT_RUNNER_OPTIONS.stopAllOnFailure ? 'stop entire run' : null,
     options.retries !== DEFAULT_RUNNER_OPTIONS.retries ? `retry ${options.retries}×` : null,
     options.isolated !== DEFAULT_RUNNER_OPTIONS.isolated ? 'isolated' : null,
   ].filter((x): x is string => !!x)
@@ -3232,6 +3235,21 @@ export function CollectionRunnerPanel({
                     />
                     Stop on failure
                   </label>
+                  {(multiFlow || !!dataSet) && (
+                    <label
+                      className="flex items-center gap-1.5 text-[11px] text-pm-text-muted cursor-pointer"
+                      title="By default, a failed flow (or data row) only stops itself — the next, independent one still runs. Turn this on to stop the whole run at the first failure, like a lone step at the root."
+                    >
+                      <input
+                        type="checkbox"
+                        checked={options.stopAllOnFailure}
+                        disabled={running || paused || !options.stopOnFailure}
+                        onChange={e => setOptions({ stopAllOnFailure: e.target.checked })}
+                        className="accent-[#f26b3a]"
+                      />
+                      Stop entire run
+                    </label>
+                  )}
                   <div
                     className="flex items-center gap-1.5"
                     title="Redo a step that failed because of the network or the gateway (timeout, connection error, 502, 503, 504) or asked to slow down (429, waiting what Retry-After says, up to 30 s). A 4xx, a 500 or a failed test is never redone — the service answered. A POST or PATCH is redone only when it never reached the server (DNS, connection refused): after a timeout or a 502/503/504 it may have created the order or payment."
