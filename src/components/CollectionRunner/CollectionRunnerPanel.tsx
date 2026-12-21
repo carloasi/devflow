@@ -3230,7 +3230,11 @@ export function CollectionRunnerPanel({
                       type="checkbox"
                       checked={options.stopOnFailure}
                       disabled={running || paused}
-                      onChange={e => setOptions({ stopOnFailure: e.target.checked })}
+                      onChange={e => setOptions(
+                        // Desliga junto: senão "Stop entire run" fica marcado e cinza,
+                        // escondido, e reaparece ligado se "Stop on failure" voltar.
+                        e.target.checked ? { stopOnFailure: true } : { stopOnFailure: false, stopAllOnFailure: false }
+                      )}
                       className="accent-[#f26b3a]"
                     />
                     Stop on failure
