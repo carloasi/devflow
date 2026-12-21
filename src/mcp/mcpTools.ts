@@ -1280,13 +1280,21 @@ function retargetCopiedJumps(built: BuiltStep[]): void {
   }
   if (renamed.size === 0) return;
   const current = new Set(built.map(step => step.node.name));
-  const fix = (code: string) =>
-    code.replace(NEXT_REQUEST_RE, (whole, fn: string, quote: string, target: string) =>
-      current.has(target) || !renamed.has(target) ? whole : `${fn}(${quote}${renamed.get(target)}${quote})`
-    );
   for (const step of built) {
     const scripts = step.node.request?.scripts;
     if (!step.node.request || !scripts) continue;
+    // A própria origem DESTE passo: um salto pra ela é o passo saltando pra si mesmo (ex.
+    // "Insert Passenger" copiada 3x pra 3 passageiros, cada cópia com
+    // setNextRequest("Insert Passenger")) — vale ANTES do mapa global, que (a mesma origem
+    // usada em vários passos) só guarda o 1º copiado e mandaria as outras cópias de volta
+    // pra ele, virando um loop pro passo 1 em vez de cada uma manter o próprio salto.
+    const ownOld = new Set([step.sourceName, step.scriptsSourceName].filter((n): n is string => !!n));
+    const fix = (code: string) =>
+      code.replace(NEXT_REQUEST_RE, (whole, fn: string, quote: string, target: string) => {
+        if (current.has(target)) return whole;
+        if (ownOld.has(target)) return `${fn}(${quote}${step.node.name}${quote})`;
+        return renamed.has(target) ? `${fn}(${quote}${renamed.get(target)}${quote})` : whole;
+      });
     step.node.request = {
       ...step.node.request,
       scripts: { preRequest: fix(scripts.preRequest ?? ''), postResponse: fix(scripts.postResponse ?? '') },

@@ -1,6 +1,6 @@
 import { CollectionItem } from '@/app/types/CollectionItem'
 import { sanitizeJsonBodyForSend } from '@/lib/sanitizeJsonBody'
-import { curlDataFlag, curlHeader, curlMethodFlag } from '@/lib/codeSnippets'
+import { curlDataFlag, curlHeader, curlMethodFlag, redactSecretValue } from '@/lib/codeSnippets'
 import { replacePathParams } from '@/lib/pathParams'
 import { buildGrpcurlCommand } from '@/components/Grpc/grpcurl'
 import { emptyGrpcRequest } from '@/app/types/Grpc'
@@ -44,7 +44,11 @@ export function buildItemGrpcurl(item: CollectionItem, env: Record<string, strin
 
 const shellQuote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`
 
-export function buildItemCurl(item: CollectionItem, env: Record<string, string>): string {
+export function buildItemCurl(
+  item: CollectionItem,
+  env: Record<string, string>,
+  redactSecrets = false
+): string {
   const req = item.request
   const method = item.method || 'GET'
   const bodyType = req?.bodyType ?? (req?.body ? 'raw' : 'none')
@@ -57,7 +61,8 @@ export function buildItemCurl(item: CollectionItem, env: Record<string, string>)
     const key = replaceEnv(h.key ?? '', env).trim()
     if (h.enabled === false || !key) continue
     if (key.toLowerCase() === 'authorization') hasAuthorizationHeader = true
-    parts.push(`--header ${shellQuote(curlHeader(key, replaceEnv(h.value ?? '', env)))}`)
+    const value = replaceEnv(h.value ?? '', env)
+    parts.push(`--header ${shellQuote(curlHeader(key, redactSecrets ? redactSecretValue(value) : value))}`)
   }
 
   // Um Authorization escrito à mão na tabela de Headers continua valendo:
@@ -68,11 +73,13 @@ export function buildItemCurl(item: CollectionItem, env: Record<string, string>)
   if (hasAuthorizationHeader) {
     // nada: o header já foi escrito acima.
   } else if (auth?.type === 'bearer' && auth.token?.trim()) {
-    parts.push(`--header ${shellQuote(`Authorization: Bearer ${replaceEnv(auth.token, env)}`)}`)
+    const token = replaceEnv(auth.token, env)
+    parts.push(`--header ${shellQuote(`Authorization: Bearer ${redactSecrets ? redactSecretValue(token) : token}`)}`)
   } else if (auth?.type === 'basic' && (auth.username || auth.password)) {
     parts.push(`--user ${shellQuote(`${replaceEnv(auth.username ?? '', env)}:${replaceEnv(auth.password ?? '', env)}`)}`)
   } else if (auth?.type === 'apikey' && auth.key?.trim()) {
-    parts.push(`--header ${shellQuote(curlHeader(auth.key, replaceEnv(auth.value ?? '', env)))}`)
+    const value = replaceEnv(auth.value ?? '', env)
+    parts.push(`--header ${shellQuote(curlHeader(auth.key, redactSecrets ? redactSecretValue(value) : value))}`)
   }
 
   if (withBody) {

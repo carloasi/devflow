@@ -86,7 +86,7 @@ export function SettingsModal({ isOpen, onClose, requestedSection, mcp, extensio
       ? [{ id: 'extensions' as const, label: 'Extensions', icon: <Puzzle size={14} />, render: () => <ExtensionsSettingsSection host={extensionHost} /> }]
       : []),
     { id: 'data', label: 'Data', icon: <Database size={14} />, render: () => <DataSettingsSection /> },
-    { id: 'shortcuts', label: 'Shortcuts', icon: <Keyboard size={14} />, render: () => <ShortcutsSettingsSection /> },
+    { id: 'shortcuts', label: 'Print & Gravação', icon: <Keyboard size={14} />, render: () => <ShortcutsSettingsSection /> },
     {
       id: 'advanced',
       label: syncText.scAdvanced,

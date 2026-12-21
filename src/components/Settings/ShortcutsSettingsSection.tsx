@@ -29,6 +29,10 @@ const ROWS: Array<{ key: keyof ScrimShortcuts; label: string; hint: string }> = 
 export function ShortcutsSettingsSection() {
   const [shortcuts, setShortcuts] = useState<ScrimShortcuts>(DEFAULT_SCRIM_SHORTCUTS);
   const [capturing, setCapturing] = useState<keyof ScrimShortcuts | null>(null);
+  // Duas ações com o mesmo atalho: a que for checada primeiro no handler
+  // (ScreenRecorder.tsx/AppLayout.tsx) sempre "ganha" e a outra nunca
+  // dispara — por isso recusa o combo em vez de deixar sobrescrever.
+  const [conflict, setConflict] = useState<string | null>(null);
   const [videoFolder, setVideoFolder] = useState<string | null>(null);
   const [videoQuality, setVideoQuality] = useState<VideoQuality>(DEFAULT_VIDEO_QUALITY);
 
@@ -57,12 +61,27 @@ export function ShortcutsSettingsSection() {
   };
 
   useEffect(() => {
-    if (!capturing) return;
+    if (!capturing) { setConflict(null); return; }
     const onKey = (e: KeyboardEvent) => {
       e.preventDefault();
       if (e.key === 'Escape') { setCapturing(null); return; }
       const combo = comboFromEvent(e);
       if (!combo) return; // só modificador apertado ainda, espera a tecla
+      // Tecla "normal" (letra/número/símbolo) sem Ctrl/Alt: Shift sozinho não
+      // conta, já que é só a forma de digitar maiúscula/símbolo — aceitar
+      // isso aqui hijackaria qualquer campo de texto do app (URL, body,
+      // variável...) toda vez que o usuário digitasse essa tecla.
+      const isPlainTypingKey = e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey;
+      if (isPlainTypingKey) {
+        setConflict(`"${combo}" é uma tecla normal — ia disparar sempre que digitar ela em qualquer campo de texto. Use uma tecla de função (F1-F12) ou combine com Ctrl/Alt.`);
+        return;
+      }
+      const clashing = ROWS.find(r => r.key !== capturing && shortcuts[r.key] === combo);
+      if (clashing) {
+        setConflict(`"${combo}" já é o atalho de "${clashing.label}" — escolha outra tecla.`);
+        return; // continua capturando, deixa tentar outra tecla
+      }
+      setConflict(null);
       const next = { ...shortcuts, [capturing]: combo };
       setShortcuts(next);
       setCapturing(null);
@@ -80,8 +99,9 @@ export function ShortcutsSettingsSection() {
 
   return (
     <div>
-      <h3 className="text-sm font-semibold text-pm-text mb-2">Shortcuts</h3>
+      <h3 className="text-sm font-semibold text-pm-text mb-2">Print & Gravação</h3>
       <p className="text-xs text-pm-text-muted mb-3">Atalhos de teclado pro Print Scrim e pra gravação de tela.</p>
+      {conflict && <p className="text-xs text-red-400 mb-3">{conflict}</p>}
 
       <div className="flex items-center justify-between py-2.5 border-t border-pm-border">
         <div className="flex-1 pr-4">

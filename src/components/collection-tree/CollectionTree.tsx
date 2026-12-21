@@ -50,7 +50,7 @@ import {
 import { TreeSearch } from './TreeSearch'
 import { MarkersDialog } from './MarkersDialog'
 import { MarkerPopover } from './MarkerPopover'
-import { scanTree } from '@/lib/secretScan'
+import { applySecretActions, clearOAuth2ClientIds, scanTree } from '@/lib/secretScan'
 import { ExportSecretsDialog } from './ExportSecretsDialog'
 import { MarkerGlyph } from './MarkerGlyph'
 import { TreeContextMenu } from './TreeContextMenu'
@@ -921,13 +921,15 @@ export function CollectionTree({
   const [filterMarkerIds, setFilterMarkerIds] = useState<string[]>([])
 
   const toggleFilterMarker = useCallback((markerId: string) => {
-    // Zera os "revelados": item criado ou renomeado ANTES do filtro ficava na
-    // lista sem ter o marcador. Os de depois, com o filtro ligado, ficam.
-    setSearch(search)
+    // Zera os "revelados" só ao LIGAR o primeiro filtro: item criado ou
+    // renomeado ANTES do filtro ficava na lista sem ter o marcador. Fazer
+    // isso em QUALQUER troca (somar/tirar marcador já filtrando) apagava o
+    // que acabou de ser colado/revelado sob o filtro que já estava ligado.
+    if (filterMarkerIds.length === 0) setSearch(search)
     setFilterMarkerIds(prev =>
       prev.includes(markerId) ? prev.filter(id => id !== markerId) : [...prev, markerId]
     )
-  }, [search, setSearch])
+  }, [search, setSearch, filterMarkerIds])
 
   // Marcador que sumiu do catálogo não pode continuar filtrando a árvore em
   // silêncio: sem isto o usuário veria a árvore recortada sem nenhum chip
@@ -1237,6 +1239,17 @@ export function CollectionTree({
     setPendingExportId(null)
     void runExport(item)
   }, [runExport])
+
+  // Esvazia cada achado (mesma ação 'clear' do Settings → Security) antes de
+  // exportar — sem criar variável nem mexer no environment, só pra zerar o
+  // arquivo que vai sair.
+  const exportWithoutSecrets = useCallback((shown: CollectionItem) => {
+    const item = findNodeById(items, shown.id) ?? shown
+    const decisions = scanTree([item]).map(finding => ({ finding, action: { type: 'clear' as const } }))
+    const { roots } = applySecretActions([item], decisions)
+    setPendingExportId(null)
+    void runExport(clearOAuth2ClientIds(roots)[0])
+  }, [items, runExport])
 
   // "Export as HTML runner": o flow vira um .html que roda os passos no
   // navegador (lib/flowHtml). Primeiro abre a janela de escolhas
@@ -1943,6 +1956,7 @@ export function CollectionTree({
       item.protocol === 'grpc'
         ? copyText(buildItemGrpcurl(item, envMap), 'grpcurl command')
         : copyText(buildItemCurl(item, envMap), 'cURL'),
+    copyCurlRedacted: (item: CollectionItem) => copyText(buildItemCurl(item, envMap, true), 'cURL sem secrets'),
     importCurl: (parentId: string) => setCurlDialogParentId(parentId),
     run: onRunItem ? (item: CollectionItem) => onRunItem(item) : undefined,
     // Com busca ou filtro de marcador, o menu passa a cópia podada da pasta:
@@ -2275,13 +2289,16 @@ export function CollectionTree({
   // Clique num favorito: abre o caminho até ele e põe o foco na linha. Pasta
   // também abre ela mesma; request/example abre a aba.
   const openFavorite = useCallback((item: CollectionItem) => {
+    // Com busca ou filtro de marcador o favorito pode estar fora do filtro:
+    // sem isto o foco caía numa linha que não está na tela (ver focusItemById).
+    reveal(item.id)
     const path = findPathToItem(items, item.id) ?? []
     expandPath(item.type === 'folder' ? [...path, item.id] : path)
     scrolledFocusRef.current = null
     setFocusedId(item.id)
     if (item.type !== 'folder') onRequestSelect?.(item)
     requestAnimationFrame(() => scrollRef.current?.focus({ preventScroll: true }))
-  }, [items, expandPath, onRequestSelect])
+  }, [items, expandPath, onRequestSelect, reveal])
 
   // Mesma ideia do openFavorite acima, só que a partir de um ID solto — é o
   // que um achado do scanner de segredos tem em mãos (SecretFinding.requestId),
@@ -3135,6 +3152,7 @@ export function CollectionTree({
         onOpenItem={focusItemById}
         onCancel={closeExportSecrets}
         onExport={exportDespiteSecrets}
+        onExportWithoutSecrets={exportWithoutSecrets}
       />
 
     </div>

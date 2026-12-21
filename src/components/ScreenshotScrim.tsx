@@ -35,7 +35,7 @@ export interface Rect {
 export type Shape =
   | { type: 'rect'; x: number; y: number; w: number; h: number; color: string; strokeWidth: number }
   | { type: 'arrow'; x1: number; y1: number; x2: number; y2: number; color: string; strokeWidth: number }
-  | { type: 'text'; x: number; y: number; text: string; color: string };
+  | { type: 'text'; x: number; y: number; text: string; color: string; fontSize: number };
 
 type Tool = 'select' | 'rect' | 'arrow' | 'text';
 
@@ -47,6 +47,8 @@ type DragState =
 const DEFAULT_COLOR = '#ef4444';
 const COLORS = ['#ef4444', '#f59e0b', '#22c55e', '#3b82f6', '#a855f7', '#ffffff'];
 const STROKE_WIDTHS = [2, 4, 6];
+const FONT_SIZES = [12, 14, 18, 24];
+const DEFAULT_FONT_SIZE = 14;
 
 /** Dois pontos quaisquer (arrastar pode ir em qualquer direção) → retângulo normalizado. */
 export function normalizeRect(start: Point, current: Point): Rect {
@@ -93,9 +95,11 @@ function hitTestShape(shape: Shape, p: Point): boolean {
   if (shape.type === 'arrow') {
     return distanceToSegment(p, { x: shape.x1, y: shape.y1 }, { x: shape.x2, y: shape.y2 }) <= 8;
   }
-  // Texto: não tem medida real sem um canvas à mão — aproxima pela quantidade de caracteres.
-  const w = shape.text.length * 8 + 4;
-  return p.x >= shape.x && p.x <= shape.x + w && p.y >= shape.y && p.y <= shape.y + 20;
+  // Texto: não tem medida real sem um canvas à mão — aproxima pela quantidade
+  // de caracteres, escalado pelo tamanho da fonte (calibrado em cima de 14px).
+  const textScale = shape.fontSize / 14;
+  const w = shape.text.length * 8 * textScale + 4;
+  return p.x >= shape.x && p.x <= shape.x + w && p.y >= shape.y && p.y <= shape.y + 20 * textScale;
 }
 
 function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, scaleX: number, scaleY: number) {
@@ -129,7 +133,7 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, scaleX: number, 
     ctx.closePath();
     ctx.fill();
   } else {
-    ctx.font = `600 ${14 * scale}px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`;
+    ctx.font = `600 ${shape.fontSize * scale}px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`;
     ctx.textBaseline = 'top';
     ctx.fillText(shape.text, shape.x * scaleX, shape.y * scaleY);
   }
@@ -157,6 +161,17 @@ export interface ScreenshotScrimProps {
 }
 
 export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
+  // onClose/onError vêm do AppLayout como closures novas a cada render dele
+  // (mesmo motivo documentado em ScreenRecorder.tsx) — se o efeito de
+  // captura de tela logo abaixo dependesse delas direto, qualquer re-render
+  // do AppLayout enquanto o print está aberto (há vários, de outras partes
+  // do app) refazia a "foto" da tela e trocava o fundo por baixo do usuário
+  // no meio da edição.
+  const onCloseRef = useRef(onClose);
+  const onErrorRef = useRef(onError);
+  onCloseRef.current = onClose;
+  onErrorRef.current = onError;
+
   const [snapshot, setSnapshot] = useState<HTMLCanvasElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -175,11 +190,24 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
   const [tool, setTool] = useState<Tool>('select');
   const [color, setColor] = useState(DEFAULT_COLOR);
   const [strokeWidth, setStrokeWidth] = useState(STROKE_WIDTHS[0]);
+  const [fontSize, setFontSize] = useState(DEFAULT_FONT_SIZE);
   const [shapes, setShapes] = useState<Shape[]>([]);
   const [draft, setDraft] = useState<Shape | null>(null);
   const [textInput, setTextInput] = useState<Point | null>(null);
   const annotStartRef = useRef<Point | null>(null);
   const annotCanvasRef = useRef<HTMLCanvasElement>(null);
+  const textInputRef = useRef<HTMLInputElement>(null);
+
+  // O campo de texto nasce no mousedown do próprio clique que o cria — se o
+  // focus vem de autoFocus (síncrono, no commit), o mouseup/click nativo
+  // desse MESMO clique ainda em andamento pode devolver o foco pra trás
+  // (ou tirar dele), e o campo nunca chega a aparecer de fato. Adiar o
+  // focus pro próximo tick deixa esse clique terminar primeiro.
+  useEffect(() => {
+    if (!textInput) return;
+    const id = setTimeout(() => textInputRef.current?.focus(), 0);
+    return () => clearTimeout(id);
+  }, [textInput]);
 
   // Edição de forma já colocada: selecionar (clicar com a ferramenta
   // "select"), depois arrastar o corpo pra mover ou uma alça pra redimensionar.
@@ -198,6 +226,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
     if (!s) return;
     setColor(s.color);
     if (s.type !== 'text') setStrokeWidth(s.strokeWidth);
+    else setFontSize(s.fontSize);
   }, [selected, shapes]);
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -210,6 +239,16 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
     html2canvas(document.body, {
       backgroundColor: null,
       ignoreElements: el => el === rootRef.current,
+      // position: sticky (cabeçalho de grupo do Runner, da árvore, etc.)
+      // sai transparente no html2canvas — ele não recalcula a posição
+      // "grudada" no clone que tira a foto. Vira position: static só nesse
+      // clone (a tela de verdade não é tocada), do jeito que ficaria
+      // naquele instante do scroll.
+      onclone: clonedDoc => {
+        clonedDoc.querySelectorAll<HTMLElement>('*').forEach(el => {
+          if (getComputedStyle(el).position === 'sticky') el.style.position = 'static';
+        });
+      },
     })
       .then(canvas => {
         if (!cancelled) setSnapshot(canvas);
@@ -219,10 +258,10 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
         const message = e?.message ?? String(e);
         console.error('Print scrim: falha ao capturar a tela', e);
         setError(`Não deu pra tirar a foto da tela: ${message}`);
-        try { onError?.(`Falha ao capturar a tela: ${message}`); } catch { /* nada a fazer */ }
+        try { onErrorRef.current?.(`Falha ao capturar a tela: ${message}`); } catch { /* nada a fazer */ }
       });
     return () => { cancelled = true; };
-  }, [onError]);
+  }, []);
 
   // Redesenha a prévia (formas prontas + a que está sendo arrastada agora)
   // toda vez que alguma delas muda.
@@ -247,6 +286,11 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
       if (rd) {
         const mouse = { x: e.clientX, y: e.clientY };
         const newRect = normalizeRect(rd.anchor, mouse);
+        // Sem isso dava pra arrastar uma alça até colapsar a seleção (w ou h
+        // perto de 0) — as alças continuam ali, minúsculas e quase
+        // impossíveis de pegar de novo, e copiar/salvar vira um recorte
+        // inútil. Mesmo limiar da criação da seleção (handleMouseUp).
+        if (newRect.w < 8 || newRect.h < 8) return;
         const dx = newRect.x - rd.oldRect.x, dy = newRect.y - rd.oldRect.y;
         setStart(rd.anchor);
         setCurrent(mouse);
@@ -314,9 +358,9 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
 
   const handleFinalize = useCallback(async () => {
     const crop = buildCroppedCanvas();
-    if (!crop) { onClose(); return; }
+    if (!crop) { onCloseRef.current(); return; }
     const ctx = crop.getContext('2d');
-    if (!ctx) { onClose(); return; }
+    if (!ctx) { onCloseRef.current(); return; }
     const sw = crop.width, sh = crop.height;
 
     let lastError: unknown = null;
@@ -325,7 +369,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
       const image = await TauriImage.new(new Uint8Array(rgba), sw, sh);
       await writeImage(image);
       setCopied(true);
-      setTimeout(onClose, 500);
+      setTimeout(() => onCloseRef.current(), 500);
       return;
     } catch (e) {
       lastError = e;
@@ -340,7 +384,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
       );
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
       setCopied(true);
-      setTimeout(onClose, 500);
+      setTimeout(() => onCloseRef.current(), 500);
     } catch (e) {
       // Fica visível um instante (senão parece que travou) e fecha sozinho —
       // Esc também fecha antes disso, se o usuário preferir.
@@ -352,10 +396,10 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
       // onError primeiro e isolado: é o caminho mais confiável (Console já
       // funciona) — um erro síncrono no writeText (plugin indisponível, por
       // exemplo) não pode impedir ele de rodar.
-      try { onError?.(message); } catch { /* nada a fazer */ }
+      try { onErrorRef.current?.(message); } catch { /* nada a fazer */ }
       try { writeText(message).catch(() => {}); } catch { /* nada a fazer */ }
     }
-  }, [buildCroppedCanvas, onClose, onError]);
+  }, [buildCroppedCanvas]);
 
   const handleSave = useCallback(async () => {
     const crop = buildCroppedCanvas();
@@ -369,21 +413,25 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
       );
       await writeFile(destPath, new Uint8Array(await blob.arrayBuffer()));
       setSaved(true);
-      setTimeout(onClose, 800);
+      setTimeout(() => onCloseRef.current(), 800);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       console.error('Print scrim: falha ao salvar', e);
       setError(`Não deu pra salvar o arquivo: ${message}`);
-      try { onError?.(`Falha ao salvar o print: ${message}`); } catch { /* nada a fazer */ }
+      try { onErrorRef.current?.(`Falha ao salvar o print: ${message}`); } catch { /* nada a fazer */ }
     }
-  }, [buildCroppedCanvas, onClose, onError]);
+  }, [buildCroppedCanvas]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // Escape sempre cancela, além do atalho configurável (padrão já é
-      // Escape) — se o usuário remapear pra outra tecla, Escape continua
-      // funcionando como saída de emergência.
-      if (e.key === 'Escape' || matchesCombo(e, cancelCombo)) { onClose(); return; }
+      // Enquanto o campo de texto da anotação está aberto, essas teclas são
+      // conteúdo digitado, não atalho — sem o "e textInput", a primeira letra
+      // digitada que batesse com o atalho de cancelar (configurável; Escape
+      // nunca aparece num texto normal, mas outra tecla remapeada pode)
+      // fechava a ferramenta inteira no meio da digitação, perdendo tudo.
+      // Escape aqui só descarta o texto (volta pra "Selecionar"), não fecha.
+      if (textInput && e.key === 'Escape') { e.preventDefault(); setTextInput(null); setTool('select'); return; }
+      if (!textInput && (e.key === 'Escape' || matchesCombo(e, cancelCombo))) { onCloseRef.current(); return; }
       if (e.key === 'Enter' && phase === 'editing' && !textInput) {
         e.preventDefault();
         void handleFinalize();
@@ -396,7 +444,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, phase, textInput, handleFinalize, selected, cancelCombo]);
+  }, [phase, textInput, handleFinalize, selected, cancelCombo]);
 
   // ── Fase 1: escolher a área ────────────────────────────────────────────
   const handleMouseDown = (e: ReactMouseEvent) => {
@@ -470,7 +518,17 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
   };
 
   const handleAnnotMouseUp = () => {
-    if (draft) {
+    // Clicar sem arrastar deixava um retângulo 0x0 ou uma seta de
+    // comprimento zero na imagem final — invisível a olho nu no retângulo,
+    // mas a farpa da seta ainda desenhava uma marquinha no ponto clicado.
+    // Mesmo limiar da seleção da área (normalizeRect/handleMouseUp).
+    const tooSmall =
+      draft?.type === 'rect'
+        ? draft.w < 4 || draft.h < 4
+        : draft?.type === 'arrow'
+        ? Math.hypot(draft.x2 - draft.x1, draft.y2 - draft.y1) < 4
+        : false;
+    if (draft && !tooSmall) {
       setShapes(prev => [...prev, draft]);
       // Já seleciona a forma recém-desenhada — dá pra trocar cor/espessura
       // na hora, sem precisar clicar em "Selecionar" e nela de novo.
@@ -483,7 +541,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
 
   const commitText = (value: string) => {
     if (textInput && value.trim()) {
-      setShapes(prev => [...prev, { type: 'text', x: textInput.x, y: textInput.y, text: value.trim(), color }]);
+      setShapes(prev => [...prev, { type: 'text', x: textInput.x, y: textInput.y, text: value.trim(), color, fontSize }]);
       setSelected(shapes.length);
       setTool('select');
     }
@@ -500,10 +558,15 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
   // ferramenta ativa, ou a forma selecionada, for de texto.
   const selectedShapeKind = selected !== null ? shapes[selected]?.type : tool;
 
+  // data-blocking-overlay: sem isto, Ctrl+Enter aqui também disparava o
+  // "Enviar request" da aba por trás — isRequestShortcut (requestShortcuts.ts)
+  // já suprime esse atalho pra outras telas que cobrem o app (Settings,
+  // ModalCard) via esse mesmo atributo, só faltava aqui.
   return (
     <div
       ref={rootRef}
       data-screenshot-scrim
+      data-blocking-overlay
       className="fixed inset-0 select-none"
       style={{ zIndex: 20000, cursor: !snapshot ? 'wait' : phase === 'selecting' ? 'crosshair' : 'default' }}
       onMouseDown={handleMouseDown}
@@ -579,10 +642,10 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
           )}
           {textInput && (
             <input
-              autoFocus
+              ref={textInputRef}
               placeholder="Texto..."
-              className="absolute min-w-[80px] rounded border border-pm-accent bg-pm-surface px-1 py-0.5 text-[13px] text-pm-text outline-none"
-              style={{ left: textInput.x, top: textInput.y - 2 }}
+              className="absolute min-w-[80px] rounded border border-pm-accent bg-pm-surface px-1 py-0.5 font-semibold text-pm-text outline-none"
+              style={{ left: textInput.x, top: textInput.y - 2, fontSize }}
               onBlur={e => commitText(e.currentTarget.value)}
               onKeyDown={e => {
                 if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
@@ -641,6 +704,29 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
                     className={`flex h-6 w-6 items-center justify-center rounded ${strokeWidth === w ? 'bg-pm-row-active' : 'hover:bg-pm-hover'}`}
                   >
                     <span className="rounded-full bg-pm-text-secondary" style={{ width: w + 2, height: w + 2 }} />
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          {selectedShapeKind === 'text' && (
+            <>
+              <div className="mx-1 h-4 w-px bg-pm-border" />
+              <div className="flex items-center gap-0.5">
+                {FONT_SIZES.map(size => (
+                  <button
+                    key={size}
+                    onClick={() => {
+                      setFontSize(size);
+                      if (selected !== null) {
+                        setShapes(prev => prev.map((s, i) => (i === selected && s.type === 'text' ? { ...s, fontSize: size } : s)));
+                      }
+                    }}
+                    title={`Tamanho da fonte ${size}px`}
+                    className={`flex h-6 w-6 items-center justify-center rounded text-pm-text-secondary ${fontSize === size ? 'bg-pm-row-active' : 'hover:bg-pm-hover'}`}
+                    style={{ fontSize: Math.min(size, 16) }}
+                  >
+                    A
                   </button>
                 ))}
               </div>
@@ -710,7 +796,8 @@ function SelectionOutline({ shape }: { shape: Shape }) {
   } else if (shape.type === 'arrow') {
     box = normalizeRect({ x: shape.x1, y: shape.y1 }, { x: shape.x2, y: shape.y2 });
   } else {
-    box = { x: shape.x, y: shape.y, w: shape.text.length * 8 + 4, h: 20 };
+    const textScale = shape.fontSize / 14;
+    box = { x: shape.x, y: shape.y, w: shape.text.length * 8 * textScale + 4, h: 20 * textScale };
   }
   const pad = 4;
   return (

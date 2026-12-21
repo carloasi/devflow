@@ -135,58 +135,59 @@ function ExtensionFrame({ host, id, name, html, themeCss }: ExtensionFrameProps)
     return () => window.removeEventListener('message', answer);
   }, [src, srcDoc]);
 
+  const HANDLE_H = 16;
+
+  // O contêiner do painel (e o slot da alça dentro dele) fica SEMPRE presente
+  // na árvore, só com classe/estilo diferentes — só o conteúdo (handle) entra
+  // e sai condicionalmente, nunca a posição do iframe. Um `return` com forma
+  // de árvore diferente pro caso colapsado desmontava e remontava o iframe
+  // ao expandir (o React só reaproveita o nó quando tipo e posição batem),
+  // perdendo o estado JS de dentro dele e fechando o painel sozinho.
   return (
     <div className="relative flex h-full items-center" style={{ width: slotWidth }}>
-      {size.expanded && (
-        <div
-          onMouseDown={handleDragStart}
-          title="Drag to move"
-          className="absolute flex cursor-move items-center justify-center rounded-t-lg border border-b-0 border-pm-border bg-pm-surface"
-          style={{
-            bottom: size.height,
-            right: 0,
-            width: size.width,
-            height: 14,
-            transform: `translate(${drag.dx}px, ${drag.dy}px)`,
-            zIndex: 10061,
-          }}
-        >
-          <GripHorizontal size={12} className="text-pm-text-muted" />
-        </div>
-      )}
-      <iframe
-        // HTML ou tema novo: moldura nova, que pede o conteúdo de novo.
-        key={srcDoc}
-        ref={ref}
-        title={name}
-        // allow-scripts sem allow-same-origin: a extensão roda em origem
-        // opaca, sem acesso a storage/cookies do app.
-        sandbox="allow-scripts"
-        {...(src ? { src } : { srcDoc })}
-        onLoad={() => host.registerFrame(id, ref.current?.contentWindow ?? null)}
+      <div
+        className={
+          size.expanded
+            ? 'absolute overflow-hidden rounded-lg border border-pm-border bg-pm-surface shadow-2xl'
+            : undefined
+        }
         style={
           size.expanded
             ? {
-                // Expandido vira overlay ancorado subindo a partir da barra
-                // — um popover não caberia nos 22px do widget. Arrastado
-                // pela alça acima, desloca com transform a partir desse
-                // canto — dá pra levar pra qualquer lugar da tela.
-                position: 'absolute',
                 bottom: 0,
                 right: 0,
                 width: size.width,
-                height: size.height,
-                zIndex: 10060,
+                height: size.height + HANDLE_H,
                 transform: `translate(${drag.dx}px, ${drag.dy}px)`,
+                zIndex: 10060,
               }
-            : { width: size.width, height: size.height }
+            : undefined
         }
-        className={
-          size.expanded
-            ? 'rounded-lg border border-pm-border bg-pm-surface shadow-2xl'
-            : 'border-0 bg-transparent'
-        }
-      />
+      >
+        {size.expanded && (
+          <div
+            onMouseDown={handleDragStart}
+            title="Drag to move"
+            className="flex cursor-move items-center justify-center border-b border-pm-border bg-pm-hover"
+            style={{ height: HANDLE_H }}
+          >
+            <GripHorizontal size={12} className="text-pm-text-muted" />
+          </div>
+        )}
+        <iframe
+          // HTML ou tema novo: moldura nova, que pede o conteúdo de novo.
+          key={srcDoc}
+          ref={ref}
+          title={name}
+          // allow-scripts sem allow-same-origin: a extensão roda em origem
+          // opaca, sem acesso a storage/cookies do app.
+          sandbox="allow-scripts"
+          {...(src ? { src } : { srcDoc })}
+          onLoad={() => host.registerFrame(id, ref.current?.contentWindow ?? null)}
+          style={{ width: size.width, height: size.height }}
+          className="border-0 bg-transparent"
+        />
+      </div>
     </div>
   );
 }

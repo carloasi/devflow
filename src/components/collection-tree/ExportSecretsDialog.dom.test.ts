@@ -31,10 +31,13 @@ let root: Root;
 const onOpenItem = vi.fn();
 const onCancel = vi.fn();
 const onExport = vi.fn();
+const onExportWithoutSecrets = vi.fn();
 
 function render(item: CollectionItem | null) {
   act(() => {
-    root.render(React.createElement(ExportSecretsDialog, { item, onOpenItem, onCancel, onExport }));
+    root.render(
+      React.createElement(ExportSecretsDialog, { item, onOpenItem, onCancel, onExport, onExportWithoutSecrets })
+    );
   });
 }
 
@@ -50,6 +53,7 @@ beforeEach(() => {
   onOpenItem.mockClear();
   onCancel.mockClear();
   onExport.mockClear();
+  onExportWithoutSecrets.mockClear();
 });
 
 afterEach(() => {
@@ -107,5 +111,18 @@ describe('ExportSecretsDialog', () => {
 
     act(() => button('Export')!.click());
     expect(onExport).toHaveBeenCalledWith(fixed);
+  });
+
+  it('"Export without secrets": chama onExportWithoutSecrets, não onExport; some quando a lista zera', () => {
+    const withSecret = folderWith([req('r1', 'A', FAKE)]);
+    render(withSecret);
+    expect(button('Export without secrets')).toBeTruthy();
+
+    act(() => button('Export without secrets')!.click());
+    expect(onExportWithoutSecrets).toHaveBeenCalledWith(withSecret);
+    expect(onExport).not.toHaveBeenCalled();
+
+    render(folderWith([req('r1', 'A', '{{token}}')]));
+    expect(button('Export without secrets')).toBeUndefined();
   });
 });

@@ -88,6 +88,7 @@ interface Props {
   onToggleStar?: () => void
   onCopyUrl?: () => void
   onCopyCurl?: () => void
+  onCopyCurlRedacted?: () => void
   // Collection (raiz) -> "Export Collection"; subpasta/request -> "Export".
   isRoot?: boolean
   // Marcadores aplicáveis a ESTE item (ver lib/markers.ts). Diferente do
@@ -149,6 +150,7 @@ export function TreeActionMenu({
   onToggleStar,
   onCopyUrl,
   onCopyCurl,
+  onCopyCurlRedacted,
   isRoot,
   markers,
   onSaveDescription,
@@ -662,7 +664,7 @@ export function TreeActionMenu({
           </>
         )}
 
-        {item.type === 'request' && (onLoadTest || onAddExample || onCopyUrl || onCopyCurl || onPushCollection) && (
+        {item.type === 'request' && (onLoadTest || onAddExample || onCopyUrl || onCopyCurl || onCopyCurlRedacted || onPushCollection) && (
           <>
             {onPushCollection && (
               <>
@@ -671,7 +673,7 @@ export function TreeActionMenu({
                   <ArrowUpToLine size={14} className={iconClass} />
                   {syncText.scSendOnlyRequest}
                 </DropdownMenuItem>
-                {(onCopyUrl || onCopyCurl || onLoadTest || onAddExample) && <DropdownMenuSeparator className={separatorClass} />}
+                {(onCopyUrl || onCopyCurl || onCopyCurlRedacted || onLoadTest || onAddExample) && <DropdownMenuSeparator className={separatorClass} />}
               </>
             )}
             {onCopyUrl && (
@@ -680,12 +682,34 @@ export function TreeActionMenu({
                 {item.protocol === 'grpc' ? 'Copy address' : 'Copy URL'}
               </DropdownMenuItem>
             )}
-            {onCopyCurl && (
+            {onCopyCurl && onCopyCurlRedacted ? (
+              // Duas variações do mesmo gesto (cURL completo x sem secrets):
+              // num submenu, em vez de duas linhas "Copy as cURL…" seguidas.
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger className={`${itemClass} [&>svg:last-child]:hidden`}>
+                  <Terminal size={14} className={iconClass} />
+                  Copy as cURL
+                  <ChevronRight size={14} className={`ml-auto ${iconClass}`} />
+                </DropdownMenuSubTrigger>
+                <DropdownMenuPortal>
+                  <DropdownMenuSubContent sideOffset={6} alignOffset={-5} collisionPadding={16} className={`min-w-[230px] ${MENU_SURFACE}`}>
+                    <DropdownMenuItem onClick={onCopyCurl} className={itemClass}>
+                      <Terminal size={14} className={iconClass} />
+                      Completo
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={onCopyCurlRedacted} className={itemClass}>
+                      <Terminal size={14} className={iconClass} />
+                      Sem secrets
+                    </DropdownMenuItem>
+                  </DropdownMenuSubContent>
+                </DropdownMenuPortal>
+              </DropdownMenuSub>
+            ) : onCopyCurl ? (
               <DropdownMenuItem onClick={onCopyCurl} className={itemClass}>
                 <Terminal size={14} className={iconClass} />
                 {item.protocol === 'grpc' ? 'Copy as grpcurl' : 'Copy as cURL'}
               </DropdownMenuItem>
-            )}
+            ) : null}
             {onLoadTest && (
               <DropdownMenuItem onClick={onLoadTest} className={itemClass}>
                 <Gauge size={14} className={iconClass} />

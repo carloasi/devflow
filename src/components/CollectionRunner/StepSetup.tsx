@@ -1,11 +1,13 @@
 'use client'
 
-import { useMemo } from 'react'
-import { Braces, FileJson, Undo2 } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { ArrowUpRight, Braces, Code2, FileJson, Undo2 } from 'lucide-react'
 import type { CollectionItem } from '@/app/types/CollectionItem'
 import { scriptOnlyReads } from '@/lib/missingVariables'
 import { collectVariableNames } from './runCollectionRequest'
 import { JsonBlock } from './JsonBlock'
+import { VariableText } from './VariableText'
+import { CodeEditor } from '../CodeEditor'
 
 // ─────────────────────────────────────────────────────────────────────────
 // Um passo aberto no checklist do Runner, ANTES de rodar: as {{variáveis}}
@@ -21,6 +23,11 @@ import { JsonBlock } from './JsonBlock'
 
 interface Props {
   request: CollectionItem
+  /** URL crua (template), pra editar igual à tela de depois do run. */
+  rawUrl: string
+  /** Troca o token clicado ("{{antiga}}") por outra variável no texto da URL
+   *  — "switch to variable list" do popover. Ausente = sem edição ali. */
+  onReplaceToken?: (oldToken: string, newKey: string, offset: number) => void
   /** Body cru (template) da request; vazio quando ela não manda body. */
   rawBody: string
   bodyDraft: string | undefined
@@ -39,12 +46,17 @@ interface Props {
   onDraft: (draftKey: string, value: string | undefined) => void
   onCommitDraft: (draftKey: string, key: string) => void
   onCommitVariable: (key: string, value: string) => void
+  /** Grava o script no passo — ausente = sem edição de script aqui. */
+  onUpdateRequestScript?: (requestId: string, phase: 'preRequest' | 'postResponse', value: string) => void
 }
 
 export function StepSetup({
-  request, rawBody, bodyDraft, bodyEdited, onBodyDraft, envName, envId, valueOf, dataColumns, setByEarlier = {},
-  drafts, savedKey, onDraft, onCommitDraft, onCommitVariable,
+  request, rawUrl, onReplaceToken, rawBody, bodyDraft, bodyEdited, onBodyDraft, envName, envId, valueOf, dataColumns, setByEarlier = {},
+  drafts, savedKey, onDraft, onCommitDraft, onCommitVariable, onUpdateRequestScript,
 }: Props) {
+  const [scriptPhase, setScriptPhase] = useState<'preRequest' | 'postResponse'>(
+    !request.request?.scripts?.preRequest?.trim() && request.request?.scripts?.postResponse?.trim() ? 'postResponse' : 'preRequest'
+  )
   const variables = useMemo(
     () => (request.request ? collectVariableNames(request.request, request.method) : []),
     [request]
@@ -60,6 +72,21 @@ export function StepSetup({
 
   return (
     <div className="ml-8 mr-2 mb-1.5 flex flex-col gap-2 rounded-md border border-pm-border bg-pm-hover p-2">
+      {rawUrl.trim() && (
+        <div className="flex flex-col gap-1">
+          <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-pm-text-muted">
+            <ArrowUpRight size={10} /> URL
+          </span>
+          <VariableText
+            text={rawUrl}
+            valueOf={valueOf}
+            fromData={isDataColumn}
+            onCommit={onCommitVariable}
+            activeEnvId={envId}
+            onReplaceToken={onReplaceToken}
+          />
+        </div>
+      )}
       <div className="flex flex-col gap-1">
         <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-pm-text-muted">
           <Braces size={10} /> Variables
@@ -159,6 +186,35 @@ export function StepSetup({
               ? 'Edited in the Runner — Run, Send and every iteration here use it until Reset; the saved request is unchanged.'
               : 'Edit to use a different payload in this Runner only — the saved request is unchanged.'}
           </span>
+        </div>
+      )}
+
+      {onUpdateRequestScript && (
+        <div className="flex flex-col gap-1">
+          <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-pm-text-muted">
+            <Code2 size={10} /> Scripts
+          </span>
+          <div className="flex gap-1">
+            {(['preRequest', 'postResponse'] as const).map(phase => (
+              <button
+                key={phase}
+                onClick={() => setScriptPhase(phase)}
+                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors cursor-pointer ${
+                  scriptPhase === phase ? 'bg-[#097bed]/20 text-[#097bed]' : 'text-pm-text-muted hover:text-pm-text'
+                }`}
+              >
+                {phase === 'preRequest' ? 'Pre-request' : 'Post-response'}
+              </button>
+            ))}
+          </div>
+          <div className="h-56 rounded border border-pm-border overflow-hidden">
+            <CodeEditor
+              key={`${request.id}-${scriptPhase}`}
+              value={request.request?.scripts?.[scriptPhase] ?? ''}
+              onChange={value => onUpdateRequestScript(request.id, scriptPhase, value)}
+            />
+          </div>
+          <span className="text-[10px] text-pm-text-muted/70">Saved to the request — the next Send or Run uses it.</span>
         </div>
       )}
     </div>

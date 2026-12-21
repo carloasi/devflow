@@ -19,6 +19,8 @@ interface Props {
   onOpenItem: (id: string) => void
   onCancel: () => void
   onExport: (item: CollectionItem) => void
+  /** Exporta a árvore com cada achado esvaziado (ver applySecretActions 'clear'). */
+  onExportWithoutSecrets: (item: CollectionItem) => void
 }
 
 function locationLabel(f: SecretFinding): string {
@@ -41,7 +43,7 @@ function locationLabel(f: SecretFinding): string {
  * fechar, pra revisar vários sem reabrir a tela toda vez — e pra isso dar
  * certo com a árvore por baixo, precisa dar pra tirar o diálogo do caminho.
  */
-export function ExportSecretsDialog({ item, onOpenItem, onCancel, onExport }: Props) {
+export function ExportSecretsDialog({ item, onOpenItem, onCancel, onExport, onExportWithoutSecrets }: Props) {
   const drag = useDraggableDialog()
   // Achado sendo conferido — pela identidade (request + local), não pelo
   // nome nem pela posição: vários têm o mesmo nome, e a posição muda quando
@@ -191,6 +193,18 @@ export function ExportSecretsDialog({ item, onOpenItem, onCancel, onExport }: Pr
           >
             Cancel
           </button>
+          {!allClear && (
+            <button
+              onClick={() => {
+                if (item) onExportWithoutSecrets(item)
+                setSelectedKey(null)
+              }}
+              title="Empties every credential found above before exporting — same as 'clear' for each"
+              className="h-7 px-3 rounded-md text-xs font-medium border border-pm-border text-pm-text-secondary hover:bg-pm-hover transition-colors cursor-pointer"
+            >
+              Export without secrets
+            </button>
+          )}
           <button
             onClick={() => {
               if (item) onExport(item)

@@ -472,6 +472,33 @@ function writeAt(
   };
 }
 
+/**
+ * Esvazia o `clientId` do OAuth2 em toda a árvore — só para o "Export without
+ * secrets" (ver ExportSecretsDialog). Não entra em OAUTH2_SECRET_FIELDS nem
+ * vira SecretFinding: continua não sendo credencial de verdade e não deve
+ * contar no aviso nem na sugestão de extrair variável (ver comentário ali
+ * em cima) — mas o Postman, ao importar, trava o arquivo inteiro pedindo a
+ * vault key só por achar esse campo "parecido com segredo" (confirmado na
+ * prática), e sem a vault key o import nem completa. Export-only.
+ */
+export function clearOAuth2ClientIds(roots: CollectionItem[]): CollectionItem[] {
+  const clear = (items: CollectionItem[]): CollectionItem[] =>
+    items.map(item => {
+      const oauth2 = item.request?.auth?.oauth2;
+      const next = oauth2?.some(e => e.key === 'clientId' && e.value)
+        ? {
+            ...item,
+            request: {
+              ...item.request!,
+              auth: { ...item.request!.auth!, oauth2: oauth2.map(e => (e.key === 'clientId' ? { ...e, value: '' } : e)) },
+            },
+          }
+        : item;
+      return next.item?.length ? { ...next, item: clear(next.item) } : next;
+    });
+  return clear(roots);
+}
+
 export function applySecretActions(
   roots: CollectionItem[],
   decisions: { finding: SecretFinding; action: SecretAction }[],

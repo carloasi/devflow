@@ -87,6 +87,8 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   // sem isso, perguntar de novo "qual é o monitor atual" só depois de fechar
   // o overlay podia pegar o monitor errado (foco ainda voltando pro DevFlow).
   const activeMonitorRef = useRef<Monitor | null>(null);
+  // Esc apertado durante 'starting' (ver o efeito de keydown mais abaixo).
+  const cancelledWhileStartingRef = useRef(false);
 
   useEffect(() => {
     void loadScrimShortcuts().then(setShortcuts);
@@ -135,6 +137,9 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       ...(position ? { x: position.x, y: position.y } : { center: true }),
     });
     barWindowRef.current = win;
+    win.once('tauri://destroyed', () => {
+      if (barWindowRef.current === win) { barWindowRef.current = null; setBarFailed(true); }
+    });
     return new Promise<boolean>((resolve) => {
       let settled = false;
       const settle = (ok: boolean) => { if (!settled) { settled = true; resolve(ok); } };
@@ -250,7 +255,19 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       // Escape sempre cancela (saída de emergência), além do atalho
       // configurável — padrão também é Escape.
       const isCancel = e.key === 'Escape' || matchesCombo(e, shortcuts.cancel);
-      if (isCancel && (phase === 'choosing-source' || phase === 'selecting' || phase === 'selecting-region' || phase === 'starting')) { onCloseRef.current(); return; }
+      if (isCancel && phase === 'starting') {
+        // 'starting' é o invoke('start_screen_recording', ...) ainda em voo
+        // — cancelar aqui só desmonta a UI (recordingRef nem virou true
+        // ainda), mas a gravação nativa vai começar de verdade quando o
+        // invoke resolver, e ninguém mais vai estar de olho pra parar ela.
+        // Sem isso, Esc nesse instante deixava uma gravação órfã rodando pra
+        // sempre em segundo plano. beginRecording confere essa flag assim
+        // que o invoke volta.
+        cancelledWhileStartingRef.current = true;
+        onCloseRef.current();
+        return;
+      }
+      if (isCancel && (phase === 'choosing-source' || phase === 'selecting' || phase === 'selecting-region')) { onCloseRef.current(); return; }
       if (isCancel && (phase === 'recording' || phase === 'paused')) { void handleStop(); return; }
       if (matchesCombo(e, shortcuts.pause) && (phase === 'recording' || phase === 'paused')) {
         e.preventDefault();
@@ -319,9 +336,19 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
 
   const beginRecording = async (mode: CaptureMode, region?: RegionArg) => {
     setPhase('starting');
+    cancelledWhileStartingRef.current = false;
     try {
       const quality = await loadVideoQuality();
       const tempPath = await invoke<string>('start_screen_recording', { mode, region, quality });
+      if (cancelledWhileStartingRef.current) {
+        // Esc já fechou a UI enquanto isso aqui estava em voo — a gravação
+        // nativa chegou a começar de verdade (tempPath veio do Rust), então
+        // precisa parar e descartar direto, sem depender de nenhum estado
+        // de componente (já desmontado): senão fica gravando pra sempre.
+        await invoke('stop_screen_recording').catch(() => {});
+        await invoke('discard_recording', { tempPath }).catch(() => {});
+        return;
+      }
       tempPathRef.current = tempPath;
       recordingRef.current = true;
       startRef.current = Date.now();
@@ -408,9 +435,13 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   togglePauseRef.current = () => void togglePause();
   handleStopRef.current = () => void handleStop();
 
+  // data-blocking-overlay nos dois casos abaixo: sem isto, Ctrl+Enter aqui
+  // também disparava o "Enviar request" da aba por trás (ver
+  // data-blocking-overlay em ScreenshotScrim.tsx).
   if (phase === 'choosing-source') {
     return (
       <div
+        data-blocking-overlay
         className="fixed inset-0 z-[20000] flex items-center justify-center bg-black/40"
         onClick={() => onCloseRef.current()}
       >
@@ -447,6 +478,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   if (phase === 'selecting') {
     return (
       <div
+        data-blocking-overlay
         className="fixed inset-0 select-none"
         style={{ zIndex: 20000, cursor: 'crosshair' }}
         onMouseDown={handleMouseDown}

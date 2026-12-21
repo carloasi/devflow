@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   applySecretActions,
+  clearOAuth2ClientIds,
   isLikelySecretValue,
   jwtExpiry,
   maskValue,
@@ -533,5 +534,40 @@ describe('scanTree: cópia no example quando a request trocou de auth', () => {
       } as CollectionItem,
     ];
     expect(scanTree(roots).map(f => f.requestId)).toEqual(['e1']);
+  });
+});
+
+// clientId não é credencial (ver "o que NÃO é segredo" acima) — mas o
+// Postman trava o import de qualquer arquivo que o contenha, sem a vault key
+// (confirmado na prática). Só o "Export without secrets" esvazia esse campo.
+describe('clearOAuth2ClientIds', () => {
+  it('esvazia o clientId, preserva os outros campos do oauth2', () => {
+    const roots = [
+      req('r1', 'x', {
+        auth: { type: 'oauth2', token: '', oauth2: [
+          { key: 'clientId', value: 'f77429df-7c6f-44f8-ae3b-1fafbfe99dd2', enabled: true },
+          { key: 'clientSecret', value: 'super-secreto', enabled: true },
+        ] } as never,
+      }),
+    ];
+    const [out] = clearOAuth2ClientIds(roots);
+    const oauth2 = (out.request!.auth as { oauth2: { key: string; value: string }[] }).oauth2;
+    expect(oauth2.find(e => e.key === 'clientId')!.value).toBe('');
+    expect(oauth2.find(e => e.key === 'clientSecret')!.value).toBe('super-secreto');
+  });
+
+  it('request sem oauth2: não quebra, não mexe em nada', () => {
+    const roots = [req('r1', 'x', { auth: { type: 'bearer', token: 'abc' } as never })];
+    expect(clearOAuth2ClientIds(roots)).toEqual(roots);
+  });
+
+  it('desce em subpastas', () => {
+    const child = req('r2', 'child', {
+      auth: { type: 'oauth2', token: '', oauth2: [{ key: 'clientId', value: 'xyz', enabled: true }] } as never,
+    });
+    const roots = [{ ...req('f1', 'folder', {}), type: 'folder' as const, item: [child] }];
+    const [folder] = clearOAuth2ClientIds(roots);
+    const oauth2 = (folder.item![0].request!.auth as { oauth2: { key: string; value: string }[] }).oauth2;
+    expect(oauth2[0].value).toBe('');
   });
 });

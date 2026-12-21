@@ -363,7 +363,11 @@ export function TreeContextMenu({
         break
       case 'Escape':
         if (confirmingDelete) setConfirmingDelete(false)
-        else if (sub) closeSub(true)
+        // Só fecha o submenu sozinho se o foco já estava DENTRO dele (entrou
+        // com →). Clicar/passar o mouse em "Paste"/"Move" abre o flyout mas
+        // deixa o foco no próprio botão do menu principal — aí o Esc é pra
+        // fechar o menu todo, não só o flyout que a pessoa nem "entrou".
+        else if (inSub) closeSub(true)
         else onClose()
         break
       default:

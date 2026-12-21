@@ -163,6 +163,21 @@ describe('Runner: parar na falha, limpeza, isolado e comparação', () => {
 
   });
 
+  it('checklist: botão de Run individual manda só aquela request, sem mexer nas outras', async () => {
+    await render();
+    const orderRow = [...document.querySelectorAll<HTMLElement>('div.group')].find(d => d.textContent?.includes('Order'));
+    await act(async () => orderRow!.querySelector<HTMLButtonElement>('button[title^="Run only this request"]')!.click());
+    for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); });
+    expect(calls).toEqual(['Order']);
+    expect(orderRow!.textContent).toContain('200');
+    expect(patchEnvironmentVariables).toHaveBeenCalled();
+    // O checklist continua intacto — nenhuma outra request rodou, e o Run
+    // completo (depois) ainda manda todo mundo.
+    calls.length = 0;
+    await run();
+    expect(calls).toEqual(['Order', 'Pay', 'Cancel']);
+  });
+
   it('o segundo run mostra o que mudou em relação ao primeiro', async () => {
     await render();
     await run();
@@ -506,7 +521,7 @@ describe('Runner: Run again em um clique', () => {
 
   it('roda direto os mesmos passos, e compara com o resultado que estava na tela', async () => {
     await render();
-    await act(async () => document.querySelector<HTMLInputElement>('#runner-setup-c input[type="checkbox"]')!.click());
+    await act(async () => document.querySelector<HTMLInputElement>('#runner-row-c-1 input[type="checkbox"]')!.click());
     statusOf = { Pay: 500 };
     await run();
     expect(calls).toEqual(['Order', 'Pay']);
@@ -632,10 +647,109 @@ describe('Runner: run longo, vários flows e linhas de dados', () => {
     const box = (name: string) => document.querySelector<HTMLInputElement>(`input[aria-label="Select the flow ${name}"]`)!;
     await act(async () => box('Feliz').click());
     expect(document.body.textContent).toContain('3/5 selected');
-    await act(async () => document.querySelector<HTMLInputElement>('#runner-setup-b1 input[type="checkbox"]')!.click());
+    await act(async () => document.querySelector<HTMLInputElement>('#runner-row-b1-1 input[type="checkbox"]')!.click());
     expect(box('Cancelamento').indeterminate).toBe(true);
     await run();
     expect(calls).toEqual(['Token', 'Order']);
+  });
+
+  it('"Only" no cabeçalho do flow: marca só os passos dele, desmarca o resto (inclusive fora dos flows)', async () => {
+    await render(flows);
+    const only = (name: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('[data-group-header] button')]
+        .find(b => b.closest('[data-group-header]')?.textContent?.includes(name))!;
+    await act(async () => only('Cancelamento').click());
+    expect(document.body.textContent).toContain('2/5 selected');
+    await run();
+    expect(calls).toEqual(['Order', 'Pay']);
+  });
+
+  it('"Run" no cabeçalho do flow: roda só os passos daquele flow na hora, sem precisar marcar nada nem clicar no Run de cima', async () => {
+    await render(flows);
+    const runFlow = (name: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('[data-group-header] button[title="Run only this flow now"]')]
+        .find(b => b.closest('[data-group-header]')?.textContent?.includes(name))!;
+    await act(async () => runFlow('Feliz').click());
+    for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); });
+    expect(calls).toEqual(['Order', 'Refund']);
+  });
+
+  it('Pause no flow em execução: espera o passo no ar terminar e não manda o próximo até o Resume', async () => {
+    let release!: () => void;
+    gateOf = { Order: new Promise<void>(r => { release = r; }) };
+    try {
+      await render(flows);
+      const groupHeader = (name: string) => [...document.querySelectorAll<HTMLElement>('[data-group-header]')].find(h => h.textContent?.includes(name))!;
+      const runFlow = (name: string) => groupHeader(name).querySelector<HTMLButtonElement>('button[title="Run only this flow now"]')!;
+      await act(async () => runFlow('Cancelamento').click());
+      await settle();
+      // Order está no ar (gateOf); pausa antes dele terminar.
+      await act(async () => groupHeader('Cancelamento').querySelector<HTMLButtonElement>('button[title^="Pause"]')!.click());
+      release();
+      await settle();
+      // Order terminou, mas o Pay não sai com o flow pausado.
+      expect(calls).toEqual(['Order']);
+      await act(async () => groupHeader('Cancelamento').querySelector<HTMLButtonElement>('button[title="Resume this flow"]')!.click());
+      await settle();
+      expect(calls).toEqual(['Order', 'Pay']);
+    } finally {
+      gateOf = {};
+    }
+  });
+
+  it('Stop no flow em execução: cancela a request no ar e não manda o próximo passo', async () => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    let release!: () => void;
+    gateOf = { Order: new Promise<void>(r => { release = r; }) };
+    try {
+      await render(flows);
+      const groupHeader = (name: string) => [...document.querySelectorAll<HTMLElement>('[data-group-header]')].find(h => h.textContent?.includes(name))!;
+      const runFlow = (name: string) => groupHeader(name).querySelector<HTMLButtonElement>('button[title="Run only this flow now"]')!;
+      await act(async () => runFlow('Cancelamento').click());
+      await settle();
+      await act(async () => groupHeader('Cancelamento').querySelector<HTMLButtonElement>('button[title^="Stop"]')!.click());
+      expect(invoke).toHaveBeenCalledWith('cancel_http_request', expect.objectContaining({ requestId: expect.any(String) }));
+      release();
+      await settle();
+      expect(calls).toEqual(['Order']);
+    } finally {
+      gateOf = {};
+    }
+  });
+
+  it('"Run" de dois flows em sequência roda os dois, com a lista inteira continuando na tela', async () => {
+    await render(flows);
+    const runFlow = (name: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('[data-group-header] button[title="Run only this flow now"]')]
+        .find(b => b.closest('[data-group-header]')?.textContent?.includes(name))!;
+    await act(async () => runFlow('Cancelamento').click());
+    await act(async () => runFlow('Feliz').click());
+    for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); });
+    expect(calls.sort()).toEqual(['Order', 'Order', 'Pay', 'Refund'].sort());
+    // Nenhum dos dois flows some da tela — não houve troca pra uma tela só de resultados.
+    expect(headers().map(h => h)).toEqual(expect.arrayContaining([expect.stringContaining('Cancelamento'), expect.stringContaining('Feliz')]));
+  });
+
+  it('"Run" do cabeçalho do flow para no passo que falhou, sem seguir pro próximo', async () => {
+    statusOf = { Order: 500 };
+    await render(flows);
+    const runFlow = (name: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('[data-group-header] button[title="Run only this flow now"]')]
+        .find(b => b.closest('[data-group-header]')?.textContent?.includes(name))!;
+    await act(async () => runFlow('Cancelamento').click());
+    for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); });
+    expect(calls).toEqual(['Order']);
+  });
+
+  it('"Run" do cabeçalho do flow: nada marcado naquele flow não manda nada', async () => {
+    await render(flows);
+    const box = (name: string) => document.querySelector<HTMLInputElement>(`input[aria-label="Select the flow ${name}"]`)!;
+    await act(async () => box('Feliz').click());
+    const runFlow = (name: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('[data-group-header] button[title="Run only this flow now"]')]
+        .find(b => b.closest('[data-group-header]')?.textContent?.includes(name))!;
+    await act(async () => runFlow('Feliz').click());
+    expect(calls).toEqual([]);
   });
 
   it('aviso de parada: o flow e quantas vezes, em vez do nome repetido', async () => {
@@ -654,7 +768,7 @@ describe('Runner: salto que não dá pra cumprir', () => {
     const { saveLastRun } = await import('./runHistory');
     extraOf = { Order: { nextRequest: 'Nome errado' } };
     await render();
-    await act(async () => document.querySelector<HTMLButtonElement>('#runner-setup-c button[title*="lways run"]')!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>('#runner-row-c-1 button[title*="lways run"]')!.click());
     // Com a opção desligada também: não há como saber qual seria o próximo.
     await act(async () => checkbox('Stop on failure').click());
     await run();
@@ -864,14 +978,51 @@ describe('Runner: coluna faltando no arquivo e variável lida por script', () =>
     warn.mockRestore();
   });
 
+  const openPreviewRow = async (itemId: string) => {
+    const row = document.getElementById(`runner-row-${itemId}-1`)!;
+    await act(async () => (row.firstElementChild as HTMLElement).click());
+    return row;
+  };
+
   it('o checklist mostra a variável que só o script lê, marcada', async () => {
     envValues.push({ key: 'orderId', value: '7', enabled: true });
     await render({ ...flow, item: [order] } as unknown as CollectionItem);
-    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Edit the values of Order"]')!.click());
-    const setup = document.getElementById('runner-setup-a')!.nextElementSibling as HTMLElement;
+    const setup = await openPreviewRow('a');
     const row = [...setup.querySelectorAll<HTMLInputElement>('input')].find(i => i.parentElement?.textContent?.startsWith('orderId:'))!;
     expect(row.value).toBe('7');
     expect(row.parentElement!.textContent).toContain('script');
+  });
+
+  it('o checklist mostra a URL crua com o chip da variável, igual à tela de depois do run', async () => {
+    envValues.push({ key: 'valor', value: '10', enabled: true });
+    await render({ ...flow, item: [order] } as unknown as CollectionItem);
+    const setup = await openPreviewRow('a');
+    expect(setup.textContent).toContain('URL');
+    const chip = [...setup.querySelectorAll<HTMLElement>('span[title]')].find(s => s.textContent === '{{valor}}')!;
+    expect(chip.title).toContain('valor = 10');
+  });
+
+  it('clicar no item do checklist abre a edição, sem mexer no checkbox', async () => {
+    await render({ ...flow, item: [order] } as unknown as CollectionItem);
+    const row = document.getElementById('runner-row-a-1')!;
+    const checkbox = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(checkbox.checked).toBe(true);
+    const header = row.firstElementChild as HTMLElement;
+    expect(header.textContent).toContain('Order');
+    await act(async () => header.click());
+    expect(checkbox.checked).toBe(true);
+    expect(document.getElementById('runner-row-a-1')!.textContent).toContain('URL');
+  });
+
+  it('o checklist mostra os scripts pre-request/post-response, editáveis igual à tela de depois do run', async () => {
+    const onUpdateRequestScript = vi.fn();
+    await act(async () => {
+      root.render(React.createElement(CollectionRunnerPanel, { item: { ...flow, item: [order] }, open: true, onClose: () => {}, onUpdateRequestScript }));
+    });
+    const setup = await openPreviewRow('a');
+    expect(setup.textContent).toContain('Scripts');
+    expect(setup.textContent).toContain('Pre-request');
+    expect(setup.textContent).toContain('Post-response');
   });
 });
 
@@ -924,9 +1075,9 @@ describe('Runner: request gRPC', () => {
   it('vem desmarcada e não entra nem com "selecionar tudo"', async () => {
     const grpc = { ...req('g', 'GetOrder'), protocol: 'grpc', method: undefined, grpc: { target: 'x', method: 'm', message: '{}' } };
     await render({ ...flow, item: [req('a', 'Order'), grpc, req('b', 'Pay')] } as unknown as CollectionItem);
-    const box = document.querySelector<HTMLInputElement>('#runner-setup-g input[type="checkbox"]')!;
+    const box = document.querySelector<HTMLInputElement>('#runner-row-g-1 input[type="checkbox"]')!;
     expect([box.checked, box.disabled]).toEqual([false, true]);
-    expect(document.getElementById('runner-setup-g')!.textContent).toContain('not run here');
+    expect(document.getElementById('runner-row-g-1')!.textContent).toContain('not run here');
     expect(document.body.textContent).toContain('2/3 selected');
     const all = () => [...document.querySelectorAll('label')].find(l => l.textContent?.includes('selected'))!.querySelector('input')!;
     expect(all().checked).toBe(true);
@@ -1059,7 +1210,8 @@ describe('Runner: tamanho da janela e da lista', () => {
     localStorage.setItem('devflow_runner_layout', 'side');
     await render();
     const handle = () => document.querySelector<HTMLElement>('[aria-label="Resize the list"]');
-    expect(handle()).toBeNull();
+    // Antes do run, a pré-visualização também usa o detalhe ao lado — mesmo layout de depois.
+    expect(handle()).not.toBeNull();
     await run();
     const list = document.querySelector<HTMLElement>('[data-runner-scroll]')!;
     expect(list.style.width).toBe('54%');
@@ -1756,7 +1908,7 @@ describe('Runner: tabela de dados por pasta, Stop do Send e request nova', () =>
     await act(async () => { root.render(React.createElement(CollectionRunnerPanel, { item: null, open: false, onClose: () => {} })); });
   };
   const stepCheckbox = (name: string) =>
-    [...document.querySelectorAll<HTMLLabelElement>('label')].find(l => l.textContent?.includes(name) && !l.textContent?.includes('selected'))!.querySelector('input') as HTMLInputElement;
+    [...document.querySelectorAll<HTMLDivElement>('div[id^="runner-row-"]')].find(d => d.textContent?.includes(name) && !d.textContent?.includes('selected'))!.querySelector('input[type="checkbox"]') as HTMLInputElement;
 
   it('abrir OUTRA pasta não leva o arquivo de dados; reabrir a mesma, sim', async () => {
     await render();
@@ -1853,13 +2005,13 @@ describe('Runner: alterar variáveis e payload antes de rodar', () => {
     } as unknown as CollectionItem;
     await render(chained);
     await settle();
-    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Edit the values of Pay"]')!.click());
-    const setup = document.getElementById('runner-setup-b')!.nextElementSibling as HTMLElement;
-    const orderId = [...setup.querySelectorAll<HTMLInputElement>('input')].find(i => i.parentElement?.textContent?.startsWith('orderId:'))!;
+    const payRow = document.getElementById('runner-row-b-1')!;
+    await act(async () => (payRow.firstElementChild as HTMLElement).click());
+    const orderId = [...payRow.querySelectorAll<HTMLInputElement>('input')].find(i => i.parentElement?.textContent?.startsWith('orderId:'))!;
     expect(orderId.placeholder).toBe('set by Order during the run');
     expect(orderId.className).not.toMatch(/red/);
     // Sem o Order no run, falta de verdade.
-    await act(async () => document.querySelector<HTMLInputElement>('#runner-setup-a input[type="checkbox"]')!.click());
+    await act(async () => document.querySelector<HTMLInputElement>('#runner-row-a-1 input[type="checkbox"]')!.click());
     expect(orderId.placeholder).toMatch(/not set/);
   });
 
@@ -1867,8 +2019,8 @@ describe('Runner: alterar variáveis e payload antes de rodar', () => {
     const { runCollectionRequest } = await import('./runCollectionRequest');
     await render(withValues);
     await settle();
-    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Edit the values of Order"]')!.click());
-    const setup = document.getElementById('runner-setup-a')!.nextElementSibling as HTMLElement;
+    const setup = document.getElementById('runner-row-a-1')!;
+    await act(async () => (setup.firstElementChild as HTMLElement).click());
     const inputs = [...setup.querySelectorAll<HTMLInputElement>('input')];
     const base = inputs.find(i => i.parentElement?.textContent?.startsWith('base:'))!;
     const orderId = inputs.find(i => i.parentElement?.textContent?.startsWith('orderId:'))!;
@@ -1888,7 +2040,7 @@ describe('Runner: alterar variáveis e payload antes de rodar', () => {
     const payload = jsonBlocks.filter(p => p.value === '{"id":"{{orderId}}"}').at(-1)!;
     expect(typeof payload.onChange).toBe('function');
     await act(async () => payload.onChange('{"id":"{{orderId}}","extra":1}'));
-    expect(document.getElementById('runner-setup-a')!.textContent).toContain('edited');
+    expect(document.getElementById('runner-row-a-1')!.textContent).toContain('edited');
     // {{orderId}} não existe no environment: o Run avisa antes de rodar.
     await runAnyway();
     const call = (runCollectionRequest as any).mock.calls.filter((c: any[]) => c[0].id === 'a').at(-1);
@@ -1971,8 +2123,8 @@ describe('Runner: Ctrl+Enter com valor digitado e flow no Copy failures', () => 
     const f = { ...flow, item: [{ ...req('a', 'Order'), request: { ...(req('a', 'Order') as any).request, url: '{{base}}/x' } }] } as unknown as CollectionItem;
     await render(f);
     await settle();
-    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Edit the values of Order"]')!.click());
-    const setup = document.getElementById('runner-setup-a')!.nextElementSibling as HTMLElement;
+    const setup = document.getElementById('runner-row-a-1')!;
+    await act(async () => (setup.firstElementChild as HTMLElement).click());
     const base = [...setup.querySelectorAll<HTMLInputElement>('input')].find(i => i.parentElement?.textContent?.startsWith('base:'))!;
     await act(async () => { base.focus(); });
     await act(async () => {
@@ -2056,7 +2208,7 @@ describe('Runner: Esc', () => {
     await settle();
 
     // Caixa de variável do checklist: antes fechava o Runner.
-    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Edit the values of Order"]')!.click());
+    await act(async () => (document.getElementById('runner-row-a-1')!.firstElementChild as HTMLElement).click());
     const base = [...document.querySelectorAll<HTMLInputElement>('input')].find(i => i.parentElement?.textContent?.startsWith('base:'))!;
     await esc(base);
     expect(onClose).not.toHaveBeenCalled();
@@ -2246,7 +2398,7 @@ describe('Runner: o environment some com o Runner aberto', () => {
     envState.selected = 'env2';
     await render(f());
     await settle();
-    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Edit the values of Order"]')!.click());
+    await act(async () => (document.getElementById('runner-row-a-1')!.firstElementChild as HTMLElement).click());
     expect(baseInput().value).toBe('y');
     expect(document.body.textContent).toContain('Editing writes to “Outro WS”');
     await run();
@@ -2261,7 +2413,7 @@ describe('Runner: o environment some com o Runner aberto', () => {
     envState.selected = null;
     await render(f());
     await settle();
-    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Edit the values of Order"]')!.click());
+    await act(async () => (document.getElementById('runner-row-a-1')!.firstElementChild as HTMLElement).click());
     // Antes: ligada, dizendo "Editing writes to “the environment”".
     expect(baseInput().disabled).toBe(true);
     expect(document.body.textContent).toContain('No environment selected');

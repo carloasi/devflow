@@ -121,6 +121,7 @@ interface Props {
     addExample?: (item: CollectionItem) => void
     copyUrl?: (item: CollectionItem) => void
     copyCurl?: (item: CollectionItem) => void
+    copyCurlRedacted?: (item: CollectionItem) => void
   }
 }
 
@@ -842,6 +843,9 @@ export const TreeNode = memo(function TreeNode({
               onToggleStar={canToggleStar && actions.toggleStar ? () => actions.toggleStar!(item.id) : undefined}
               onCopyUrl={actions.copyUrl ? () => actions.copyUrl!(item) : undefined}
               onCopyCurl={actions.copyCurl ? () => actions.copyCurl!(item) : undefined}
+              onCopyCurlRedacted={
+                item.protocol !== 'grpc' && actions.copyCurlRedacted ? () => actions.copyCurlRedacted!(item) : undefined
+              }
               isRoot={depth === 0}
               markers={actionMenuMarkers}
               onSaveDescription={

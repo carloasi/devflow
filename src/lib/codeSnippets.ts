@@ -36,6 +36,24 @@ export const SNIPPET_LANGUAGES: { id: SnippetLanguage; label: string; editorLang
 
 const hasBody = (req: SnippetRequest): boolean => !!req.body && req.body.trim().length > 0;
 
+// Postman detecta um JWT (cru ou depois de "Bearer ") como segredo e trava o
+// import pedindo a vault key — "sem secrets" troca esses valores por um
+// placeholder pra não disparar essa tela.
+//
+// Exige o prefixo "eyJ" (todo header de JWT começa decodificando pra `{"`) e
+// segmentos longos — mesma regra do JWT_REGEX em secretScan.ts. Sem isso,
+// qualquer valor com 3 pedaços separados por ponto virava alvo: um header
+// "User-Agent: MyApp/1.2.3" saía como "MyApp/<token>".
+const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g;
+export function redactSecretValue(value: string): string {
+  return value.replace(JWT_RE, '<token>');
+}
+
+/** Troca JWTs nos valores dos headers. Usada antes de gerar o snippet/cURL. */
+export function redactSecretHeaders(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, redactSecretValue(v)]));
+}
+
 // Em shell, aspas simples não interpretam NADA — então basta tratar a própria
 // aspa simples. O truque é fechar a string, emitir uma aspa escapada e
 // reabrir: ' -> '\''

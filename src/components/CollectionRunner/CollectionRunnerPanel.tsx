@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { CollectionItem } from '@/app/types/CollectionItem'
 import { useEnvironment } from '@/components/EnvironmentContext'
 import { invoke } from '@tauri-apps/api/core'
-import { flattenRequests, runCollectionRequest, RunEntry, REQUEST_CANCELLED } from './runCollectionRequest'
+import { flattenRequests, runCollectionRequest, RunEntry, RunItemOutcome, REQUEST_CANCELLED } from './runCollectionRequest'
 import { onRunStored, saveLastRun, loadLastRun, clearLastRun, saveCompareBase, loadCompareBase, clearCompareBase, type StoredRun } from './runHistory'
 import { safeSetItem, safeRemoveItem } from '@/lib/safeStorage'
 import { useDraggableDialog } from '@/components/helper/useDraggableDialog'
@@ -25,7 +25,7 @@ import { SplitBar } from './SplitBar'
 import { CodeEditor } from '@/components/CodeEditor'
 import { requestHasBody } from '@/lib/defaultHeaders'
 import { matchesStepQuery } from './stepQuery'
-import { hasFailureReason, failureReason, isExpectedErrorStatus } from './runVerdict'
+import { hasFailureReason, failureReason, isExpectedErrorStatus, outcomeFailed } from './runVerdict'
 import { junitRequestsOf } from './runJUnit'
 import { ColorPicker, FAILED_COLOR, ReportsMenu, RunTimeline, requestColors } from './RunFooterParts'
 import { cleanupBelongs, makeSameUnit, MAX_NEXT_REQUEST_JUMPS, nextRequestTarget, jumpLoopError, jumpTargetError, withJumpError } from './runFlowRules'
@@ -933,6 +933,97 @@ export function CollectionRunnerPanel({
   useEffect(() => {
     bodyDraftsRef.current = bodyDrafts
   }, [bodyDrafts])
+  // Antes de qualquer run, a lista mostra o MESMO layout de depois — cada
+  // request ainda não enviada é uma "preview entry" (ver previewEntries)
+  // cujo resultado vem daqui: "Run" por request ou por flow, fora do laço
+  // principal (`busy`/`entries`), por isso dá pra rodar mais de um ao mesmo
+  // tempo e a lista inteira continua na tela.
+  type QuickResult =
+    | { state: 'running'; startedAt: string }
+    | { state: 'success' | 'error'; outcome: RunItemOutcome; startedAt: string; finishedAt: string }
+  const [quickResults, setQuickResults] = useState<Record<string, QuickResult>>({})
+  // requestId: pro Stop poder cancelar o envio que está no ar quando chega o pedido.
+  // startedAt/finishedAt: pra linha do tempo (buildWaterfall) mostrar o
+  // tempo de cada request, igual na tela de depois do run.
+  const quickRunOne = async (req: CollectionItem, envMap: Record<string, string>, ctrl?: { requestId: string | null }): Promise<RunItemOutcome> => {
+    const startedAt = new Date().toISOString()
+    setQuickResults(prev => ({ ...prev, [req.id]: { state: 'running', startedAt } }))
+    const requestId = crypto.randomUUID()
+    if (ctrl) ctrl.requestId = requestId
+    let outcome: RunItemOutcome
+    try {
+      outcome = await runCollectionRequest(req, envMap, { requestId, bodyOverride: bodyOverrideFor(req) })
+    } catch (e) {
+      outcome = { itemId: req.id, status: 'error', responseTime: 0, tests: [], envAfter: envMap, errorMessage: String((e as Error)?.message ?? e), logs: [], variablesSet: [] }
+      setQuickResults(prev => ({ ...prev, [req.id]: { state: 'error', outcome, startedAt, finishedAt: new Date().toISOString() } }))
+      if (ctrl) ctrl.requestId = null
+      return outcome
+    }
+    if (ctrl) ctrl.requestId = null
+    setQuickResults(prev => ({ ...prev, [req.id]: { state: outcome.status, outcome, startedAt, finishedAt: new Date().toISOString() } }))
+    if (runEnvId && !isolatedRun) patchEnvironmentVariables(runEnvId, envMap, outcome.envAfter)
+    else if (runEnvId) saveTokenStepVariables(runEnvId, req, envMap, outcome)
+    return outcome
+  }
+  const handleQuickRun = async (req: CollectionItem) => {
+    if (quickResults[req.id]?.state === 'running') return
+    const baseEnv = environments.find(e => e.id === runEnvId)
+    await quickRunOne(req, buildEnvMap(baseEnv?.values))
+  }
+  // "Run" do cabeçalho do flow: os passos marcados DAQUELE flow, em sequência
+  // (um depende do que o anterior grava, ex. login → token → chamada).
+  // shortcut: sem linhas de dados, iterações, passos de limpeza nem checagem
+  // de variável faltando — só o Run de cima (handleRun) tem isso. Upgrade: se
+  // o usuário pedir essas opções aqui também.
+  // resumeSignal: acorda o loop na hora do Resume/Stop, em vez de ficar
+  // sondando (polling) — sem ele, pausar atrasaria o Resume em até o
+  // intervalo da sondagem.
+  type FlowControl = { stopped: boolean; paused: boolean; requestId: string | null; resumeSignal: (() => void) | null }
+  const flowControlRef = useRef<Map<string, FlowControl>>(new Map())
+  const [runningFlows, setRunningFlows] = useState<Set<string>>(new Set())
+  const [pausedFlows, setPausedFlows] = useState<Set<string>>(new Set())
+  const handleFlowQuickRun = async (flowId: string, steps: CollectionItem[]) => {
+    if (runningFlows.has(flowId)) return
+    const ctrl: FlowControl = { stopped: false, paused: false, requestId: null, resumeSignal: null }
+    flowControlRef.current.set(flowId, ctrl)
+    setRunningFlows(prev => new Set(prev).add(flowId))
+    const baseEnv = environments.find(e => e.id === runEnvId)
+    let envMap = buildEnvMap(baseEnv?.values)
+    for (const req of steps) {
+      if (ctrl.paused && !ctrl.stopped) await new Promise<void>(resolve => { ctrl.resumeSignal = resolve })
+      if (ctrl.stopped) break
+      const outcome = await quickRunOne(req, envMap, ctrl)
+      envMap = outcome.envAfter
+      // A mesma regra do Run de cima: falha é da asserção, não do status
+      // HTTP cru — um 400 esperado (pm.test) não deve parar o flow.
+      if (ctrl.stopped || outcomeFailed(outcome)) break
+    }
+    flowControlRef.current.delete(flowId)
+    setRunningFlows(prev => { const next = new Set(prev); next.delete(flowId); return next })
+    setPausedFlows(prev => { if (!prev.has(flowId)) return prev; const next = new Set(prev); next.delete(flowId); return next })
+  }
+  const toggleFlowPause = (flowId: string) => {
+    const ctrl = flowControlRef.current.get(flowId)
+    if (!ctrl) return
+    ctrl.paused = !ctrl.paused
+    if (!ctrl.paused) { ctrl.resumeSignal?.(); ctrl.resumeSignal = null }
+    setPausedFlows(prev => {
+      const next = new Set(prev)
+      if (ctrl.paused) next.add(flowId)
+      else next.delete(flowId)
+      return next
+    })
+  }
+  const stopFlowQuickRun = (flowId: string) => {
+    const ctrl = flowControlRef.current.get(flowId)
+    if (!ctrl) return
+    ctrl.stopped = true
+    ctrl.paused = false
+    ctrl.resumeSignal?.()
+    ctrl.resumeSignal = null
+    if (ctrl.requestId) invoke('cancel_http_request', { requestId: ctrl.requestId }).catch(() => {})
+    setPausedFlows(prev => { if (!prev.has(flowId)) return prev; const next = new Set(prev); next.delete(flowId); return next })
+  }
   // Linha rodando sozinha (reexecução de um passo), fora do laço do run.
   const [stepRunningId, setStepRunningId] = useState<string | null>(null)
   const busy = running || stepRunningId !== null
@@ -1230,6 +1321,7 @@ export function CollectionRunnerPanel({
     setBodyDrafts({})
     runStartEnvRef.current = null
     setStepRunningId(null)
+    setQuickResults({})
 
     // Restaura o último run em vez de deixar a tela vazia: um fluxo de 12
     // requests encadeadas leva meio minuto, e antes fechar o painel sem
@@ -2367,21 +2459,43 @@ export function CollectionRunnerPanel({
     return !row || (!!e.rowLabel && !sameRowLabel(e.rowLabel, row, dataSet!.columns, rowIndexOf(e), dataSet!.rows))
   })
 
+  // Antes de qualquer run: uma entry "pendente" por request, pro mesmo
+  // layout/painel da lista de resultados renderizar a tela de antes do run
+  // também — sem duplicar o código da linha. Nunca passa por setEntries:
+  // Run again, storeRun e o get_last_run do MCP continuam vendo só runs de
+  // verdade. O resultado de cada uma vem do Run individual/por flow acima
+  // (quickResults), nunca do laço principal.
+  const previewEntries = useMemo<RunEntry[]>(() => requests.map(req => {
+    const q = quickResults[req.id]
+    return {
+      id: `${req.id}-1`,
+      itemId: req.id,
+      iteration: 1,
+      name: req.name,
+      method: runsHere(req) ? req.method : 'gRPC',
+      state: !q ? 'pending' : q.state === 'running' ? 'running' : q.outcome.status,
+      outcome: q && q.state !== 'running' ? q.outcome : undefined,
+      startedAt: q?.startedAt,
+      finishedAt: q && q.state !== 'running' ? q.finishedAt : undefined,
+    }
+  }), [requests, quickResults])
+  const listEntries = entries.length > 0 ? entries : previewEntries
+
   // Filtro e busca só mudam o que se VÊ; o run, o placar e os exports
   // continuam com tudo.
   const visibleEntries = useMemo(() => {
-    return entries.filter(
+    return listEntries.filter(
       e =>
         matchesResultFilter(e, resultFilter) &&
         matchesStepQuery(e, resultQuery, multiFlow ? flowGroups.get(e.itemId)?.name : undefined)
     )
-  }, [entries, resultFilter, resultQuery, multiFlow, flowGroups])
+  }, [listEntries, resultFilter, resultQuery, multiFlow, flowGroups])
 
   // Placar de cada flow (por iteração), pro cabeçalho do grupo.
   const flowStats = useMemo(() => {
     const stats = new Map<string, { total: number; done: number; failed: number }>()
     if (!multiFlow) return stats
-    for (const e of entries) {
+    for (const e of listEntries) {
       const flow = flowGroups.get(e.itemId)
       if (!flow) continue
       const key = `${flow.id}#${e.iteration}`
@@ -2392,7 +2506,7 @@ export function CollectionRunnerPanel({
       stats.set(key, s)
     }
     return stats
-  }, [entries, flowGroups, multiFlow])
+  }, [listEntries, flowGroups, multiFlow])
   const flowsPassed = useMemo(() => {
     let passed = 0
     let total = 0
@@ -2405,8 +2519,8 @@ export function CollectionRunnerPanel({
   }, [flowStats])
 
   const runVariables = useMemo(
-    () => (showVariables || showVariablesModal ? collectRunVariables(entries, dataSet?.columns) : []),
-    [entries, showVariables, showVariablesModal, dataSet]
+    () => (showVariables || showVariablesModal ? collectRunVariables(listEntries, dataSet?.columns) : []),
+    [listEntries, showVariables, showVariablesModal, dataSet]
   )
 
   // Refaz só o que falhou: com tabela, as linhas que falharam; sem, a partir
@@ -2475,9 +2589,9 @@ export function CollectionRunnerPanel({
   }
 
   const comparing = !!compareBase && resultView === 'compare' && !busy && !paused && entries.length > 0
-  // O painel do lado só com resultados na tela (o checklist e a comparação
-  // usam a largura toda).
-  const sideDetail = layout === 'side' && entries.length > 0 && !comparing
+  // O painel do lado também antes do run: a pré-visualização usa o mesmo
+  // detalhe lateral da lista de resultados (a comparação usa a largura toda).
+  const sideDetail = layout === 'side' && listEntries.length > 0 && !comparing
   // Lista e detalhe lado a lado não cabem na largura mínima da lista sozinha.
   const minWidth = sideDetail ? MIN_LIST + MIN_DETAIL + 80 : 560
   const resize = useResizableDialog('devflow_runner_size', { minWidth, minHeight: MIN_HEIGHT })
@@ -2557,12 +2671,13 @@ export function CollectionRunnerPanel({
   // e deixa rodar assim mesmo. Vazias não seguram o run: às vezes é de
   // propósito. Os reruns (falhas, a partir de um passo) não passam por aqui:
   // o run que eles refazem já passou.
-  const startRun = (envOverrides: Record<string, string> = {}, again: RunAgainPlan | null = null) => {
+  const startRun = (envOverrides: Record<string, string> = {}, again: RunAgainPlan | null = null, onlyRequestIds?: Set<string>) => {
     if (busy || paused || compareBase) return
     const env = environments.find(e => e.id === runEnvId)
     const overrides = { ...freshEditsRef.current, ...envOverrides }
+    const pool = again ? checkedRequests.filter(r => again.requestIds.has(r.id)) : checkedRequests
     const report = checkMissingVariables(
-      again ? checkedRequests.filter(r => again.requestIds.has(r.id)) : checkedRequests,
+      onlyRequestIds ? pool.filter(r => onlyRequestIds.has(r.id)) : pool,
       { ...buildEnvMap(env?.values), ...overrides },
       { extraAvailable: dataColumns }
     )
@@ -2572,12 +2687,12 @@ export function CollectionRunnerPanel({
       setCheckVarsMode('beforeRun')
       return
     }
-    void launch(envOverrides, again)
+    void launch(envOverrides, again, onlyRequestIds)
   }
-  const launch = (envOverrides: Record<string, string>, again: RunAgainPlan | null) =>
+  const launch = (envOverrides: Record<string, string>, again: RunAgainPlan | null, onlyRequestIds?: Set<string>) =>
     again
-      ? handleRun(again.excludedRows, again.requestIds, envOverrides, again.perRow, undefined, again.times)
-      : handleRun(undefined, undefined, envOverrides)
+      ? handleRun(again.excludedRows, onlyRequestIds ? new Set([...again.requestIds].filter(id => onlyRequestIds.has(id))) : again.requestIds, envOverrides, again.perRow, undefined, again.times)
+      : handleRun(undefined, onlyRequestIds, envOverrides)
 
   // "Run again": os MESMOS passos que estão na tela, de uma vez — depois de um
   // "Rerun failed", só os flows refeitos; o Run de cima roda os marcados. null
@@ -2830,7 +2945,7 @@ export function CollectionRunnerPanel({
           // de tamanho a cada passo ou aba.
           // A comparação fica do mesmo tamanho: alternar Results e Compare
           // fazia a janela encolher e crescer.
-          layout === 'side' && entries.length > 0 ? 'sm:max-w-5xl h-[78vh]' : 'sm:max-w-2xl'
+          layout === 'side' && listEntries.length > 0 ? 'sm:max-w-5xl h-[78vh]' : 'sm:max-w-2xl'
         } max-h-[85vh] p-0 flex flex-col overflow-hidden rounded-lg gap-0 ${resize.resizing || split.dragging || ioSplit.dragging ? 'select-none' : ''}`}
       >
         {RESIZE_HANDLES.map(({ edge, className }) => (
@@ -3326,7 +3441,7 @@ export function CollectionRunnerPanel({
               </div>
             )}
 
-            {entries.length > 0 && (
+            {listEntries.length > 0 && (
               <div
                 className="shrink-0 flex flex-wrap items-center gap-2 px-4 py-1.5 border-b border-pm-border"
                 title="Shortcuts: Ctrl+Enter run · F failures only · / search · ↑↓ move · Enter expand"
@@ -3353,7 +3468,7 @@ export function CollectionRunnerPanel({
                 {!comparing && (<>
                 <div className="flex items-center rounded-md border border-pm-border p-0.5" role="group" aria-label="Show">
                   {RESULT_FILTERS.map(value => {
-                    const count = value === 'all' ? entries.length : entries.filter(e => matchesResultFilter(e, value)).length
+                    const count = value === 'all' ? listEntries.length : listEntries.filter(e => matchesResultFilter(e, value)).length
                     // Skipped só aparece quando há algum: quase nunca há.
                     if (value === 'skipped' && count === 0 && resultFilter !== 'skipped') return null
                     return (
@@ -3413,7 +3528,7 @@ export function CollectionRunnerPanel({
                 </button>
               </div>
             )}
-            {showVariables && entries.length > 0 && (
+            {showVariables && listEntries.length > 0 && (
               <div className="shrink-0 max-h-56 overflow-y-auto border-b border-pm-border px-4 py-2">
                 <RunVariablesTable variables={runVariables} />
               </div>
@@ -3480,200 +3595,19 @@ export function CollectionRunnerPanel({
                   setOpenKeys={setCompareOpenKeys}
                   onOpenResult={openInResults}
                 />
-              ) : entries.length === 0 ? (
-                <div className="p-2">
-                  <label className="flex items-center gap-2 text-[11px] text-pm-text-muted cursor-pointer px-2 py-1.5">
-                    <input
-                      type="checkbox"
-                      checked={selectedCount > 0 && selectedCount === requests.filter(runsHere).length}
-                      onChange={e => toggleAll(e.target.checked)}
-                      className="accent-[#f26b3a]"
-                    />
-                    {selectedCount}/{requests.length} selected
-                  </label>
-
-                  {requests.map((req, index) => {
-                    const flow = multiFlow ? flowGroups.get(req.id) : undefined
-                    const previousFlow = index > 0 ? flowGroups.get(requests[index - 1].id) : undefined
-                    const newFlow = !!flow && flow.id !== previousFlow?.id
-                    // Passo solto na raiz depois de um flow: sem isto parecia dele.
-                    const backToRoot = multiFlow && !flow && !!previousFlow
-                    const flowSteps = newFlow ? requests.filter(r => runsHere(r) && flowGroups.get(r.id)?.id === flow.id) : []
-                    const flowChecked = flowSteps.filter(r => checked[r.id]).length
-                    const stepDelay = stepDelays[req.id]
-                    const setupOpen = setupOpenIds.has(req.id)
-                    const setupRawBody = rawBodyOf(req)
-                    const setupBodyDraft = bodyDrafts[req.id]
-                    const setupBodyEdited = !!setupRawBody.trim() && isBodyEdited(setupRawBody, setupBodyDraft)
-                    return (
-                      <Fragment key={req.id}>
-                      {newFlow && (
-                        <label
-                          data-flow-header
-                          title="Select or clear every step of this flow"
-                          className="mt-2 flex cursor-pointer items-center gap-2 px-2 py-1 text-[11px] font-semibold text-pm-text-secondary"
-                        >
-                          <input
-                            type="checkbox"
-                            aria-label={`Select the flow ${flow.name}`}
-                            checked={flowSteps.length > 0 && flowChecked === flowSteps.length}
-                            ref={el => { if (el) el.indeterminate = flowChecked > 0 && flowChecked < flowSteps.length }}
-                            onChange={e => {
-                              const on = e.target.checked
-                              setChecked(prev => ({ ...prev, ...Object.fromEntries(flowSteps.map(r => [r.id, on])) }))
-                            }}
-                            className="accent-[#f26b3a]"
-                          />
-                          <Layers size={12} className="shrink-0 text-pm-text-muted" />
-                          <span className="truncate" title={flow.name}>{flow.name}</span>
-                          <span className="shrink-0 font-normal text-pm-text-muted">{flowChecked}/{flowSteps.length}</span>
-                        </label>
-                      )}
-                      {backToRoot && (
-                        <div className="mt-2 flex items-center gap-2 px-2 py-1 text-[11px] font-semibold text-pm-text-muted">
-                          <Layers size={12} className="shrink-0 opacity-50" /> Outside the flows
-                        </div>
-                      )}
-                      {/* div, e não label na linha inteira: o campo de delay
-                          mora aqui dentro, e dentro de um label clicar nele
-                          alternaria o checkbox. */}
-                      <div
-                        id={`runner-setup-${req.id}`}
-                        className="group flex items-center gap-2.5 px-2 py-1.5 rounded-md hover:bg-pm-hover"
-                      >
-                        <label className="flex min-w-0 flex-1 items-center gap-2.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={!!checked[req.id]}
-                            disabled={!runsHere(req)}
-                            title={runsHere(req) ? undefined : 'The Runner does not run gRPC yet — invoke it from its own tab'}
-                            onChange={e => setChecked(prev => ({ ...prev, [req.id]: e.target.checked }))}
-                            className="accent-[#f26b3a]"
-                          />
-                          <span
-                            className="text-[10px] font-bold w-10 text-right shrink-0"
-                            style={{ color: METHOD_COLORS[req.method ?? ''] ?? '#888' }}
-                          >
-                            {runsHere(req) ? req.method : 'gRPC'}
-                          </span>
-                          <span className="text-xs text-pm-text-secondary truncate">{req.name}</span>
-                          {!runsHere(req) && (
-                            <span className="shrink-0 rounded bg-pm-bg px-1.5 text-[10px] text-pm-text-muted">not run here</span>
-                          )}
-                          {setupBodyEdited && (
-                            <span
-                              title="Payload edited in the Runner — the run uses it; the saved request is unchanged"
-                              className="flex shrink-0 items-center gap-0.5 text-[10px] text-[#f26b3a]"
-                            >
-                              <Pencil size={9} /> edited
-                            </span>
-                          )}
-                        </label>
-
-                        {/* Valores antes de rodar: as {{variáveis}} da request e
-                            o payload, sem precisar executar primeiro. */}
-                        <button
-                          onClick={() => toggleSetupOpen(req.id)}
-                          aria-expanded={setupOpen}
-                          aria-label={`Edit the values of ${req.name}`}
-                          title="Edit the variables and payload of this request before running"
-                          className={`flex h-6 shrink-0 items-center gap-1 rounded px-1 text-[10px] transition-opacity hover:bg-pm-bg cursor-pointer ${
-                            setupOpen ? 'text-pm-text' : 'opacity-0 group-hover:opacity-100 text-pm-text-muted'
-                          }`}
-                        >
-                          <Braces size={12} />
-                          {setupOpen ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
-                        </button>
-
-                        {/* Passo de limpeza: roda mesmo quando o run para antes
-                            dele (Stop on failure) — cancelar a reserva, apagar
-                            a journey. */}
-                        <button
-                          onClick={() => toggleAlwaysRun(req.id)}
-                          title={
-                            alwaysRun.has(req.id)
-                              ? 'Always run (cleanup): runs even when the run stops on a failure before it — click to turn off'
-                              : 'Mark as cleanup: always run, even when the run stops on a failure before it'
-                          }
-                          className={`flex h-6 shrink-0 items-center gap-1 rounded px-1 text-[10px] transition-opacity hover:bg-pm-bg cursor-pointer ${
-                            alwaysRun.has(req.id) ? 'text-[#4ff09d]' : 'opacity-0 group-hover:opacity-100 text-pm-text-muted'
-                          }`}
-                        >
-                          <ShieldCheck size={13} />
-                          {alwaysRun.has(req.id) && 'Always run'}
-                        </button>
-
-                        {/* Espera DEPOIS desta request, no lugar da global.
-                            É por passo porque o motivo é por passo: um
-                            Checkout que precisa de 3s pro pedido assentar
-                            não justifica 3s entre todas as 19. */}
-                        {stepDelay === undefined ? (
-                          <button
-                            onClick={() => setStepDelay(req.id, delayMs > 0 ? delayMs : 1000)}
-                            title="Wait a specific time after this request"
-                            className="flex size-6 shrink-0 items-center justify-center rounded opacity-0 transition-opacity hover:bg-pm-bg group-hover:opacity-100 cursor-pointer"
-                          >
-                            <Timer size={13} className="text-pm-text-muted" />
-                          </button>
-                        ) : (
-                          <span
-                            className="flex shrink-0 items-center gap-1 rounded border border-pm-border bg-pm-bg pl-1.5 text-[10px] text-pm-text-muted"
-                            title="Wait after this request, instead of the run delay"
-                          >
-                            <Timer size={11} className="shrink-0 text-[#f26b3a]" />
-                            <input
-                              type="number"
-                              min={0}
-                              step={100}
-                              value={stepDelay}
-                              onChange={e => setStepDelay(req.id, Math.max(0, Number(e.target.value) || 0))}
-                              className="w-12 bg-transparent py-0.5 text-right text-[11px] tabular-nums text-pm-text outline-none"
-                            />
-                            <span className="pr-1">ms</span>
-                            <button
-                              onClick={() => clearStepDelay(req.id)}
-                              title="Use the run delay for this request"
-                              className="flex size-5 items-center justify-center rounded-r text-pm-text-muted hover:bg-pm-hover hover:text-pm-text cursor-pointer"
-                            >
-                              <X size={11} />
-                            </button>
-                          </span>
-                        )}
-
-                        <button
-                          onClick={() => removeStep(req.id)}
-                          aria-label={`Remove ${req.name} from this run`}
-                          title="Remove from this run — the request stays in the collection (Refresh brings it back)"
-                          className="flex size-6 shrink-0 items-center justify-center rounded opacity-0 transition-opacity hover:bg-pm-bg hover:text-[#ff7b7b] group-hover:opacity-100 text-pm-text-muted cursor-pointer"
-                        >
-                          <X size={13} />
-                        </button>
-                      </div>
-                      {setupOpen && (
-                        <StepSetup
-                          request={req}
-                          rawBody={setupRawBody}
-                          bodyDraft={setupBodyDraft}
-                          bodyEdited={setupBodyEdited}
-                          onBodyDraft={value => setBodyDraft(req.id, value)}
-                          envId={runEnvId}
-                            envName={runEnvId ? environments.find(e => e.id === runEnvId)?.name ?? 'the environment' : null}
-                          valueOf={currentEnvValue}
-                          dataColumns={dataColumns}
-                          setByEarlier={setBeforeByRequest.get(req.id)}
-                          drafts={varDrafts}
-                          savedKey={savedVarKey}
-                          onDraft={setVarDraft}
-                          onCommitDraft={commitVarDraft}
-                          onCommitVariable={commitVariable}
-                        />
-                      )}
-                      </Fragment>
-                    )
-                  })}
-                </div>
               ) : (
                 <div className="flex flex-col gap-1 p-2">
+                  {entries.length === 0 && (
+                    <label className="flex items-center gap-2 text-[11px] text-pm-text-muted cursor-pointer px-2 py-1.5">
+                      <input
+                        type="checkbox"
+                        checked={selectedCount > 0 && selectedCount === requests.filter(runsHere).length}
+                        onChange={e => toggleAll(e.target.checked)}
+                        className="accent-[#f26b3a]"
+                      />
+                      {selectedCount}/{requests.length} selected
+                    </label>
+                  )}
                   {visibleEntries.length === 0 && (
                     <p className="px-2 py-6 text-center text-[11px] text-pm-text-muted">
                       {resultFilter !== 'all' && !resultQuery ? `No ${RESULT_FILTER_LABEL[resultFilter].toLowerCase()} steps in this run.` : 'No step matches the filter.'}
@@ -3716,6 +3650,17 @@ export function CollectionRunnerPanel({
                       requests, bodyDrafts[entry.itemId], stepColors.get(entry.itemId), !!chosenColors[entry.itemId],
                       seg ? `${Math.round(seg.left)}:${Math.round(seg.width)}` : null,
                       waterfall.slowestId === entry.id && waterfall.segments.size > 1,
+                      // Antes do run, a linha também muda com marcação, delay,
+                      // limpeza e Run do flow — sem entrar aqui, a linha em
+                      // cache não redesenhava ao marcar/desmarcar. O cabeçalho
+                      // do flow (nesta linha, se for a primeira dele) depende
+                      // da marcação de TODOS os passos do flow, não só desta.
+                      checked[entry.itemId], stepDelays[entry.itemId], alwaysRun.has(entry.itemId),
+                      flow ? runningFlows.has(flow.id) : false,
+                      flow ? pausedFlows.has(flow.id) : false,
+                      showFlowHeader && flow
+                        ? requests.filter(r => flowGroups.get(r.id)?.id === flow.id).map(r => (checked[r.id] ? 1 : 0)).join('')
+                        : null,
                     ]
                     const cachedRow = isExpanded ? undefined : rowCache.get(entry.id)
                     if (cachedRow && cachedRow.deps.every((d, i) => Object.is(d, rowDeps[i]))) return cachedRow.element
@@ -3753,6 +3698,13 @@ export function CollectionRunnerPanel({
                     // guardá-lo duplicaria o que já está na árvore, e é a
                     // árvore que a edição altera.
                     const source = requests.find(r => r.id === entry.itemId)
+                    // Ainda sem run de verdade: a mesma linha, mas com os
+                    // controles de ANTES de rodar (marcar, delay, Run
+                    // individual) no lugar de Run from here.
+                    const isPreview = entries.length === 0
+                    const flowSteps = isPreview && flow ? requests.filter(r => runsHere(r) && flowGroups.get(r.id)?.id === flow.id) : []
+                    const flowChecked = flowSteps.filter(r => checked[r.id]).length
+                    const stepDelay = stepDelays[entry.itemId]
                     const scriptableRequest = source?.request
                     const rawUrl = source?.request?.url ?? ''
                     const rawBody = rawBodyOf(source)
@@ -3815,17 +3767,125 @@ export function CollectionRunnerPanel({
                     const element = (
                       <Fragment key={entry.id}>
                       {showFlowHeader && flow && (
-                        <div data-group-header className={`${groupHeader} text-pm-text-secondary`}>
-                          <Layers size={12} className="shrink-0 text-pm-text-muted" />
-                          <span className="truncate" title={flow.name}>{flow.name}</span>
+                        <div data-group-header className={`group ${groupHeader} text-pm-text-secondary`}>
+                          {isPreview ? (
+                            <label
+                              title="Select or clear every step of this flow"
+                              className="flex flex-1 min-w-0 cursor-pointer items-center gap-1.5"
+                            >
+                              <input
+                                type="checkbox"
+                                aria-label={`Select the flow ${flow.name}`}
+                                checked={flowSteps.length > 0 && flowChecked === flowSteps.length}
+                                ref={el => { if (el) el.indeterminate = flowChecked > 0 && flowChecked < flowSteps.length }}
+                                onChange={e => {
+                                  const on = e.target.checked
+                                  setChecked(prev => ({ ...prev, ...Object.fromEntries(flowSteps.map(r => [r.id, on])) }))
+                                }}
+                                className="accent-[#f26b3a]"
+                              />
+                              <Layers size={12} className="shrink-0 text-pm-text-muted" />
+                              <span className="truncate" title={flow.name}>{flow.name}</span>
+                              <span className="shrink-0 font-normal text-pm-text-muted">{flowChecked}/{flowSteps.length}</span>
+                            </label>
+                          ) : (
+                            <>
+                              <Layers size={12} className="shrink-0 text-pm-text-muted" />
+                              <span className="truncate" title={flow.name}>{flow.name}</span>
+                            </>
+                          )}
                           {caseLabel && <span className="max-w-[55%] shrink-0 truncate font-normal text-[#4ff09d]/80" title={caseLabel}>· {caseLabel}</span>}
                           {flowStat && (
                             <span className={`shrink-0 font-normal ${flowStat.failed ? 'text-[#ff7b7b]' : 'text-pm-text-muted'}`}>
                               · {flowStat.done}/{flowStat.total}{flowStat.failed ? ` · ${flowStat.failed} failed` : ''}
                             </span>
                           )}
+                          {isPreview && runningFlows.has(flow.id) ? (
+                            <>
+                              <button
+                                type="button"
+                                title={pausedFlows.has(flow.id) ? 'Resume this flow' : 'Pause this flow — it stops after the request in the air finishes'}
+                                onClick={() => toggleFlowPause(flow.id)}
+                                className="shrink-0 flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-amber-400 cursor-pointer hover:bg-pm-hover"
+                              >
+                                {pausedFlows.has(flow.id) ? <Play size={10} /> : <Pause size={10} />}
+                                {pausedFlows.has(flow.id) ? 'Resume' : 'Pause'}
+                              </button>
+                              <button
+                                type="button"
+                                title="Stop this flow — cancels the request in the air"
+                                onClick={() => stopFlowQuickRun(flow.id)}
+                                className="shrink-0 flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#ff7b7b] cursor-pointer hover:bg-pm-hover"
+                              >
+                                <Square size={10} /> Stop
+                              </button>
+                            </>
+                          ) : isPreview ? (
+                            <>
+                              <button
+                                type="button"
+                                title="Select only this flow's steps, clearing every other flow"
+                                onClick={() => {
+                                  const inFlow = new Set(flowSteps.map(r => r.id))
+                                  setChecked(() => Object.fromEntries(requests.map(r => [r.id, inFlow.has(r.id)])))
+                                }}
+                                className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold text-pm-text-muted opacity-0 cursor-pointer hover:bg-pm-hover hover:text-pm-text group-hover:opacity-100"
+                              >
+                                Only
+                              </button>
+                              <button
+                                type="button"
+                                title="Run only this flow now"
+                                disabled={flowChecked === 0}
+                                onClick={() => void handleFlowQuickRun(flow.id, flowSteps.filter(r => checked[r.id]))}
+                                className={`shrink-0 flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#f26b3a] opacity-0 hover:bg-pm-hover group-hover:opacity-100 ${
+                                  flowChecked === 0 ? 'cursor-not-allowed !opacity-40' : 'cursor-pointer'
+                                }`}
+                              >
+                                <Play size={10} /> Run
+                              </button>
+                            </>
+                          ) : null}
                         </div>
                       )}
+                      {/* "Running X of Y" do flow, no modelo do Run de cima —
+                          mas por flow: aqui cada um roda seu próprio, em
+                          paralelo com os outros. Com a linha do tempo de
+                          cada request embaixo, igual a tela de depois do
+                          run; continua ali depois de terminar, pra olhar
+                          os tempos. */}
+                      {showFlowHeader && flow && isPreview && flowSteps.some(r => quickResults[r.id]) && (() => {
+                        const steps = flowSteps.filter(r => checked[r.id])
+                        const done = steps.filter(r => quickResults[r.id] && quickResults[r.id].state !== 'running').length
+                        const current = steps.find(r => quickResults[r.id]?.state === 'running')
+                        const pct = steps.length ? Math.round((done / steps.length) * 100) : 0
+                        const flowEntries = steps.map(r => previewEntries.find(e => e.itemId === r.id)).filter((e): e is RunEntry => !!e)
+                        const flowWaterfall = buildWaterfall(flowEntries)
+                        return (
+                          <div className="px-2 pb-1.5 flex flex-col gap-1.5" data-run-progress>
+                            <div className="flex items-center gap-2 text-[11px] text-pm-text-muted">
+                              <span className="truncate">
+                                {runningFlows.has(flow.id)
+                                  ? <>Running {Math.min(done + 1, steps.length)} of {steps.length}</>
+                                  : <>{done}/{steps.length} done</>}
+                                {current ? <> · <span className="text-pm-text-secondary">{current.name}</span></> : null}
+                              </span>
+                              <span className="ml-auto tabular-nums">{pct}%</span>
+                            </div>
+                            <div
+                              role="progressbar"
+                              aria-label={`Run progress for ${flow.name}`}
+                              aria-valuemin={0}
+                              aria-valuemax={steps.length}
+                              aria-valuenow={done}
+                              className="h-1 overflow-hidden rounded-full bg-pm-hover"
+                            >
+                              <div className="h-full rounded-full transition-[width] duration-300 bg-[#f26b3a]" style={{ width: `${pct}%` }} />
+                            </div>
+                            <RunTimeline entries={flowEntries} waterfall={flowWaterfall} onPick={pickTimelineEntry} />
+                          </div>
+                        )
+                      })()}
                       {showRootHeader && (
                         <div
                           data-root-header
@@ -3855,6 +3915,17 @@ export function CollectionRunnerPanel({
                           onClick={() => canExpand && rowActions.current.toggle(entry.id)}
                         >
 
+                          {isPreview && source && (
+                            <input
+                              type="checkbox"
+                              checked={!!checked[entry.itemId]}
+                              disabled={!runsHere(source)}
+                              title={runsHere(source) ? undefined : 'The Runner does not run gRPC yet — invoke it from its own tab'}
+                              onClick={e => e.stopPropagation()}
+                              onChange={e => setChecked(prev => ({ ...prev, [entry.itemId]: e.target.checked }))}
+                              className="accent-[#f26b3a] shrink-0"
+                            />
+                          )}
                           {entry.state === 'pending' && (
                             <div className="w-3.5 h-3.5 rounded-full border border-pm-border shrink-0" />
                           )}
@@ -3882,6 +3953,9 @@ export function CollectionRunnerPanel({
                           <span className="min-w-[110px] flex-1 truncate text-xs text-pm-text-secondary" title={caseLabel ? `${entry.name} · ${caseLabel}` : entry.name}>
                             {entry.name}
                           </span>
+                          {isPreview && source && !runsHere(source) && (
+                            <span className="shrink-0 rounded bg-pm-bg px-1.5 text-[10px] text-pm-text-muted">not run here</span>
+                          )}
 
                           {/* Cascata: a trilha é o run inteiro; o segmento é
                               onde este passo começou e quanto durou. Vermelho =
@@ -4095,7 +4169,7 @@ export function CollectionRunnerPanel({
                           {/* Lista estreita: por cima da linha, só com o mouse
                               nela — sem reservar espaço que falta ao nome. */}
                           <span className="flex shrink-0 items-center gap-2.5 empty:hidden @max-md:absolute @max-md:right-7 @max-md:top-1.5 @max-md:rounded @max-md:border @max-md:border-pm-border @max-md:bg-pm-surface @max-md:px-1.5 @max-md:py-1 @max-md:opacity-0 @max-md:group-hover:opacity-100 @max-md:focus-within:opacity-100">
-                          {!busy && (
+                          {!busy && !isPreview && (
                             <button
                               onClick={e => { e.stopPropagation(); rowActions.current.runFrom(entry.id) }}
                               disabled={dataMissing}
@@ -4108,6 +4182,68 @@ export function CollectionRunnerPanel({
                               className="shrink-0 opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-[#f26b3a] transition-opacity cursor-pointer disabled:cursor-not-allowed disabled:hover:text-pm-text-muted"
                             >
                               <RotateCw size={12} />
+                            </button>
+                          )}
+                          {/* Antes de rodar: manda só esta request agora, com o
+                              environment de agora — sem esperar o Run completo. */}
+                          {isPreview && source && runsHere(source) && (
+                            <button
+                              onClick={e => { e.stopPropagation(); void handleQuickRun(source) }}
+                              disabled={entry.state === 'running'}
+                              title="Run only this request now, with the current environment"
+                              className="shrink-0 opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-[#f26b3a] transition-opacity cursor-pointer disabled:cursor-not-allowed"
+                            >
+                              <Play size={12} />
+                            </button>
+                          )}
+                          {isPreview && source && (
+                            stepDelay === undefined ? (
+                              <button
+                                onClick={e => { e.stopPropagation(); setStepDelay(entry.itemId, delayMs > 0 ? delayMs : 1000) }}
+                                title="Wait a specific time after this request"
+                                className="shrink-0 opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-pm-text transition-opacity cursor-pointer"
+                              >
+                                <Timer size={12} />
+                              </button>
+                            ) : (
+                              <span
+                                className="flex shrink-0 items-center gap-1 rounded border border-pm-border bg-pm-bg pl-1.5 text-[10px] text-pm-text-muted"
+                                title="Wait after this request, instead of the run delay"
+                                onClick={e => e.stopPropagation()}
+                              >
+                                <Timer size={11} className="shrink-0 text-[#f26b3a]" />
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={100}
+                                  value={stepDelay}
+                                  onChange={e => setStepDelay(entry.itemId, Math.max(0, Number(e.target.value) || 0))}
+                                  className="w-12 bg-transparent py-0.5 text-right text-[11px] tabular-nums text-pm-text outline-none"
+                                />
+                                <span className="pr-1">ms</span>
+                                <button
+                                  onClick={() => clearStepDelay(entry.itemId)}
+                                  title="Use the run delay for this request"
+                                  className="flex size-5 items-center justify-center rounded-r text-pm-text-muted hover:bg-pm-hover hover:text-pm-text cursor-pointer"
+                                >
+                                  <X size={11} />
+                                </button>
+                              </span>
+                            )
+                          )}
+                          {isPreview && source && (
+                            <button
+                              onClick={e => { e.stopPropagation(); toggleAlwaysRun(entry.itemId) }}
+                              title={
+                                alwaysRun.has(entry.itemId)
+                                  ? 'Always run (cleanup): runs even when the run stops on a failure before it — click to turn off'
+                                  : 'Mark as cleanup: always run, even when the run stops on a failure before it'
+                              }
+                              className={`shrink-0 transition-opacity cursor-pointer ${
+                                alwaysRun.has(entry.itemId) ? 'text-[#4ff09d]' : 'opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-pm-text'
+                              }`}
+                            >
+                              <ShieldCheck size={13} />
                             </button>
                           )}
                           {!busy && (
@@ -4132,6 +4268,12 @@ export function CollectionRunnerPanel({
                         {canExpand && isExpanded && notRunYet && source && (
                           <StepSetup
                             request={source}
+                            rawUrl={rawUrl}
+                            onReplaceToken={
+                              onUpdateRequestUrl &&
+                              ((oldToken, newKey, offset) =>
+                                onUpdateRequestUrl(entry.itemId, replaceTokenAt(rawUrl, oldToken, offset, newKey)))
+                            }
                             rawBody={rawBody}
                             bodyDraft={bodyDraft}
                             bodyEdited={bodyEdited}
@@ -4146,6 +4288,7 @@ export function CollectionRunnerPanel({
                             onDraft={setVarDraft}
                             onCommitDraft={commitVarDraft}
                             onCommitVariable={commitVariable}
+                            onUpdateRequestScript={onUpdateRequestScript}
                           />
                         )}
                         {canExpand && isExpanded && !notRunYet && (
@@ -4329,7 +4472,7 @@ export function CollectionRunnerPanel({
                                         o resto do flow (e cria pedido/pagamento de novo). */}
                                     {!busy && source && (
                                       <button
-                                        onClick={e => { e.stopPropagation(); handleRunStep(entry.id) }}
+                                        onClick={e => { e.stopPropagation(); isPreview ? void handleQuickRun(source) : handleRunStep(entry.id) }}
                                         disabled={dataMissing && isRowEntry(entry)}
                                         title={
                                           dataMissing && isRowEntry(entry)

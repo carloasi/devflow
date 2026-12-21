@@ -70,23 +70,30 @@ const DATE_DIFF_HTML = `
   input:focus { border-color: #007acc; }
   input + input { margin-top: 6px; }
 
-  #result { margin-top: 10px; min-height: 76px; }
+  #result { margin-top: 10px; }
   .hint { font-size: 11px; line-height: 1.5; color: var(--color-pm-text-muted); margin: 0; }
   .error { font-size: 11.5px; color: #fb7185; margin: 0; }
-  .rows { display: flex; flex-direction: column; gap: 6px; }
+  /* Mesma caixa (fundo + borda) dos campos de data acima, pra parte de
+     baixo não parecer um bloco de texto solto, diferente do resto. */
+  .rows {
+    display: flex; flex-direction: column; gap: 5px;
+    background: var(--color-pm-hover); border: 1px solid var(--color-pm-border);
+    border-radius: 6px; padding: 8px 9px;
+  }
   .tagline { display: flex; align-items: center; gap: 6px; }
   .tag {
     padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 700; flex-shrink: 0;
-    background: var(--color-pm-hover); color: var(--color-pm-text-secondary);
+    background: var(--color-pm-row-active); color: var(--color-pm-text-secondary);
   }
   .tag.utc { background: rgba(60,137,224,.15); color: #3c89e0; }
   .reason { font-size: 10px; color: var(--color-pm-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .big { font-size: 14px; font-weight: 600; color: var(--color-pm-text); }
+  .big { font-size: 13px; font-weight: 600; color: var(--color-pm-text); }
   .stamps {
     display: flex; flex-direction: column; gap: 2px;
-    font-size: 10.5px; color: var(--color-pm-text-muted);
+    font-size: 10.5px; color: var(--color-pm-text);
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
+  .stamps .label { color: var(--color-pm-text-muted); }
   .stamps .gap { margin-top: 4px; }
 </style>
 
@@ -121,11 +128,12 @@ const DATE_DIFF_HTML = `
 
 <script>
 (function () {
-  var PANEL_H = 236;   // altura do painel aberto
+  var PANEL_H = 160;   // estimativa só pra abrir; syncHeight() ajusta ao conteúdo real logo em seguida
   var PANEL_W = 320;
   var BAR_H = 22;
 
   var body = document.body;
+  var panelEl = document.getElementById('panel');
   var clockEl = document.getElementById('clock');
   var triggerEl = document.getElementById('trigger');
   var inputEl = document.getElementById('input');
@@ -197,14 +205,18 @@ const DATE_DIFF_HTML = `
     var hours = Math.floor(abs / 3600000) % 24;
     var days = Math.floor(abs / 86400000);
 
+    // Em cascata: a partir da maior unidade presente, mostra também as de
+    // baixo até os minutos (71 dias, 23 horas, 44 minutos) — antes os
+    // minutos só apareciam quando não havia dias, então um "quase 72 dias"
+    // virava só "71 days, 23 hours", sem dizer os minutos.
     var parts = [];
     if (days > 0) parts.push(plural(days, 'day'));
-    if (hours > 0) parts.push(plural(hours, 'hour'));
-    if (days === 0 && minutes > 0) parts.push(plural(minutes, 'minute'));
+    if (hours > 0 || days > 0) parts.push(plural(hours, 'hour'));
+    if (minutes > 0 || hours > 0 || days > 0) parts.push(plural(minutes, 'minute'));
     if (days === 0 && hours === 0 && seconds > 0) parts.push(plural(seconds, 'second'));
 
     if (parts.length === 0) return '0 seconds';
-    return parts.slice(0, 2).join(', ');
+    return parts.slice(0, 3).join(', ');
   }
 
   function escapeHtml(text) {
@@ -215,6 +227,16 @@ const DATE_DIFF_HTML = `
 
   function utcStamp(date) {
     return date.toISOString().replace('T', ' ').replace('Z', ' UTC');
+  }
+
+  // O resultado muda de 1 a 4 linhas (sem data, 1 data, ou 2 datas
+  // comparadas): altura fixa cortava a última linha quando havia comparação.
+  // Mede o conteúdo de verdade e redimensiona o próprio overlay pra caber,
+  // em vez de chutar uma altura (ver PANEL_H acima).
+  function syncHeight() {
+    if (!open) return;
+    var height = Math.ceil(panelEl.scrollHeight) + BAR_H;
+    devflow.ui.expand({ width: PANEL_W, height: height });
   }
 
   // ── Render ─────────────────────────────────────────────────────────────
@@ -248,18 +270,21 @@ const DATE_DIFF_HTML = `
       resultEl.innerHTML = '<p class="hint">Accepts ISO 8601, Unix epoch (seconds or ms), RFC 2822, or most date/time formats. ' +
         'By default compares against the current moment — fill the second field to compare two specific dates instead. ' +
         'Dates with an explicit UTC marker ("Z", "UTC", "GMT") are compared in UTC, otherwise local time is assumed.</p>';
+      syncHeight();
       return;
     }
 
     var parsed = parseFlexibleDate(raw);
     if (!parsed) {
       resultEl.innerHTML = '<p class="error">Could not parse the first date.</p>';
+      syncHeight();
       return;
     }
 
     var parsedCompare = rawCompare ? parseFlexibleDate(rawCompare) : null;
     if (rawCompare && !parsedCompare) {
       resultEl.innerHTML = '<p class="error">Could not parse the comparison date.</p>';
+      syncHeight();
       return;
     }
 
@@ -279,15 +304,16 @@ const DATE_DIFF_HTML = `
       '</div>';
 
     html += '<div class="stamps">' +
-      '<span>UTC: ' + escapeHtml(utcStamp(parsed.date)) + '</span>' +
-      '<span>Local: ' + escapeHtml(parsed.date.toLocaleString()) + '</span>';
+      '<span><span class="label">UTC:</span> ' + escapeHtml(utcStamp(parsed.date)) + '</span>' +
+      '<span><span class="label">Local:</span> ' + escapeHtml(parsed.date.toLocaleString()) + '</span>';
     if (usingCompare) {
-      html += '<span class="gap">Compared to (UTC): ' + escapeHtml(utcStamp(parsedCompare.date)) + '</span>' +
-        '<span>Compared to (Local): ' + escapeHtml(parsedCompare.date.toLocaleString()) + '</span>';
+      html += '<span class="gap"><span class="label">Compared to (UTC):</span> ' + escapeHtml(utcStamp(parsedCompare.date)) + '</span>' +
+        '<span><span class="label">Compared to (Local):</span> ' + escapeHtml(parsedCompare.date.toLocaleString()) + '</span>';
     }
     html += '</div></div>';
 
     resultEl.innerHTML = html;
+    syncHeight();
   }
 
   // ── Abrir / fechar ─────────────────────────────────────────────────────

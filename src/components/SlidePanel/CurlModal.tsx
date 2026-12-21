@@ -1,10 +1,10 @@
 'use client';
 
 import React, { useMemo, useState, useEffect, useRef } from 'react';
-import { Check, Copy, Download, Hash } from 'lucide-react';
+import { Check, Copy, Download, Hash, ShieldOff } from 'lucide-react';
 import { DevFlowSpinner } from '@/components/helper/DevFlowLoader';
 import { SlidePanel } from './SlidePanel';
-import { generateSnippet, SNIPPET_LANGUAGES, type SnippetLanguage, type SnippetRequest } from '@/lib/codeSnippets';
+import { generateSnippet, redactSecretHeaders, SNIPPET_LANGUAGES, type SnippetLanguage, type SnippetRequest } from '@/lib/codeSnippets';
 
 interface CurlModalProps {
   isOpen: boolean;
@@ -105,16 +105,22 @@ export function CurlModal({
   // alternativas comentadas no body), mas o comando deixa de ser JSON
   // válido — daí não poder ser o padrão.
   const [keepComments, setKeepComments] = useState(false);
+  // Desligado por padrão: o comando sai igual ao que é realmente enviado.
+  // Ligar troca JWTs (Authorization, headers customizados) por um
+  // placeholder — o mesmo problema do "Copy as cURL (sem secrets)" da
+  // árvore, aqui pra qualquer linguagem do snippet.
+  const [hideSecrets, setHideSecrets] = useState(false);
 
   // Só faz sentido oferecer a opção quando o body tem comentários — se as
   // duas versões são iguais, o botão não teria efeito nenhum.
   const hasComments = !!requestWithComments && requestWithComments.body !== request?.body;
   const sourceRequest = keepComments && requestWithComments ? requestWithComments : request;
 
-  const sourceCommand = useMemo(
-    () => (sourceRequest ? generateSnippet(sourceRequest, language) : ''),
-    [sourceRequest, language]
-  );
+  const sourceCommand = useMemo(() => {
+    if (!sourceRequest) return '';
+    const req = hideSecrets ? { ...sourceRequest, headers: redactSecretHeaders(sourceRequest.headers) } : sourceRequest;
+    return generateSnippet(req, language);
+  }, [sourceRequest, language, hideSecrets]);
 
   const [code, setCode] = useState(sourceCommand);
 
@@ -238,6 +244,21 @@ export function CurlModal({
               <div className="mx-0.5 h-4 w-px bg-pm-border" />
             </>
           )}
+
+          <button
+            onClick={() => setHideSecrets(v => !v)}
+            className={`flex h-7 items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+              hideSecrets
+                ? 'bg-amber-400/15 text-amber-400'
+                : 'text-pm-text-muted hover:bg-pm-hover hover:text-pm-text'
+            }`}
+            title="Replace JWTs (Authorization, custom headers) with a placeholder — avoids Postman's vault prompt on import"
+          >
+            <ShieldOff size={13} />
+            Hide secrets
+          </button>
+
+          <div className="mx-0.5 h-4 w-px bg-pm-border" />
 
           <button
             onClick={handleDownload}

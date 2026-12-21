@@ -135,6 +135,23 @@ describe('saltos do setNextRequest', () => {
     expect(problem!.message).toMatch(/2 steps.*step 2/);
   });
 
+  it('create_flow copiando a MESMA origem várias vezes: cada cópia mantém o próprio salto (não vira loop pro 1º passo)', async () => {
+    // "Insert Passenger" salta pra si mesma (padrão real: AirSearch v3 "hoje"/"amanhã" no
+    // recipe b2b-reserva-partida-24h copiam a mesma origem 2x). Sem a correção, as 3 cópias
+    // ficavam todas apontando pro nome da 1ª copiada.
+    const ctx = ctxOf([{ id: 'ref', name: 'Reference', type: 'folder', item: [req('src', 'Insert Passenger', 'pm.execution.setNextRequest("Insert Passenger");')] } as CollectionItem]);
+    await executeMcpTool(
+      'create_flow',
+      { name: 'Flow', steps: [{ duplicateFrom: 'src' }, { duplicateFrom: 'src' }, { duplicateFrom: 'src' }] },
+      ctx
+    );
+    const created = (ctx.addCollectionItem as any).mock.calls[0][1] as CollectionItem;
+    const [p1, p2, p3] = created.item!;
+    expect(p1.request.scripts.postResponse).toContain(`setNextRequest("${p1.name}")`);
+    expect(p2.request.scripts.postResponse).toContain(`setNextRequest("${p2.name}")`);
+    expect(p3.request.scripts.postResponse).toContain(`setNextRequest("${p3.name}")`);
+  });
+
   const jumpTree = () =>
     [{ id: 'root', name: 'Flows', type: 'folder', item: [
       { id: 'f', name: 'Flow', type: 'folder', item: [req('s', 'Search'), req('p', 'Poll', 'pm.execution.setNextRequest("Search")'), req('c', 'Checkout')] },
