@@ -242,7 +242,7 @@ describe('Run again in…', () => {
   it('refaz só os passos do primeiro run, e não o que está marcado agora', async () => {
     await render();
     await settle();
-    await act(async () => document.querySelector<HTMLInputElement>('#runner-setup-b input[type="checkbox"]')!.click());
+    await act(async () => document.querySelector<HTMLInputElement>('#runner-row-b-1 input[type="checkbox"]')!.click());
     await click('Run');
     await click('Run again in…');
     await select(dialogSelect(), 'qa');
@@ -369,7 +369,7 @@ describe('Run again in…', () => {
       statusOf = { 'dev:Order': 500 };
       await render();
       await settle();
-      await act(async () => document.querySelector<HTMLInputElement>('#runner-setup-b input[type="checkbox"]')!.click());
+      await act(async () => document.querySelector<HTMLInputElement>('#runner-row-b-1 input[type="checkbox"]')!.click());
       await click('Run and compare…');
       await select(dialogSelect(), 'qa');
       await click('Run in DEV, then QA');
@@ -400,7 +400,7 @@ describe('Run again in…', () => {
       sent.length = 0;
       // De novo, agora com a request do Read (o último) presa.
       await click('Edit steps');
-      for (const id of ['a', 'b']) await act(async () => document.querySelector<HTMLInputElement>(`#runner-setup-${id} input[type="checkbox"]`)!.click());
+      for (const id of ['a', 'b']) await act(async () => document.querySelector<HTMLInputElement>(`#runner-row-${id}-1 input[type="checkbox"]`)!.click());
       await click('Run and compare…');
       await select(firstSelect(), 'dev');
       await select(dialogSelect(), 'qa');
