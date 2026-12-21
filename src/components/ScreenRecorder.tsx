@@ -34,7 +34,7 @@ export interface ScreenRecorderProps {
   onError?: (message: string) => void;
 }
 
-type Phase = 'choosing-source' | 'selecting' | 'selecting-region' | 'starting' | 'recording' | 'paused' | 'stopping' | 'saving' | 'done' | 'error';
+type Phase = 'choosing-source' | 'selecting' | 'selecting-region' | 'countdown' | 'starting' | 'recording' | 'paused' | 'stopping' | 'saving' | 'done' | 'error';
 type CaptureMode = 'window' | 'fullScreen';
 type RegionArg = { x: number; y: number; width: number; height: number };
 type BarWindow = { close: () => Promise<void>; emit: (event: string, payload?: unknown) => Promise<void> };
@@ -59,6 +59,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   const [start, setStart] = useState<Point | null>(null);
   const [current, setCurrent] = useState<Point | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
+  const [countdown, setCountdown] = useState(3);
   const [error, setError] = useState<string | null>(null);
   const [shortcuts, setShortcuts] = useState<ScrimShortcuts>(DEFAULT_SCRIM_SHORTCUTS);
   // A barrinha (janela separada) falhou ao abrir: sem ela o usuário fica sem
@@ -89,6 +90,8 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   const activeMonitorRef = useRef<Monitor | null>(null);
   // Esc apertado durante 'starting' (ver o efeito de keydown mais abaixo).
   const cancelledWhileStartingRef = useRef(false);
+  // Fonte/área já escolhidas, esperando a contagem (3, 2, 1) zerar.
+  const pendingStartRef = useRef<{ mode: CaptureMode; region?: RegionArg } | null>(null);
 
   useEffect(() => {
     void loadScrimShortcuts().then(setShortcuts);
@@ -267,7 +270,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
         onCloseRef.current();
         return;
       }
-      if (isCancel && (phase === 'choosing-source' || phase === 'selecting' || phase === 'selecting-region')) { onCloseRef.current(); return; }
+      if (isCancel && (phase === 'choosing-source' || phase === 'selecting' || phase === 'selecting-region' || phase === 'countdown')) { onCloseRef.current(); return; }
       if (isCancel && (phase === 'recording' || phase === 'paused')) { void handleStop(); return; }
       if (matchesCombo(e, shortcuts.pause) && (phase === 'recording' || phase === 'paused')) {
         e.preventDefault();
@@ -300,7 +303,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     }
     const scale = window.devicePixelRatio || 1;
     const physical = scaleRect(rect, scale, scale);
-    void beginRecording('window', { x: physical.x, y: physical.y, width: physical.w, height: physical.h });
+    startCountdown('window', { x: physical.x, y: physical.y, width: physical.w, height: physical.h });
   };
 
   // Escolha inicial: janela do DevFlow (com seleção de região, igual o Print
@@ -318,12 +321,12 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       .then((m) => { activeMonitorRef.current = m; })
       .catch((e) => console.error('Gravação de tela: não foi possível identificar o monitor atual', e));
     if (mode === 'window') { setPhase('selecting'); return; }
-    if (!pickRegion) { void beginRecording('fullScreen'); return; }
+    if (!pickRegion) { startCountdown('fullScreen'); return; }
     onRegionSelectedRef.current = (region) => {
       const origin = regionMonitorRef.current;
       closeRegionWindow();
       if (!origin) return;
-      void beginRecording('fullScreen', { x: region.x - origin.x, y: region.y - origin.y, width: region.width, height: region.height });
+      startCountdown('fullScreen', { x: region.x - origin.x, y: region.y - origin.y, width: region.width, height: region.height });
     };
     onRegionCancelRef.current = () => { closeRegionWindow(); onCloseRef.current(); };
     setPhase('selecting-region');
@@ -333,6 +336,31 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       setPhase('error');
     });
   };
+
+  // Fonte/área escolhidas: dá 3s pra organizar a tela antes de começar a
+  // gravar de verdade (start_screen_recording só roda depois da contagem).
+  const startCountdown = (mode: CaptureMode, region?: RegionArg) => {
+    pendingStartRef.current = { mode, region };
+    setCountdown(3);
+    setPhase('countdown');
+  };
+
+  useEffect(() => {
+    if (phase !== 'countdown') return;
+    // Ao chegar em "1", passa 1s mostrando ele e só DEPOIS começa — nunca
+    // mostra "0" na tela.
+    if (countdown <= 1) {
+      const id = setTimeout(() => {
+        const pending = pendingStartRef.current;
+        pendingStartRef.current = null;
+        if (pending) void beginRecording(pending.mode, pending.region);
+      }, 1000);
+      return () => clearTimeout(id);
+    }
+    const id = setTimeout(() => setCountdown(c => c - 1), 1000);
+    return () => clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, countdown]);
 
   const beginRecording = async (mode: CaptureMode, region?: RegionArg) => {
     setPhase('starting');
@@ -507,6 +535,15 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   // (ou quase), então qualquer coisa desenhada na própria janela do DevFlow
   // apareceria no vídeo — é a barrinha (janela separada, com
   // contentProtected) que mostra tempo/pausar/parar nessas fases.
+  if (phase === 'countdown') {
+    return (
+      <div data-blocking-overlay className="fixed inset-0 z-[20000] flex flex-col items-center justify-center gap-2 bg-black/40">
+        <span className="text-[64px] font-bold text-white">{countdown}</span>
+        <span className="text-[12px] text-pm-text-secondary">Organize a tela... {shortcuts.cancel} cancela.</span>
+      </div>
+    );
+  }
+
   if (phase === 'selecting-region' || phase === 'starting') return null;
   if ((phase === 'recording' || phase === 'paused') && !barFailed) return null;
 
