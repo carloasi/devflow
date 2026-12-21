@@ -173,6 +173,10 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
   onErrorRef.current = onError;
 
   const [snapshot, setSnapshot] = useState<HTMLCanvasElement | null>(null);
+  // Viewport NO MOMENTO da foto: se a janela for redimensionada depois (ainda
+  // selecionando ou editando), window.innerWidth/innerHeight ao vivo não bate
+  // mais com a escala do canvas já capturado — o recorte sai deslocado.
+  const captureViewportRef = useRef({ width: window.innerWidth, height: window.innerHeight });
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -197,6 +201,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
   const annotStartRef = useRef<Point | null>(null);
   const annotCanvasRef = useRef<HTMLCanvasElement>(null);
   const textInputRef = useRef<HTMLInputElement>(null);
+  const textCancelledRef = useRef(false);
 
   // O campo de texto nasce no mousedown do próprio clique que o cria — se o
   // focus vem de autoFocus (síncrono, no commit), o mouseup/click nativo
@@ -236,6 +241,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
   // "foto" por baixo delas.
   useEffect(() => {
     let cancelled = false;
+    captureViewportRef.current = { width: window.innerWidth, height: window.innerHeight };
     html2canvas(document.body, {
       backgroundColor: null,
       ignoreElements: el => el === rootRef.current,
@@ -337,11 +343,14 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
   const buildCroppedCanvas = useCallback((): HTMLCanvasElement | null => {
     if (!snapshot || !rect) return null;
     // O canvas do html2canvas pode ter escala diferente da viewport (telas
-    // HiDPI) — converte o retângulo (em px de CSS) pra px do canvas.
+    // HiDPI) — converte o retângulo (em px de CSS) pra px do canvas, usando o
+    // tamanho da viewport DE QUANDO A FOTO FOI TIRADA (não o atual: a janela
+    // pode ter sido redimensionada enquanto a pessoa ainda estava selecionando
+    // ou editando).
     const { x: sx, y: sy, w: sw, h: sh } = scaleRect(
       rect,
-      snapshot.width / window.innerWidth,
-      snapshot.height / window.innerHeight
+      snapshot.width / captureViewportRef.current.width,
+      snapshot.height / captureViewportRef.current.height
     );
 
     const crop = document.createElement('canvas');
@@ -430,7 +439,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
       // nunca aparece num texto normal, mas outra tecla remapeada pode)
       // fechava a ferramenta inteira no meio da digitação, perdendo tudo.
       // Escape aqui só descarta o texto (volta pra "Selecionar"), não fecha.
-      if (textInput && e.key === 'Escape') { e.preventDefault(); setTextInput(null); setTool('select'); return; }
+      if (textInput && e.key === 'Escape') { e.preventDefault(); textCancelledRef.current = true; setTextInput(null); setTool('select'); return; }
       if (!textInput && (e.key === 'Escape' || matchesCombo(e, cancelCombo))) { onCloseRef.current(); return; }
       if (e.key === 'Enter' && phase === 'editing' && !textInput) {
         e.preventDefault();
@@ -540,6 +549,9 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
   };
 
   const commitText = (value: string) => {
+    // Esc cancelou: o onBlur do input (disparado pela remoção dele do DOM,
+    // antes do re-render terminar) não pode gravar o texto mesmo assim.
+    if (textCancelledRef.current) { textCancelledRef.current = false; return; }
     if (textInput && value.trim()) {
       setShapes(prev => [...prev, { type: 'text', x: textInput.x, y: textInput.y, text: value.trim(), color, fontSize }]);
       setSelected(shapes.length);
