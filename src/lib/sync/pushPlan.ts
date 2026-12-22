@@ -21,9 +21,27 @@ import { stripStarredFlags } from '@/components/collection-tree/utils/tree.utils
  */
 export const MARKERS_FILE = 'devflow-markers.json';
 
+// Hash curto e estável (não-criptográfico) só pra desempatar nomes que, sem
+// nenhum caractere latino/dígito, colapsariam todos pro mesmo "---".
+function shortHash(s: string): string {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
+
 /** Nome → trecho de path. A MESMA regra em todo lugar que grava no GitHub. */
 export function sanitizeFileName(raw: string | undefined | null): string {
-  return (raw || 'collection').toLowerCase().replace(/[^a-z0-9-_]/g, '-');
+  const base = (raw || 'collection').toLowerCase().replace(/[^a-z0-9-_]/g, '-');
+  // Nome sem NENHUM caractere latino/dígito (ex. "日本語", "العربية") vira só
+  // traços — duas collections assim, do mesmo tamanho, colidiam no mesmo
+  // arquivo (ver findNameCollisions). Acrescenta um sufixo estável derivado
+  // do nome original só nesse caso — nomes latinos continuam exatamente
+  // como já eram, sem mudar nenhum arquivo já sincronizado.
+  if (!/[a-z0-9]/.test(base)) {
+    const stripped = base.replace(/^-+|-+$/g, '');
+    return `${stripped || 'collection'}-${shortHash(raw || '')}`;
+  }
+  return base;
 }
 
 export function collectionNameOf(col: unknown): string {

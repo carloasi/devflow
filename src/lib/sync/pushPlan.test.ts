@@ -19,6 +19,15 @@ describe('nomes de arquivo', () => {
     expect(sanitizeFileName(undefined)).toBe('collection');
   });
 
+  it('nomes sem nenhum caractere latino/dígito não colidem todos no mesmo arquivo', () => {
+    const a = sanitizeFileName('日本語');
+    const b = sanitizeFileName('テスト');
+    expect(a).not.toBe(b);
+    expect(a).not.toBe('---');
+    // Nome latino continua exatamente igual (não muda arquivo já sincronizado).
+    expect(sanitizeFileName('Pedidos')).toBe('pedidos');
+  });
+
   it('collection aceita name e info.name (formato Postman)', () => {
     expect(collectionFilePath(ws, { name: 'Pedidos' })).toBe(`${ws}/pedidos.postman_collection.json`);
     expect(collectionFilePath(ws, { info: { name: 'Pedidos' } })).toBe(`${ws}/pedidos.postman_collection.json`);

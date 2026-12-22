@@ -1014,6 +1014,75 @@ async listAllFilesRecursive(path: string): Promise<RepoItem[]> {
     );
   }
 
+  /**
+   * Desfaz só o que ESTE commit mudou dentro do workspace, num commit novo —
+   * os outros arquivos ficam como estão. Pros arquivos tocados, volta o
+   * conteúdo pro que tinham no commit pai: criado por este commit → apaga;
+   * apagado por ele → recria; renomeado → apaga o caminho novo e recria no
+   * antigo com o conteúdo de antes. Não é um merge de 3 vias, e não checa
+   * conflito (como pullWorkspaceAtCommit, outra operação que "volta no
+   * tempo"): se outro commit depois também mexeu no MESMO arquivo, o revert
+   * sobrescreve sem avisar — quem chama mostra o aviso antes de confirmar.
+   */
+  async revertCommit(
+    sha: string,
+    workspacePath: string
+  ): Promise<{ ok: true; written: FileShas } | { ok: false; conflicts: string[] }> {
+    const url = `${this.baseUrl}/repos/${this.config.owner}/${this.config.repo}/commits/${encodeURIComponent(sha)}`;
+    const res = await githubRequest(url, { method: "GET", headers: this.headers() });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({} as any));
+      throw new Error(`HTTP ${res.status}${errBody?.message ? `: ${errBody.message}` : ""}`);
+    }
+
+    const data = (await res.json()) as any;
+    const parentSha: string | undefined = data?.parents?.[0]?.sha;
+    if (!parentSha) throw new Error("This is the first commit — there is nothing before it to revert to.");
+
+    const prefix = `${workspacePath.replace(/\/+$/, "")}/`;
+    const inWorkspace = (p: string) => p.startsWith(prefix);
+    const files = (Array.isArray(data?.files) ? data.files : []).filter(
+      (f: any) => inWorkspace(String(f?.filename ?? "")) || inWorkspace(String(f?.previous_filename ?? ""))
+    );
+    if (files.length === 0) throw new Error("This commit didn't change any file in this workspace.");
+
+    const read = async (path: string, ref: string) => (await this.getFile(path, ref))?.content ?? null;
+
+    const changes: { path: string; content?: unknown; delete?: boolean; noCheck?: boolean }[] = [];
+    for (const f of files) {
+      const filename = String(f.filename);
+      const status: FileChange["status"] =
+        f.status === "added" || f.status === "removed" || f.status === "renamed" ? f.status : "modified";
+      const previous = status === "renamed" ? String(f.previous_filename ?? filename) : filename;
+      const filenameIn = inWorkspace(filename);
+      const previousIn = inWorkspace(previous);
+
+      // Rename que atravessa a borda do workspace: só o lado de DENTRO é
+      // nosso. O outro lado é de outro workspace (ou de fora de qualquer
+      // um) — mexer nele apagaria/recriaria arquivo fora do que foi pedido.
+      if (filenameIn && !previousIn) {
+        // Visto de dentro do workspace, o arquivo só passou a existir.
+        changes.push({ path: filename, delete: true, noCheck: true });
+        continue;
+      }
+      if (previousIn && !filenameIn) {
+        // Visto de dentro do workspace, o arquivo só deixou de existir.
+        const before = await read(previous, parentSha);
+        if (before !== null) changes.push({ path: previous, content: before, noCheck: true });
+        continue;
+      }
+
+      // Os dois lados estão dentro (ou não é rename, e só existe um lado).
+      const before = status === "added" ? null : await read(previous, parentSha);
+      if (status === "renamed") changes.push({ path: filename, delete: true, noCheck: true });
+      if (before === null) changes.push({ path: filename, delete: true, noCheck: true });
+      else changes.push({ path: previous, content: before, noCheck: true });
+    }
+
+    const firstLine = String(data?.commit?.message ?? "").split("\n")[0];
+    return this.commitFiles(changes, `Revert "${firstLine}" (${sha.slice(0, 7)})`);
+  }
+
   async putFile(path: string, content: any, message: string, opts?: { force?: boolean }): Promise<void> {
     const targetUrl = this.repoUrl(path);
     try {

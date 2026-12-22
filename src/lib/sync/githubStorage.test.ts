@@ -212,6 +212,90 @@ describe('commitFiles', () => {
   });
 });
 
+describe('revertCommit', () => {
+  it('undoes only what the commit changed: modified file back to before, removed file recreated, added file deleted', async () => {
+    gh.commit({ 'Postman/W/a.json': '"a0"', 'Postman/W/old.json': '"keep"' });
+    const sha2 = gh.commit(
+      { 'Postman/W/a.json': '"a1"', 'Postman/W/old.json': null, 'Postman/W/new.json': '"new"' },
+      'bad change'
+    );
+    const result = await client().revertCommit(sha2, 'Postman/W');
+    expect(result.ok).toBe(true);
+    expect(gh.fileAtHead('Postman/W/a.json')).toBe('a0');
+    expect(gh.fileAtHead('Postman/W/old.json')).toBe('keep');
+    expect(gh.fileAtHead('Postman/W/new.json')).toBeUndefined();
+  });
+
+  it('creates one new commit on top, instead of touching history', async () => {
+    gh.commit({ 'Postman/W/a.json': '"a0"' });
+    const sha2 = gh.commit({ 'Postman/W/a.json': '"a1"' }, 'whoops, wrong value');
+    await client().revertCommit(sha2, 'Postman/W');
+    expect(gh.head).not.toBe(sha2);
+    expect(gh.commits.get(gh.head!)!.parent).toBe(sha2);
+  });
+
+  it('reverting the very first commit is a clear error, not a crash', async () => {
+    const sha1 = gh.commit({ 'Postman/W/a.json': '"a0"' });
+    await expect(client().revertCommit(sha1, 'Postman/W')).rejects.toThrow(/nothing before it/);
+  });
+
+  it('a commit that touched no file of this workspace is a clear error', async () => {
+    gh.commit({ 'Postman/Other/a.json': '"a0"' });
+    const sha2 = gh.commit({ 'Postman/Other/a.json': '"a1"' });
+    await expect(client().revertCommit(sha2, 'Postman/W')).rejects.toThrow(/didn't change any file/);
+  });
+
+  it('no merge, like pullWorkspaceAtCommit: overwrites even a later edit to the same file, without conflict', async () => {
+    gh.commit({ 'Postman/W/a.json': '"a0"' });
+    const sha2 = gh.commit({ 'Postman/W/a.json': '"a1"' });
+    gh.commit({ 'Postman/W/a.json': '"a2-theirs"' }); // alguém editou de novo depois
+    const result = await client().revertCommit(sha2, 'Postman/W');
+    expect(result.ok).toBe(true);
+    expect(gh.fileAtHead('Postman/W/a.json')).toBe('a0');
+  });
+
+  it('rename DO workspace pra fora: só recria o lado de dentro, não mexe no arquivo que agora é de outro workspace', async () => {
+    gh.commit({ 'Postman/W/a.json': '"a0"' });
+    const sha2 = gh.commit(
+      { 'Postman/W/a.json': null, 'Postman/Other/a.json': '"a0"' },
+      'move pro workspace errado',
+      [{ from: 'Postman/W/a.json', to: 'Postman/Other/a.json' }]
+    );
+    const result = await client().revertCommit(sha2, 'Postman/W');
+    expect(result.ok).toBe(true);
+    expect(gh.fileAtHead('Postman/W/a.json')).toBe('a0');
+    // O arquivo que hoje vive em Other não é tocado pelo revert de W.
+    expect(gh.fileAtHead('Postman/Other/a.json')).toBe('a0');
+  });
+
+  it('rename PRO workspace vindo de fora: só apaga o lado de dentro, não mexe no arquivo de origem', async () => {
+    gh.commit({ 'Postman/Other/b.json': '"b0"' });
+    const sha2 = gh.commit(
+      { 'Postman/Other/b.json': null, 'Postman/W/b.json': '"b0"' },
+      'move pro workspace W',
+      [{ from: 'Postman/Other/b.json', to: 'Postman/W/b.json' }]
+    );
+    const result = await client().revertCommit(sha2, 'Postman/W');
+    expect(result.ok).toBe(true);
+    expect(gh.fileAtHead('Postman/W/b.json')).toBeUndefined();
+    // O arquivo de origem, fora do workspace W, continua como o commit deixou.
+    expect(gh.fileAtHead('Postman/Other/b.json')).toBeUndefined();
+  });
+
+  it('rename dentro do mesmo workspace continua revertendo os dois lados', async () => {
+    gh.commit({ 'Postman/W/old-name.json': '"x"' });
+    const sha2 = gh.commit(
+      { 'Postman/W/old-name.json': null, 'Postman/W/new-name.json': '"x"' },
+      'renomeia',
+      [{ from: 'Postman/W/old-name.json', to: 'Postman/W/new-name.json' }]
+    );
+    const result = await client().revertCommit(sha2, 'Postman/W');
+    expect(result.ok).toBe(true);
+    expect(gh.fileAtHead('Postman/W/old-name.json')).toBe('x');
+    expect(gh.fileAtHead('Postman/W/new-name.json')).toBeUndefined();
+  });
+});
+
 describe('githubRequest — rate limit, temporary errors, conditional reads', () => {
   it('rate limit with a short wait: waits and retries by itself', async () => {
     gh.commit({ 'Postman/W/a.json': '"a0"' });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef, forwardRef, useImperativeHandle, useSyncExternalStore } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef, forwardRef, useImperativeHandle, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { saveSecret, getSecret, deleteSecret } from '@/lib/secureStorage'
 import { AlertTriangle, ArrowDown, ArrowUp, Check, FolderGit2 } from "lucide-react";
@@ -1413,6 +1413,23 @@ useEffect(() => {
         // é do workspace inteiro, então o mais novo já contém o anterior).
         { id: `remote-change:${workspace}`, duration: conflicts > 0 ? 60000 : 30000 }
       );
+
+      // Com o app em segundo plano o toast acima não é visto na hora — mesmo
+      // padrão do CollectionRunnerPanel (notifyIfAway): só dispara se a
+      // notificação do SO já estiver concedida (nada pede permissão aqui).
+      if (typeof document !== "undefined" && !document.hasFocus()) {
+        try {
+          if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+            const first = commits[0];
+            const body = first
+              ? `${first.author || "Someone"}: ${first.message.split("\n")[0] || "(no message)"}`
+              : `${total} file(s) changed`;
+            new Notification(`"${workspace}" changed on GitHub`, { body });
+          }
+        } catch {
+          // O toast acima já avisou — a notificação do SO é só um extra.
+        }
+      }
     })();
   }, [
     remoteShas,
@@ -1639,12 +1656,26 @@ useEffect(() => {
   const [commitList, setCommitList] = useState<CommitInfo[]>([]);
   const [commitsLoading, setCommitsLoading] = useState(false);
   const [commitsError, setCommitsError] = useState<string | null>(null);
+  // Filtra a lista por texto da mensagem ou nome do autor — útil assim que o
+  // histórico de um workspace cresce além de uma telinha.
+  const [commitFilter, setCommitFilter] = useState('');
+  const filteredCommits = useMemo(() => {
+    const q = commitFilter.trim().toLowerCase();
+    if (!q) return commitList;
+    return commitList.filter(
+      (c) => c.message.toLowerCase().includes(q) || c.authorName.toLowerCase().includes(q)
+    );
+  }, [commitList, commitFilter]);
   const [selectedCommitSha, setSelectedCommitSha] = useState<string | null>(null);
   const [restoringCommit, setRestoringCommit] = useState(false);
   // Confirmação extra antes de baixar: pro workspace que não é o aberto
   // agora, isto substitui o local sem passar pela revisão (só o workspace
   // aberto vai pra tela de "o que trazer de volta").
   const [confirmingRestore, setConfirmingRestore] = useState(false);
+  // Reverter um commit específico (desfaz só o que ele mudou, sem descartar
+  // os posteriores) — mesmo padrão de confirmação do restore acima.
+  const [revertingCommit, setRevertingCommit] = useState(false);
+  const [confirmingRevert, setConfirmingRevert] = useState(false);
   // O que cada commit mudou (painel "Changes"), por SHA — calcular custa
   // baixar e descriptografar duas versões de cada arquivo, então guarda.
   const [commitChanges, setCommitChanges] = useState<
@@ -1661,6 +1692,7 @@ useEffect(() => {
     setCommitChanges({});
     setCommitsError(null);
     setCommitList([]);
+    setCommitFilter('');
 
     if (!isConfigValid) {
       setCommitsError("Configure GitHub sync before browsing commit history.");
@@ -1704,14 +1736,16 @@ useEffect(() => {
   }, [commitHistoryWorkspace, commitChanges, client]);
 
   const closeCommitHistory = useCallback(() => {
-    if (restoringCommit) return;
+    if (restoringCommit || revertingCommit) return;
     setCommitHistoryWorkspace(null);
     setCommitChanges({});
     setCommitList([]);
     setSelectedCommitSha(null);
     setCommitsError(null);
     setConfirmingRestore(false);
-  }, [restoringCommit]);
+    setConfirmingRevert(false);
+    setCommitFilter('');
+  }, [restoringCommit, revertingCommit]);
 
   // Baixa o estado do workspace EM UM COMMIT específico. Mesma mecânica do
   // pullSingleWorkspace, mas resolvendo paths e conteúdo com `ref` = SHA,
@@ -1810,6 +1844,59 @@ useEffect(() => {
       setRestoringCommit(false);
     }
   }, [isConfigValid, workspace, client, onPullWorkspaceData, onReviewSnapshot, showStatus]);
+
+  // Desfaz só o que UM commit do histórico mudou (lib/sync/githubStorage —
+  // revertCommit), num commit novo em cima — sem mexer no histórico nem nos
+  // outros arquivos. Não faz merge: se alguém mudou o mesmo arquivo depois,
+  // o revert sobrescreve mesmo assim (ConfirmingRevert avisa disso antes).
+  const revertSelectedCommit = useCallback(async (workspaceName: string, sha: string) => {
+    if (!isConfigValid) {
+      showStatus("error", "✗ Configure GitHub sync before reverting.");
+      return;
+    }
+    const lock = await acquireSyncLockQueued("push", {
+      onWait: (running) => showStatus("info", syncWaitMessage(running)),
+    });
+    if (!lock) {
+      showStatus("error", SYNC_BUSY_MESSAGE);
+      return;
+    }
+    setRevertingCommit(true);
+    showStatus("info", `Reverting commit ${sha.slice(0, 7)}...`);
+    try {
+      const result = await client().revertCommit(sha, `${WORKSPACES_ROOT}/${workspaceName}`);
+      if (!result.ok) {
+        showStatus("error", `✗ Revert cancelled — ${result.conflicts.length} file(s) changed while reverting. Try again.`);
+        return;
+      }
+      showStatus("success", `✓ Commit ${sha.slice(0, 7)} reverted.`);
+      setConfirmingRevert(false);
+      setSelectedCommitSha(null);
+      setCommitChanges({});
+      // Um filtro antigo (ex. por autor de quem fez o commit desfeito) pode
+      // não bater com o commit de revert, recém-criado com a SUA identidade
+      // — escondendo da lista a prova de que o revert funcionou.
+      setCommitFilter('');
+      // A nova lista já traz o commit de revert no topo. Numa chamada à
+      // parte, pra uma falha aqui (ex. rate limit) não virar "Revert
+      // failed" por cima do sucesso que acabou de ser mostrado acima.
+      setCommitsLoading(true);
+      try {
+        setCommitList(await client().listCommits(`${WORKSPACES_ROOT}/${workspaceName}`));
+      } catch (e: any) {
+        console.error(`❌ Erro ao recarregar commits de "${workspaceName}" após revert:`, e);
+        showStatus("error", `Reverted, but the commit list couldn't be refreshed: ${e.message}`);
+      } finally {
+        setCommitsLoading(false);
+      }
+    } catch (e: any) {
+      console.error(`❌ Erro ao reverter commit de "${workspaceName}":`, e);
+      showStatus("error", `✗ Revert failed: ${e.message}`);
+    } finally {
+      releaseSyncLock(lock);
+      setRevertingCommit(false);
+    }
+  }, [isConfigValid, client, showStatus]);
 
   // ── Gravação de um push, qualquer alcance (lib/sync/pushPipeline) ───────
   // A decisão do que sobe (mescla com o GitHub, o que entra aqui, a base) é
@@ -2478,7 +2565,19 @@ useImperativeHandle(ref, () => ({
             </div>
 
             <div className="flex-1 min-h-0 flex flex-col md:flex-row">
-            <div className="md:w-[400px] md:shrink-0 max-md:max-h-[40%] overflow-y-auto min-h-[160px] md:border-r border-pm-border">
+            <div className="md:w-[400px] md:shrink-0 max-md:max-h-[40%] flex flex-col min-h-[160px] md:border-r border-pm-border">
+              {!commitsLoading && !commitsError && commitList.length > 0 && (
+                <div className="shrink-0 p-1.5 border-b border-pm-border">
+                  <input
+                    type="text"
+                    value={commitFilter}
+                    onChange={(e) => setCommitFilter(e.target.value)}
+                    placeholder="Filter by message or author..."
+                    className="w-full h-7 px-2 rounded-md border border-pm-border bg-pm-bg text-[11.5px] text-pm-text placeholder:text-pm-text-muted outline-none focus:border-[#007acc]/60"
+                  />
+                </div>
+              )}
+              <div className="flex-1 overflow-y-auto">
               {commitsLoading && (
                 <div className="px-4 py-10 text-center text-[12px] text-pm-text-muted">
                   Loading commits...
@@ -2491,9 +2590,16 @@ useImperativeHandle(ref, () => ({
                 </div>
               )}
 
+              {!commitsLoading && !commitsError && commitList.length > 0 && filteredCommits.length === 0 && (
+                <div className="px-4 py-10 text-center text-[12px] text-pm-text-muted">
+                  No commit matches &quot;{commitFilter}&quot;.
+                </div>
+              )}
+
               {!commitsLoading && !commitsError && (
                 <div className="flex flex-col p-1.5 gap-1">
-                  {commitList.map((commit, index) => {
+                  {filteredCommits.map((commit) => {
+                    const index = commitList.indexOf(commit);
                     const isSelected = selectedCommitSha === commit.sha;
                     const firstLine = commit.message.split("\n")[0];
                     const when = commit.date ? new Date(commit.date).toLocaleString() : "";
@@ -2531,6 +2637,7 @@ useImperativeHandle(ref, () => ({
                   })}
                 </div>
               )}
+              </div>
             </div>
 
             <div className="flex-1 min-w-0 min-h-0 overflow-y-auto max-md:border-t border-pm-border">
@@ -2554,20 +2661,68 @@ useImperativeHandle(ref, () => ({
               <button
                 className="h-[32px] px-3 rounded-md text-xs font-semibold cursor-pointer border border-pm-border bg-pm-hover text-pm-text hover:bg-pm-row-active transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 onClick={closeCommitHistory}
-                disabled={restoringCommit}
-                title={restoringCommit ? "Downloading this commit — please wait" : undefined}
+                disabled={restoringCommit || revertingCommit}
+                title={restoringCommit || revertingCommit ? "Please wait..." : undefined}
               >
                 Cancel
               </button>
               <button
+                className="h-[32px] px-3 rounded-md text-xs font-semibold cursor-pointer border border-pm-border bg-pm-hover text-pm-text hover:bg-pm-row-active transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                disabled={!selectedCommitSha || restoringCommit || revertingCommit}
+                title="Undo just what this commit changed, in a new commit on top — the commits after it stay"
+                onClick={() => setConfirmingRevert(true)}
+              >
+                {revertingCommit ? "Reverting..." : "Revert this commit"}
+              </button>
+              <button
                 className="h-[32px] px-3 rounded-md text-xs font-semibold cursor-pointer border-none bg-[#007acc] text-white hover:bg-[#0b8ae6] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                disabled={!selectedCommitSha || restoringCommit}
+                disabled={!selectedCommitSha || restoringCommit || revertingCommit}
                 onClick={() => setConfirmingRestore(true)}
               >
                 {restoringCommit ? "Downloading..." : "Download this version"}
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Confirmação final: reverter desfaz só os arquivos deste commit, sem
+          checar se mudaram de novo depois (igual ao restore acima). */}
+      {confirmingRevert && selectedCommitSha && commitHistoryWorkspace && (
+        <div className="fixed inset-0 z-[10002] pointer-events-auto flex items-center justify-center bg-black/60 backdrop-blur-sm">
+          <ModalCard className="w-[420px]" onClose={revertingCommit ? undefined : () => setConfirmingRevert(false)}>
+            <div className="flex items-center gap-2 px-4 py-3 border-b border-pm-border">
+              <span className="w-[22px] h-[22px] rounded-md bg-rose-500/15 text-rose-400 flex items-center justify-center">
+                <AlertTriangle size={13} />
+              </span>
+              <span className="text-[13px] font-semibold text-pm-text">
+                Revert commit {selectedCommitSha.slice(0, 7)}?
+              </span>
+            </div>
+            <div className="px-4 py-3 flex flex-col gap-2">
+              <p className="rounded-md border border-rose-500/30 bg-rose-500/5 px-2.5 py-2 text-[12px] font-medium text-rose-200 leading-relaxed">
+                This creates a new commit that undoes only what commit {selectedCommitSha.slice(0, 7)} changed —
+                commits made after it stay. If a file this commit touched was changed again later, that later
+                change is overwritten too; there is no merge.
+              </p>
+            </div>
+            <div className="flex gap-2 px-4 py-3 border-t border-pm-border bg-pm-hover/20">
+              <button
+                className="flex-1 h-[32px] rounded-md text-xs font-semibold cursor-pointer border border-pm-border bg-pm-hover text-pm-text hover:bg-pm-row-active transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                onClick={() => setConfirmingRevert(false)}
+                disabled={revertingCommit}
+              >
+                Cancel
+              </button>
+              <button
+                className="flex-1 h-[32px] rounded-md text-xs font-semibold cursor-pointer border-none bg-rose-600 text-white hover:bg-rose-500 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                disabled={revertingCommit}
+                onClick={() => revertSelectedCommit(commitHistoryWorkspace, selectedCommitSha)}
+              >
+                Revert
+              </button>
+            </div>
+          </ModalCard>
         </div>
       )}
 

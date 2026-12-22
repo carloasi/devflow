@@ -13,6 +13,9 @@ export class FakeGitHub {
 
   blobs = new Map<string, string>();
   commits = new Map<string, { tree: Tree; parent: string | null }>();
+  messages = new Map<string, string>();
+  /** De→para marcado manualmente num commit, pro endpoint /commits/:sha reportar 'renamed'. */
+  renames = new Map<string, { from: string; to: string }[]>();
   head: string | null = null;
   calls: { method: string; url: string }[] = [];
   /** Roda antes do PATCH da ref (simula alguém enviando no meio). */
@@ -27,8 +30,13 @@ export class FakeGitHub {
     this.blobs.set(sha, content);
     return sha;
   }
-  /** Um commit "de outra pessoa" direto no topo. */
-  commit(files: Record<string, string | null>) {
+  /**
+   * Um commit "de outra pessoa" direto no topo. `renames` é só pro endpoint
+   * /commits/:sha reportar esses paths como 'renamed' (status real de git,
+   * que esta árvore em memória não detecta sozinha) — não muda a árvore além
+   * do que `files` já diz.
+   */
+  commit(files: Record<string, string | null>, message = '', renames: { from: string; to: string }[] = []) {
     const tree: Tree = new Map(this.head ? this.commits.get(this.head)!.tree : []);
     for (const [path, content] of Object.entries(files)) {
       if (content === null) tree.delete(path);
@@ -36,6 +44,8 @@ export class FakeGitHub {
     }
     const sha = this.id('c');
     this.commits.set(sha, { tree, parent: this.head });
+    this.messages.set(sha, message);
+    this.renames.set(sha, renames);
     this.head = sha;
     return sha;
   }
@@ -111,6 +121,30 @@ export class FakeGitHub {
           ...[...dirs].map(p => ({ path: p, type: 'tree', sha: `tree-${p}` })),
           ...files.map(([p, sha]) => ({ path: p, type: 'blob', sha })),
         ],
+      });
+    }
+    // API REST de alto nível (getCommitChanges/revertCommit) — note o path
+    // sem "/git", diferente do endpoint de dados git acima.
+    if (path.startsWith('/commits/') && method === 'GET') {
+      const sha = path.slice('/commits/'.length);
+      const c = this.commits.get(sha);
+      if (!c) return res(404, {});
+      const parentTree: Tree = c.parent ? this.commits.get(c.parent)!.tree : new Map();
+      const renames = this.renames.get(sha) ?? [];
+      const renamedTo = new Set(renames.map((r) => r.to));
+      const renamedFrom = new Set(renames.map((r) => r.from));
+      const files: any[] = renames.map((r) => ({ filename: r.to, status: 'renamed', previous_filename: r.from }));
+      for (const [p, blobSha] of c.tree) {
+        if (renamedTo.has(p)) continue;
+        if (!parentTree.has(p)) files.push({ filename: p, status: 'added' });
+        else if (parentTree.get(p) !== blobSha) files.push({ filename: p, status: 'modified' });
+      }
+      for (const [p] of parentTree) if (!c.tree.has(p) && !renamedFrom.has(p)) files.push({ filename: p, status: 'removed' });
+      return res(200, {
+        sha,
+        commit: { message: this.messages.get(sha) ?? '', author: { date: '' }, committer: { date: '' } },
+        parents: c.parent ? [{ sha: c.parent }] : [],
+        files,
       });
     }
     if (path.startsWith('/contents/') && method === 'GET') {
