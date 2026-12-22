@@ -122,3 +122,109 @@ describe('ScreenshotScrim: ferramenta de texto', () => {
     ).toBe(true);
   });
 });
+
+describe('ScreenshotScrim: desfazer, atalhos, borrão e seleção múltipla', () => {
+  async function openAndSelectArea() {
+    act(() => { root.render(React.createElement(ScreenshotScrim, { onClose: () => {} })); });
+    await settle();
+    const scrim = container.querySelector('[data-screenshot-scrim]') as HTMLDivElement;
+    act(() => { scrim.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 0, clientY: 0 })); });
+    act(() => { scrim.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 300, clientY: 200 })); });
+    act(() => { scrim.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+    await settle();
+    return scrim;
+  }
+  const annotArea = (scrim: HTMLDivElement) =>
+    [...scrim.children].find(
+      el => el instanceof HTMLDivElement && ['crosshair', 'default', 'text'].includes(el.style.cursor)
+    ) as HTMLDivElement;
+  const toolBtn = (title: string) => [...container.querySelectorAll('button')].find(b => b.title === title) as HTMLButtonElement;
+  // Alças de uma FORMA selecionada (h-2.5/w-2.5) — diferente das da própria
+  // área de seleção (h-3/w-3), que ficam sempre visíveis em "editing".
+  const shapeHandleCount = () =>
+    [...container.querySelectorAll('div')].filter(d => d.className.includes('h-2.5') && d.className.includes('w-2.5')).length;
+
+  it('Ctrl+Z desfaz apagar uma forma (Delete)', async () => {
+    const scrim = await openAndSelectArea();
+    const area = annotArea(scrim);
+    act(() => { toolBtn('Retângulo').click(); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 50, clientY: 50 })); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 150, clientY: 120 })); });
+    act(() => { area.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+    await settle();
+    expect(shapeHandleCount(), 'forma recém-desenhada devia estar selecionada, com 4 alças').toBe(4);
+
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })); });
+    await settle();
+    expect(shapeHandleCount(), 'Delete devia ter apagado a forma').toBe(0);
+
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true })); });
+    await settle();
+    // Desfazer não reseleciona a forma — clica nela de novo (mesma área de
+    // antes) pra provar que ela voltou de verdade, não só que o Delete não fez nada.
+    act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 100, clientY: 80 })); });
+    await settle();
+    expect(shapeHandleCount(), 'Ctrl+Z devia ter trazido a forma de volta').toBe(4);
+  });
+
+  it('atalhos de teclado V/R/A/T/B trocam a ferramenta ativa', async () => {
+    await openAndSelectArea();
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true })); });
+    await settle();
+    expect(toolBtn('Retângulo').className).toContain('bg-pm-row-active');
+
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true })); });
+    await settle();
+    expect(toolBtn('Borrar — oculta token/senha visível no print').className).toContain('bg-pm-row-active');
+
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', bubbles: true })); });
+    await settle();
+    expect(toolBtn('Selecionar').className).toContain('bg-pm-row-active');
+  });
+
+  it('ferramenta de borrão: desenha com alças de redimensionar, sem cor/espessura na barra', async () => {
+    const scrim = await openAndSelectArea();
+    const area = annotArea(scrim);
+    act(() => { toolBtn('Borrar — oculta token/senha visível no print').click(); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 30, clientY: 30 })); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 90, clientY: 70 })); });
+    act(() => { area.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+    await settle();
+    expect(shapeHandleCount(), 'borrão redimensiona como um retângulo (4 cantos)').toBe(4);
+    expect(container.querySelector('button[title^="Espessura"]'), 'borrão não tem espessura de linha').toBeNull();
+    expect(
+      [...container.querySelectorAll('button')].some(b => b.title === '#ef4444'),
+      'borrão não tem cor (não desenha por cima, pixeliza o que já está embaixo)'
+    ).toBe(false);
+  });
+
+  it('Shift+clique soma à seleção e muda a cor das duas formas de uma vez', async () => {
+    const scrim = await openAndSelectArea();
+    const area = annotArea(scrim);
+
+    act(() => { toolBtn('Retângulo').click(); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 10, clientY: 10 })); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 50, clientY: 40 })); });
+    act(() => { area.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+    await settle();
+
+    act(() => { toolBtn('Retângulo').click(); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 100, clientY: 10 })); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 140, clientY: 40 })); });
+    act(() => { area.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+    await settle();
+
+    // A 2ª forma está selecionada agora. Shift+clique na 1ª soma ela também.
+    act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 30, clientY: 25, shiftKey: true })); });
+    await settle();
+
+    const blueBtn = toolBtn('#3b82f6');
+    act(() => { blueBtn.click(); });
+    await settle();
+
+    // Seleciona só a 1ª de novo (clique normal, sem Shift) e confere a cor dela.
+    act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 30, clientY: 25 })); });
+    await settle();
+    expect(toolBtn('#3b82f6').className, 'a 1ª forma também devia ter ficado azul').toContain('ring-2');
+  });
+});

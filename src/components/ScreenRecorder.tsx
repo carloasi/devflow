@@ -610,22 +610,37 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
 
   // Fallback: a barrinha não abriu, então mostra os controles aqui mesmo —
   // ainda que isso signifique que eles apareçam no vídeo — já que não ter
-  // controle nenhum pra parar a gravação é bem pior.
+  // controle nenhum pra parar a gravação é bem pior. Os anéis de destaque de
+  // clique (se ligado) também precisam aparecer aqui — sem isso, com a
+  // barrinha falhada, o toggle fica "ligado" sem nenhum efeito visível.
   if (phase === 'recording' || phase === 'paused') {
     const seconds = Math.floor(elapsedMs / 1000);
     const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
     const ss = String(seconds % 60).padStart(2, '0');
     return (
-      <div className="fixed left-1/2 top-4 z-[20000] flex -translate-x-1/2 items-center gap-2 rounded-md border border-pm-border bg-pm-surface px-3 py-2 shadow-lg">
-        <span className={`h-2 w-2 rounded-full ${phase === 'recording' ? 'bg-red-500' : 'bg-pm-text-muted'}`} />
-        <span className="text-[12px] text-pm-text-secondary">{mm}:{ss}</span>
-        <button onClick={() => void togglePause()} className="rounded px-2 py-1 text-[12px] text-pm-text-secondary hover:bg-pm-hover">
-          {phase === 'recording' ? 'Pausar' : 'Retomar'}
-        </button>
-        <button onClick={() => void handleStop()} className="rounded px-2 py-1 text-[12px] font-medium text-white bg-pm-accent hover:opacity-90">
-          Parar
-        </button>
-      </div>
+      <>
+        <div className="fixed left-1/2 top-4 z-[20000] flex -translate-x-1/2 items-center gap-2 rounded-md border border-pm-border bg-pm-surface px-3 py-2 shadow-lg">
+          <span className={`h-2 w-2 rounded-full ${phase === 'recording' ? 'bg-red-500' : 'bg-pm-text-muted'}`} />
+          <span className="text-[12px] text-pm-text-secondary">{mm}:{ss}</span>
+          <button onClick={() => void togglePause()} className="rounded px-2 py-1 text-[12px] text-pm-text-secondary hover:bg-pm-hover">
+            {phase === 'recording' ? 'Pausar' : 'Retomar'}
+          </button>
+          <button onClick={() => void handleStop()} className="rounded px-2 py-1 text-[12px] font-medium text-white bg-pm-accent hover:opacity-90">
+            Parar
+          </button>
+        </div>
+        {pings.length > 0 && (
+          <div className="pointer-events-none fixed inset-0 z-[20000]">
+            {pings.map(p => (
+              <span
+                key={p.id}
+                className="click-highlight-ping absolute h-10 w-10 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-pm-accent"
+                style={{ left: p.x, top: p.y }}
+              />
+            ))}
+          </div>
+        )}
+      </>
     );
   }
 
