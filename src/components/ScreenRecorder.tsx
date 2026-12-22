@@ -61,6 +61,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   const [elapsedMs, setElapsedMs] = useState(0);
   const [countdown, setCountdown] = useState(3);
   const [error, setError] = useState<string | null>(null);
+  const [savedPath, setSavedPath] = useState<string | null>(null);
   const [shortcuts, setShortcuts] = useState<ScrimShortcuts>(DEFAULT_SCRIM_SHORTCUTS);
   // A barrinha (janela separada) falhou ao abrir: sem ela o usuário fica sem
   // controle nenhum pra pausar/parar fora do atalho de teclado (que exige
@@ -449,8 +450,12 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
         return;
       }
       await invoke('save_recording', { tempPath, destPath });
+      setSavedPath(destPath);
       setPhase('done');
-      setTimeout(() => onCloseRef.current(), 1200);
+      // Tempo pra ler "Vídeo salvo" e, se quiser, clicar em "Abrir pasta"
+      // antes da barra sumir sozinha (1200ms mal dava pra ler, quanto mais
+      // clicar).
+      setTimeout(() => onCloseRef.current(), 4000);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       console.error('Gravação de tela: falha ao parar/salvar', e);
@@ -572,7 +577,28 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     <div className="fixed left-1/2 top-4 z-[20000] -translate-x-1/2 rounded-md border border-pm-border bg-pm-surface px-3 py-2 shadow-lg">
       {phase === 'stopping' && <p className="text-[12px] text-pm-text-secondary">Finalizando...</p>}
       {phase === 'saving' && <p className="text-[12px] text-pm-text-secondary">Escolha onde salvar o vídeo...</p>}
-      {phase === 'done' && <p className="text-[12px] text-pm-text-secondary">Vídeo salvo.</p>}
+      {phase === 'done' && (
+        <div className="flex items-center gap-2">
+          <p className="text-[12px] text-pm-text-secondary">Vídeo salvo.</p>
+          {savedPath && (
+            <button
+              onClick={() => {
+                void (async () => {
+                  const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
+                  try {
+                    await revealItemInDir(savedPath);
+                  } catch (e) {
+                    console.error('Gravação de tela: falha ao abrir a pasta', e);
+                  }
+                })();
+              }}
+              className="rounded px-2 py-1 text-[12px] text-pm-text-secondary hover:bg-pm-hover"
+            >
+              Abrir pasta
+            </button>
+          )}
+        </div>
+      )}
       {phase === 'error' && (
         <div className="flex items-center gap-2">
           <p className="max-w-[60vw] break-words text-[12px] text-red-400">{error}</p>
