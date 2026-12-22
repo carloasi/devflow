@@ -159,12 +159,12 @@ describe('árvore: teclado', () => {
 });
 
 describe('árvore: caminho da aba aberta', () => {
-  it('mostra Collection › Pasta › Item acima da árvore', () => {
+  it('mostra Collection › Pasta acima da árvore, sem a request (já aparece no cabeçalho da aba)', () => {
     act(() => {
       root.render(React.createElement(CollectionTree, { items, onUpdateItems, activeRequestId: 'd1' }));
     });
     const nav = container.querySelector('nav[aria-label="Open item location"]');
-    expect([...nav!.querySelectorAll('button')].map(b => b.textContent)).toEqual(['ColA', 'Sub', 'GETd1']);
+    expect([...nav!.querySelectorAll('button')].map(b => b.textContent)).toEqual(['ColA', 'Sub']);
   });
 });
 

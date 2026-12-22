@@ -1498,17 +1498,18 @@ export function CollectionTree({
     return activeGuide(flatRows, index)
   }, [currentRowId, treeFocused, activeRequestId, rowIndexById, flatRows])
 
-  // Caminho até a aba ativa, mostrado acima da árvore. Cada parte leva ao
-  // item na árvore.
+  // Caminho até a PASTA da aba ativa (sem a request em si — o nome dela já
+  // aparece, editável, no cabeçalho da aba). Cada parte leva ao item na
+  // árvore.
   const breadcrumb = useMemo(() => {
     if (!activeRequestId) return null
     const path = findPathToItem(items, activeRequestId)
     if (!path) return null
-    return [...path, activeRequestId]
+    return path
       .map(id => findNodeById(items, id))
       .filter((n): n is CollectionItem => !!n)
   }, [items, activeRequestId])
-  const showBreadcrumb = !!breadcrumb && breadcrumb.length > 1 && !folderPickMode
+  const showBreadcrumb = !!breadcrumb && breadcrumb.length > 0 && !folderPickMode
   // A collection da aba aberta: é a única com o nome em destaque.
   const activeRootId = breadcrumb?.[0]?.id
 
@@ -2606,8 +2607,10 @@ export function CollectionTree({
           primeira collection. */}
       {((showBreadcrumb && breadcrumb) || filterBarMarkers.length > 0 || hasPending || starred.length > 0) && (
       <div ref={favoritesRef} className="relative flex shrink-0 items-start gap-2 px-2 pb-1.5 min-w-0">
-      {/* Onde está a aba aberta: Collection › Pasta › Request. Cada parte
-          leva até o item na árvore (abre as pastas e rola até ele). */}
+      {/* Onde está a PASTA da aba aberta: Collection › Pasta. A request em si
+          não entra mais aqui — o nome dela já aparece, editável, no
+          cabeçalho da aba. Cada parte leva até o item na árvore (abre as
+          pastas e rola até ele). */}
       {showBreadcrumb && breadcrumb && (
         <nav
           aria-label="Open item location"
@@ -2618,17 +2621,17 @@ export function CollectionTree({
               {i > 0 && <ChevronRight size={10} className="shrink-0 opacity-60" />}
               <button
                 type="button"
-                onClick={() => focusItemById(node.id)}
+                onClick={() => {
+                  focusItemById(node.id)
+                  // A request em si não tem mais o próprio segmento aqui (o
+                  // nome dela já aparece, editável, no cabeçalho da aba) —
+                  // mas clicar no caminho ainda precisa trazer de volta a
+                  // aba aberta, mesmo escondida por um filtro de marcador.
+                  if (activeRequestId) reveal(activeRequestId)
+                }}
                 title={node.name}
                 className={`truncate hover:text-pm-text hover:underline cursor-pointer ${i === breadcrumb.length - 1 ? 'text-pm-text-secondary' : ''}`}
               >
-                {/* A request leva o método: "Authentication › Authentication"
-                    não dizia qual dos dois era a request aberta. */}
-                {i === breadcrumb.length - 1 && node.type === 'request' && (
-                  <span className="mr-1 font-mono text-[9px] font-semibold" style={{ color: methodMeta(node).color }}>
-                    {methodMeta(node).label}
-                  </span>
-                )}
                 {node.name}
               </button>
             </span>

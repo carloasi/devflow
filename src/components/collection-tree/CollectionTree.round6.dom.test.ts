@@ -322,11 +322,11 @@ describe('linha da collection e caminho da aba', () => {
     expect(name.nextElementSibling).toBe(dot);
   });
 
-  it('o caminho mostra o método da request aberta', () => {
+  it('o caminho vai só até a pasta — a request (com o método) já aparece editável no cabeçalho da aba', () => {
     items = [folder('C', [folder('Auth', [request('Auth2', { method: 'POST' })])])];
     render({ activeRequestId: 'Auth2' });
-    const last = [...container.querySelectorAll('nav[aria-label="Open item location"] button')].pop()!;
-    expect(last.textContent).toBe('POSTAuth2');
+    const buttons = [...container.querySelectorAll('nav[aria-label="Open item location"] button')];
+    expect(buttons.map(b => b.textContent)).toEqual(['C', 'Auth']);
   });
 });
 

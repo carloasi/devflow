@@ -75,7 +75,10 @@ describe('ir até um item com filtro ativo', () => {
     act(() => buttonByTitle('Filter by "smoke"')!.click());
     expect(row('open')).toBeNull();
 
-    const crumb = container.querySelector<HTMLButtonElement>('nav[aria-label="Open item location"] button[title="Open req"]')!;
+    // A request em si não tem mais o próprio segmento no caminho (seu nome já
+    // aparece, editável, no cabeçalho da aba) — clicar na pasta ainda traz a
+    // aba aberta de volta, mesmo escondida pelo filtro de marcador.
+    const crumb = container.querySelector<HTMLButtonElement>('nav[aria-label="Open item location"] button[title="C"]')!;
     act(() => crumb.click());
     expect(row('open')).not.toBeNull();
   });
