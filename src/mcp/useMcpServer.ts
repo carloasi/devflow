@@ -98,10 +98,17 @@ export const MCP_INSTRUCTIONS = [
  * passo de token certo pra ele (antes: "abra uma sessão nova do Claude Code") e
  * o aviso de que a lista de ferramentas é reduzida.
  */
-/** Chamada do Azul EngAI (cabeçalho que o DevFlow grava na config dele, ou o user agent). */
-function isLeanCall(meta: McpRequestMeta | undefined): boolean {
+/**
+ * Chamada do Azul EngAI (cabeçalho que o DevFlow grava na config dele, ou o
+ * user agent). O fallback por user agent usa o mesmo reconhecimento do painel
+ * de conexões (friendlyClientName/KNOWN_CLIENTS) — tinha um regex próprio,
+ * mais estrito ("azul" antes de "engai"), que podia divergir e deixar a lista
+ * completa de ferramentas pra um cliente que o painel já mostrava como "Azul
+ * EngAI".
+ */
+export function isLeanCall(meta: McpRequestMeta | undefined): boolean {
   if (!meta) return false;
-  return isLeanClient(meta.clientTag ?? undefined) || /azul[-_ ]?engai/i.test(meta.userAgent ?? '');
+  return isLeanClient(meta.clientTag ?? undefined) || friendlyClientName(meta.userAgent) === 'Azul EngAI';
 }
 
 export function mcpInstructionsFor(lean: boolean): string {

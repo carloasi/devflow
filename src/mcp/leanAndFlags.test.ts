@@ -5,7 +5,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) })
 
 import { executeMcpTool, MCP_TOOLS, normalizeToolArgs } from './mcpTools';
 import { defaultBodyChars, isLeanClient, LEAN_TOOL_NAMES, leanTools } from './leanMode';
-import { mcpInstructionsFor, MCP_INSTRUCTIONS } from './useMcpServer';
+import { isLeanCall, mcpInstructionsFor, MCP_INSTRUCTIONS } from './useMcpServer';
 import { permissionDenial } from './agentControl';
 
 const ctx = (): any => ({
@@ -55,6 +55,16 @@ describe('modo enxuto (Azul EngAI)', () => {
     expect(isLeanClient('azul-engai')).toBe(true);
     expect(isLeanClient(undefined, 'Azul EngAI')).toBe(true);
     expect(isLeanClient(undefined, 'Claude Code')).toBe(false);
+  });
+
+  it('reconhece pelo header OU pelo user agent, igual ao painel de conexões (antes: regex próprio, mais estrito, divergia)', () => {
+    expect(isLeanCall({ clientTag: 'azul-engai' } as any)).toBe(true);
+    // Sem o cabeçalho (config antiga), mas com "EngAI" no user agent sem o
+    // prefixo "azul" — o painel de conexões (friendlyClientName) já reconhecia,
+    // o regex antigo daqui não.
+    expect(isLeanCall({ userAgent: 'EngAI/1.0' } as any)).toBe(true);
+    expect(isLeanCall({ userAgent: 'claude-code/2.1.3' } as any)).toBe(false);
+    expect(isLeanCall(undefined)).toBe(false);
   });
 
   it('instruções certas pro Azul (antes: "abra uma sessão nova do Claude Code")', () => {
