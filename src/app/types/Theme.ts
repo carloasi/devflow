@@ -312,6 +312,21 @@ export const THEMES: ThemeDefinition[] = [
       accentSecondary: '#3fb950',
     },
   },
+  {
+    id: 'futuristic',
+    name: 'Futuristic',
+    mode: 'dark',
+    implemented: true,
+    preview: {
+      windowBg: '#05070d',
+      titleBarBg: '#080b14',
+      contentBg: '#05070d',
+      textBar: '#1b2740',
+      inputBorder: '#1b2740',
+      accent: '#00f0ff',
+      accentSecondary: '#ff2bd6',
+    },
+  },
 ];
 
 export const DEFAULT_THEME_ID = 'dark';
