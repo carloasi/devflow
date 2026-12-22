@@ -8,7 +8,7 @@ import type { OnMount, Monaco } from '@monaco-editor/react';
 import '@/lib/monacoLoader';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import dynamic from 'next/dynamic';
-import {  Globe,  X,  ChevronDown,  ChevronUp,  Download,  Send,  Plus,  Copy,  Check, AlertTriangle, Folder, CheckCircle2, XCircle, Settings, Rows2, Columns2, PanelLeft, Save, Code2, MoreHorizontal, Trash2, Clock, Database, ExternalLink, Info, Terminal, ListChecks, Search, History, ChevronsDownUp, ChevronsUpDown, FilePlus2, Pin, PinOff, Sparkles, CopyCheck,} from 'lucide-react';
+import {  Globe,  X,  ChevronDown,  ChevronUp,  ChevronRight,  Download,  Send,  Plus,  Copy,  Check, AlertTriangle, Folder, CheckCircle2, XCircle, Settings, Rows2, Columns2, PanelLeft, Save, Code2, MoreHorizontal, Trash2, Clock, Database, ExternalLink, Info, Terminal, ListChecks, Search, History, ChevronsDownUp, ChevronsUpDown, FilePlus2, Pin, PinOff, Sparkles, CopyCheck,} from 'lucide-react';
 import { getCurrentWindow, currentMonitor } from '@tauri-apps/api/window';
 import {
   DropdownMenu,
@@ -24,7 +24,7 @@ import { getMonacoThemeName, registerDevflowMonacoThemes } from '@/lib/monacoThe
 import {  ResizableHandle,  ResizablePanel,  ResizablePanelGroup} from "@/components/ui/resizable";
 import { useGroupRef } from "react-resizable-panels";
 import Sidebar from "@/components/collection-tree/Sidebar";
-import { addNode, removeNode, renameNode, findNodeById, findParentId, patchNode, pasteNodesBeside, backfillExampleRequests, collectStarMarks, applyStarMarks, findRequestsByName, partitionExisting, setRequestScript, setRequestUrl, type NamedMatch } from "@/components/collection-tree/utils/tree.utils";
+import { addNode, removeNode, renameNode, findNodeById, findParentId, findPathToItem, patchNode, pasteNodesBeside, backfillExampleRequests, collectStarMarks, applyStarMarks, findRequestsByName, partitionExisting, setRequestScript, setRequestUrl, type NamedMatch } from "@/components/collection-tree/utils/tree.utils";
 import { useAppZoom } from '@/lib/useAppZoom';
 import type { SnippetRequest } from '@/lib/codeSnippets';
 import { ZoomControl } from '@/components/ZoomControl';
@@ -7145,6 +7145,19 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
   }
 }, [handleSelectWorkspace, setEnvironments]);
 
+  // Caminho até a PASTA da aba ativa (Collection › Pasta › ...), mostrado no
+  // sub-header ao lado do nome editável — não repete mais em cima da árvore
+  // (CollectionTree), já que o nome da request em si já está aqui. Precisa
+  // ficar ANTES do "if (!hydrated) return" logo abaixo: hook depois de um
+  // return condicional quebra a ordem dos Hooks entre o render de loading e
+  // o normal.
+  const subHeaderPath = useMemo(() => {
+    if (!activeTab?.id) return null;
+    const path = findPathToItem(collections, activeTab.id);
+    if (!path || path.length === 0) return null;
+    return path.map(id => findNodeById(collections, id)).filter((n): n is CollectionItem => !!n);
+  }, [collections, activeTab?.id]);
+
   // Abrindo o app: o carregamento padrão, com o ícone do DevFlow.
   if (!hydrated) {
     return <DevFlowFullScreenLoader label={syncText.loadingApp} detail={syncText.loadingAppSub} />;
@@ -7277,6 +7290,27 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
     <div className="h-10 flex items-center justify-between bg-pm-bg px-4 border-b border-pm-border/60 flex-shrink-0">
 
       <div className="flex items-center gap-2 min-w-0">
+        {subHeaderPath && subHeaderPath.length > 0 && (
+          <nav
+            aria-label="Open item location"
+            className="flex shrink items-center gap-0.5 min-w-0 overflow-hidden text-[11px] text-pm-text-muted"
+          >
+            {subHeaderPath.map((node, i) => (
+              <span key={node.id} className="flex items-center gap-0.5 min-w-0 shrink">
+                {i > 0 && <ChevronRight size={10} className="shrink-0 opacity-60" />}
+                <button
+                  type="button"
+                  onClick={() => setFocusRequest({ id: node.id, nonce: Date.now() })}
+                  title={node.name}
+                  className="truncate hover:text-pm-text hover:underline cursor-pointer"
+                >
+                  {node.name}
+                </button>
+              </span>
+            ))}
+            <ChevronRight size={10} className="shrink-0 opacity-60" />
+          </nav>
+        )}
         {activeTab?.kind === 'example' && (
           <span
             className="shrink-0 rounded bg-violet-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-300"

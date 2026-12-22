@@ -67,7 +67,10 @@ describe('ir até um item com filtro ativo', () => {
     expect(onRequestSelect).toHaveBeenCalledTimes(1);
   });
 
-  it('breadcrumb com o filtro de marcador ativo: a linha aparece', () => {
+  it('focusRequest com o filtro de marcador ativo: a linha volta a aparecer', () => {
+    // O caminho da aba aberta (que antes expunha esse mesmo botão) mudou pro
+    // cabeçalho do painel da request (AppLayout.tsx) — de lá, clicar numa
+    // pasta chega até aqui pela mesma prop focusRequest que o scanner usa.
     const markers = [{ id: 'm1', name: 'smoke', color: '#22c55e' }];
     const items = [folder('C', [request('marked', { markers: ['m1'] }), request('open', { name: 'Open req' })])];
     localStorage.setItem('devflow_tree_expanded', JSON.stringify(['C']));
@@ -75,11 +78,7 @@ describe('ir até um item com filtro ativo', () => {
     act(() => buttonByTitle('Filter by "smoke"')!.click());
     expect(row('open')).toBeNull();
 
-    // A request em si não tem mais o próprio segmento no caminho (seu nome já
-    // aparece, editável, no cabeçalho da aba) — clicar na pasta ainda traz a
-    // aba aberta de volta, mesmo escondida pelo filtro de marcador.
-    const crumb = container.querySelector<HTMLButtonElement>('nav[aria-label="Open item location"] button[title="C"]')!;
-    act(() => crumb.click());
+    render(items, { markers, activeRequestId: 'open', focusRequest: { id: 'open', nonce: 1 } });
     expect(row('open')).not.toBeNull();
   });
 });

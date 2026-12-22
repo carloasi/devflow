@@ -321,13 +321,6 @@ describe('linha da collection e caminho da aba', () => {
     const name = [...row('C')!.querySelectorAll('button')].find(b => b.textContent === 'C')!;
     expect(name.nextElementSibling).toBe(dot);
   });
-
-  it('o caminho vai só até a pasta — a request (com o método) já aparece editável no cabeçalho da aba', () => {
-    items = [folder('C', [folder('Auth', [request('Auth2', { method: 'POST' })])])];
-    render({ activeRequestId: 'Auth2' });
-    const buttons = [...container.querySelectorAll('nav[aria-label="Open item location"] button')];
-    expect(buttons.map(b => b.textContent)).toEqual(['C', 'Auth']);
-  });
 });
 
 describe('collection presa no topo', () => {

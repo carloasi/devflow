@@ -158,15 +158,9 @@ describe('árvore: teclado', () => {
   });
 });
 
-describe('árvore: caminho da aba aberta', () => {
-  it('mostra Collection › Pasta acima da árvore, sem a request (já aparece no cabeçalho da aba)', () => {
-    act(() => {
-      root.render(React.createElement(CollectionTree, { items, onUpdateItems, activeRequestId: 'd1' }));
-    });
-    const nav = container.querySelector('nav[aria-label="Open item location"]');
-    expect([...nav!.querySelectorAll('button')].map(b => b.textContent)).toEqual(['ColA', 'Sub']);
-  });
-});
+// O caminho da aba aberta (Collection › Pasta › ...) não é mais desenhado
+// aqui — mudou pro cabeçalho do painel da request, em AppLayout.tsx (ver
+// findPathToItem em tree.utils.test.ts pra lógica por trás dele).
 
 describe('árvore: bugs das melhorias', () => {
   it('Shift+seta parte da linha a que se chegou com as setas, não de um clique antigo', () => {

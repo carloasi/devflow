@@ -1498,20 +1498,13 @@ export function CollectionTree({
     return activeGuide(flatRows, index)
   }, [currentRowId, treeFocused, activeRequestId, rowIndexById, flatRows])
 
-  // Caminho até a PASTA da aba ativa (sem a request em si — o nome dela já
-  // aparece, editável, no cabeçalho da aba). Cada parte leva ao item na
-  // árvore.
-  const breadcrumb = useMemo(() => {
-    if (!activeRequestId) return null
-    const path = findPathToItem(items, activeRequestId)
-    if (!path) return null
-    return path
-      .map(id => findNodeById(items, id))
-      .filter((n): n is CollectionItem => !!n)
-  }, [items, activeRequestId])
-  const showBreadcrumb = !!breadcrumb && breadcrumb.length > 0 && !folderPickMode
-  // A collection da aba aberta: é a única com o nome em destaque.
-  const activeRootId = breadcrumb?.[0]?.id
+  // A collection da aba aberta: é a única com o nome em destaque na árvore.
+  // O caminho completo até a aba (Collection › Pasta › ...) saiu daqui —
+  // mostrado agora no cabeçalho do painel da request (AppLayout.tsx).
+  const activeRootId = useMemo(
+    () => (activeRequestId ? findPathToItem(items, activeRequestId)?.[0] : undefined),
+    [items, activeRequestId]
+  )
 
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [pendingDelete, setPendingDelete] = useState<CollectionItem[] | null>(null)
@@ -2602,48 +2595,16 @@ export function CollectionTree({
     <div className="h-full flex flex-col pb-2"> 
       <TreeSearch value={search} onChange={setSearch} onArrowDown={focusTree} onEnter={openFirstResult} actions={toolbar} />
 
-      {/* Uma linha só pro caminho da aba aberta e pros filtros: em linhas
-          separadas, o topo comia quase o espaço de três pastas antes da
-          primeira collection. */}
-      {((showBreadcrumb && breadcrumb) || filterBarMarkers.length > 0 || hasPending || starred.length > 0) && (
+      {/* O caminho da aba aberta saiu daqui — agora mostrado, por inteiro,
+          no cabeçalho do painel da request (ver renderSubHeader em
+          AppLayout.tsx), ao lado do nome editável da request. */}
+      {(filterBarMarkers.length > 0 || hasPending || starred.length > 0) && (
       <div ref={favoritesRef} className="relative flex shrink-0 items-start gap-2 px-2 pb-1.5 min-w-0">
-      {/* Onde está a PASTA da aba aberta: Collection › Pasta. A request em si
-          não entra mais aqui — o nome dela já aparece, editável, no
-          cabeçalho da aba. Cada parte leva até o item na árvore (abre as
-          pastas e rola até ele). */}
-      {showBreadcrumb && breadcrumb && (
-        <nav
-          aria-label="Open item location"
-          className="flex h-[19px] flex-1 items-center gap-0.5 px-1 text-[11px] text-pm-text-muted min-w-0 overflow-hidden"
-        >
-          {breadcrumb.map((node, i) => (
-            <span key={node.id} className={`flex items-center gap-0.5 ${i === breadcrumb.length - 1 ? 'min-w-0 shrink' : 'min-w-0 shrink-[2]'}`}>
-              {i > 0 && <ChevronRight size={10} className="shrink-0 opacity-60" />}
-              <button
-                type="button"
-                onClick={() => {
-                  focusItemById(node.id)
-                  // A request em si não tem mais o próprio segmento aqui (o
-                  // nome dela já aparece, editável, no cabeçalho da aba) —
-                  // mas clicar no caminho ainda precisa trazer de volta a
-                  // aba aberta, mesmo escondida por um filtro de marcador.
-                  if (activeRequestId) reveal(activeRequestId)
-                }}
-                title={node.name}
-                className={`truncate hover:text-pm-text hover:underline cursor-pointer ${i === breadcrumb.length - 1 ? 'text-pm-text-secondary' : ''}`}
-              >
-                {node.name}
-              </button>
-            </span>
-          ))}
-        </nav>
-      )}
-
       {/* Barra de marcadores: só os que estão em uso, logo abaixo da busca.
           Chip aceso = filtrando. Vários acesos é OU — "flaky ou smoke" é o
           que se quer ao varrer; E deixaria quase tudo vazio. */}
       {(filterBarMarkers.length > 0 || hasPending || starred.length > 0) && (
-        <div className={`flex flex-wrap items-center gap-1 ${showBreadcrumb ? 'max-w-[65%] shrink-0 justify-end' : 'flex-1'}`}>
+        <div className="flex flex-1 flex-wrap items-center gap-1">
           {/* Some quando não há nada a enviar: um filtro que esvazia a
               árvore não ajuda ninguém. */}
           {starred.length > 0 && (
