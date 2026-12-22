@@ -154,6 +154,16 @@ describe('commitFiles', () => {
   // conteúdo nenhum) e o chamador avisa rememberListedShas com o que achou —
   // só então um arquivo "sobrado" (removedHere) tem sha visto pra a exclusão
   // dele poder dar conflito, igual a uma gravação normal.
+  it('deleting a file someone else already deleted remotely is NOT a conflict (both sides agree)', async () => {
+    gh.commit({ 'Postman/W/old.json': '"x0"' });
+    const c = client();
+    await c.getFile('Postman/W/old.json'); // guarda o sha visto
+    gh.commit({ 'Postman/W/old.json': null }); // o colega já apagou lá
+    const result = await c.commitFiles([{ path: 'Postman/W/old.json', delete: true }], 'push');
+    expect(result.ok).toBe(true);
+    expect(gh.fileAtHead('Postman/W/old.json')).toBeUndefined();
+  });
+
   it('deleting a file only listed (not read) is still safe: no conflict when nothing changed since', async () => {
     gh.commit({ 'Postman/W/old_collection.json': '"x0"' });
     const c = client();

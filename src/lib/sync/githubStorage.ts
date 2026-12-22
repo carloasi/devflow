@@ -1193,7 +1193,13 @@ async listAllFilesRecursive(path: string): Promise<RepoItem[]> {
           if (c.noCheck) continue;
           const seen = seenShas.get(this.seenKey(c.path));
           if (seen !== undefined) {
-            if (current[c.path] !== seen) conflicts.push(c.path);
+            const remote = current[c.path];
+            // Apagar um arquivo que o outro lado já apagou não é conflito —
+            // os dois concordam no resultado (o arquivo não existir mais).
+            // Sem este caso, remote fica undefined !== seen (sha antigo) e
+            // virava conflito falso, obrigando a resolver manualmente algo
+            // que já estava resolvido.
+            if (remote !== seen && !(c.delete && remote === undefined)) conflicts.push(c.path);
           } else if (!c.delete && current[c.path] !== undefined) {
             // Nunca lido por este app, mas existe lá: alguém o criou depois
             // da última leitura (ex.: duas pessoas criando a mesma collection).
