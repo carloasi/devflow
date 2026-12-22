@@ -210,6 +210,11 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
   // focus pro próximo tick deixa esse clique terminar primeiro.
   useEffect(() => {
     if (!textInput) return;
+    // Reseta aqui também (não só em commitText): se o onBlur não disparar por
+    // algum motivo depois de um Esc anterior (o input já tinha perdido o foco
+    // antes, por exemplo), o ref ficava "true" pra sempre e descartava o
+    // PRÓXIMO texto digitado, de verdade, sem ninguém ter cancelado nada.
+    textCancelledRef.current = false;
     const id = setTimeout(() => textInputRef.current?.focus(), 0);
     return () => clearTimeout(id);
   }, [textInput]);

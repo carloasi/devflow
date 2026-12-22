@@ -4290,7 +4290,7 @@ export function CollectionRunnerPanel({
                         {canExpand && isExpanded && notRunYet && source && (
                           <StepSetup
                             request={source}
-                            itemId={entry.itemId}
+                            entryId={entry.id}
                             rawUrl={rawUrl}
                             onReplaceToken={
                               onUpdateRequestUrl &&

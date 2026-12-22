@@ -73,4 +73,52 @@ describe('ScreenshotScrim: ferramenta de texto', () => {
     const input = container.querySelector('input[placeholder="Texto..."]');
     expect(input, 'campo de texto não apareceu depois de clicar na seleção com a ferramenta "Texto"').toBeTruthy();
   });
+
+  it('Esc descarta o texto digitado; o próximo texto aberto depois ainda commita normal', async () => {
+    act(() => { root.render(React.createElement(ScreenshotScrim, { onClose: () => {} })); });
+    await settle();
+
+    const scrim = container.querySelector('[data-screenshot-scrim]') as HTMLDivElement;
+    act(() => { scrim.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 10, clientY: 10 })); });
+    act(() => { scrim.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 200, clientY: 150 })); });
+    act(() => { scrim.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+    await settle();
+
+    const annotArea = () => [...scrim.children].find(el => el instanceof HTMLDivElement && el.style.cursor === 'text') as HTMLDivElement;
+    const textBtn = () => [...container.querySelectorAll('button')].find(b => b.title === 'Texto') as HTMLButtonElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    const type = async (input: HTMLInputElement, v: string) =>
+      act(async () => { setter.call(input, v); input.dispatchEvent(new Event('input', { bubbles: true })); });
+
+    // Abre o 1º campo, digita e cancela com Esc.
+    act(() => { textBtn().click(); });
+    act(() => { annotArea().dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 50, clientY: 50 })); });
+    await settle();
+    const firstInput = container.querySelector('input[placeholder="Texto..."]') as HTMLInputElement;
+    expect(firstInput, 'primeiro campo de texto não abriu').toBeTruthy();
+    await type(firstInput, 'nao era pra ficar');
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    await settle();
+    expect(container.querySelector('input[placeholder="Texto..."]'), 'Esc devia fechar o campo').toBeFalsy();
+    expect(
+      [...container.querySelectorAll('button')].some(b => b.title.startsWith('Tamanho da fonte')),
+      'nada devia ter sido gravado pelo Esc'
+    ).toBe(false);
+
+    // Abre um 2º campo (de verdade, não é o mesmo cancelado) e commita com blur.
+    act(() => { textBtn().click(); });
+    act(() => { annotArea().dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 80, clientY: 80 })); });
+    await settle();
+    const secondInput = container.querySelector('input[placeholder="Texto..."]') as HTMLInputElement;
+    expect(secondInput, 'segundo campo de texto não abriu').toBeTruthy();
+    await type(secondInput, 'este sim');
+    await act(async () => { secondInput.focus(); secondInput.blur(); });
+    await settle();
+
+    expect(container.querySelector('input[placeholder="Texto..."]'), 'campo devia ter fechado ao commitar').toBeFalsy();
+    expect(
+      [...container.querySelectorAll('button')].some(b => b.title.startsWith('Tamanho da fonte')),
+      'o texto commitado por blur devia ter virado uma forma selecionada (prova de que o ref de cancelamento não ficou "preso" em true)'
+    ).toBe(true);
+  });
 });

@@ -23,10 +23,12 @@ import { CodeEditor } from '../CodeEditor'
 
 interface Props {
   request: CollectionItem
-  /** Id da OCORRÊNCIA desta request no run (entry.itemId), não o id da request
-   *  salva: a mesma request pode aparecer mais de uma vez no run, e cada uma
-   *  precisa do próprio rascunho de variável. */
-  itemId: string
+  /** Id da OCORRÊNCIA desta request no run (entry.id, tipo "reqId-2"), NÃO
+   *  entry.itemId (esse é sempre igual a request.id — o mesmo pra toda
+   *  ocorrência da mesma request salva). A mesma request pode aparecer mais
+   *  de uma vez no run, e cada uma precisa do próprio rascunho de variável —
+   *  ver o draftKey da view de depois do run, que já usa entry.id. */
+  entryId: string
   /** URL crua (template), pra editar igual à tela de depois do run. */
   rawUrl: string
   /** Troca o token clicado ("{{antiga}}") por outra variável no texto da URL
@@ -55,7 +57,7 @@ interface Props {
 }
 
 export function StepSetup({
-  request, itemId, rawUrl, onReplaceToken, rawBody, bodyDraft, bodyEdited, onBodyDraft, envName, envId, valueOf, dataColumns, setByEarlier = {},
+  request, entryId, rawUrl, onReplaceToken, rawBody, bodyDraft, bodyEdited, onBodyDraft, envName, envId, valueOf, dataColumns, setByEarlier = {},
   drafts, savedKey, onDraft, onCommitDraft, onCommitVariable, onUpdateRequestScript,
 }: Props) {
   const [scriptPhase, setScriptPhase] = useState<'preRequest' | 'postResponse'>(
@@ -100,7 +102,7 @@ export function StepSetup({
         ) : (
           <div className="flex max-h-56 flex-col gap-1 overflow-y-auto">
             {allVariables.map(key => {
-              const draftKey = `setup:${itemId}:${key}`
+              const draftKey = `setup:${entryId}:${key}`
               const fromData = isDataColumn(key)
               const live = valueOf(key)
               const shown = fromData ? '' : drafts[draftKey] ?? live ?? ''

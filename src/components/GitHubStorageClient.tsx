@@ -1641,6 +1641,10 @@ useEffect(() => {
   const [commitsError, setCommitsError] = useState<string | null>(null);
   const [selectedCommitSha, setSelectedCommitSha] = useState<string | null>(null);
   const [restoringCommit, setRestoringCommit] = useState(false);
+  // Confirmação extra antes de baixar: pro workspace que não é o aberto
+  // agora, isto substitui o local sem passar pela revisão (só o workspace
+  // aberto vai pra tela de "o que trazer de volta").
+  const [confirmingRestore, setConfirmingRestore] = useState(false);
   // O que cada commit mudou (painel "Changes"), por SHA — calcular custa
   // baixar e descriptografar duas versões de cada arquivo, então guarda.
   const [commitChanges, setCommitChanges] = useState<
@@ -1706,6 +1710,7 @@ useEffect(() => {
     setCommitList([]);
     setSelectedCommitSha(null);
     setCommitsError(null);
+    setConfirmingRestore(false);
   }, [restoringCommit]);
 
   // Baixa o estado do workspace EM UM COMMIT específico. Mesma mecânica do
@@ -2465,6 +2470,7 @@ useImperativeHandle(ref, () => ({
               <button
                 onClick={closeCommitHistory}
                 disabled={restoringCommit}
+                title={restoringCommit ? "Downloading this commit — please wait" : undefined}
                 className="h-6 w-6 flex items-center justify-center rounded-md text-pm-text-muted hover:text-pm-text hover:bg-pm-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
               >
                 ✕
@@ -2549,22 +2555,60 @@ useImperativeHandle(ref, () => ({
                 className="h-[32px] px-3 rounded-md text-xs font-semibold cursor-pointer border border-pm-border bg-pm-hover text-pm-text hover:bg-pm-row-active transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 onClick={closeCommitHistory}
                 disabled={restoringCommit}
+                title={restoringCommit ? "Downloading this commit — please wait" : undefined}
               >
                 Cancel
               </button>
               <button
                 className="h-[32px] px-3 rounded-md text-xs font-semibold cursor-pointer border-none bg-[#007acc] text-white hover:bg-[#0b8ae6] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 disabled={!selectedCommitSha || restoringCommit}
-                onClick={() => {
-                  if (selectedCommitSha && commitHistoryWorkspace) {
-                    pullWorkspaceAtCommit(commitHistoryWorkspace, selectedCommitSha);
-                  }
-                }}
+                onClick={() => setConfirmingRestore(true)}
               >
                 {restoringCommit ? "Downloading..." : "Download this version"}
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Confirmação final: baixar aqui substitui o local sem merge (só o
+          workspace aberto agora passa pela revisão de "o que trazer de volta"). */}
+      {confirmingRestore && selectedCommitSha && commitHistoryWorkspace && (
+        <div className="fixed inset-0 z-[10002] pointer-events-auto flex items-center justify-center bg-black/60 backdrop-blur-sm">
+          <ModalCard className="w-[420px]" onClose={restoringCommit ? undefined : () => setConfirmingRestore(false)}>
+            <div className="flex items-center gap-2 px-4 py-3 border-b border-pm-border">
+              <span className="w-[22px] h-[22px] rounded-md bg-rose-500/15 text-rose-400 flex items-center justify-center">
+                <AlertTriangle size={13} />
+              </span>
+              <span className="text-[13px] font-semibold text-pm-text">
+                Restore &quot;{commitHistoryWorkspace}&quot; from {selectedCommitSha.slice(0, 7)}?
+              </span>
+            </div>
+            <div className="px-4 py-3 flex flex-col gap-2">
+              <p className="rounded-md border border-rose-500/30 bg-rose-500/5 px-2.5 py-2 text-[12px] font-medium text-rose-200 leading-relaxed">
+                This replaces this workspace&apos;s local data with the files as they were in that commit. There is no merge — anything local that isn&apos;t in that commit is lost here (it stays in GitHub history).
+              </p>
+            </div>
+            <div className="flex gap-2 px-4 py-3 border-t border-pm-border bg-pm-hover/20">
+              <button
+                className="flex-1 h-[32px] rounded-md text-xs font-semibold cursor-pointer border border-pm-border bg-pm-hover text-pm-text hover:bg-pm-row-active transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                onClick={() => setConfirmingRestore(false)}
+                disabled={restoringCommit}
+              >
+                Cancel
+              </button>
+              <button
+                className="flex-1 h-[32px] rounded-md text-xs font-semibold cursor-pointer border-none bg-rose-600 text-white hover:bg-rose-500 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                disabled={restoringCommit}
+                onClick={() => {
+                  setConfirmingRestore(false);
+                  pullWorkspaceAtCommit(commitHistoryWorkspace, selectedCommitSha);
+                }}
+              >
+                Restore
+              </button>
+            </div>
+          </ModalCard>
         </div>
       )}
 
