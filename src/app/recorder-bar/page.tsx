@@ -16,7 +16,7 @@
 
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Pause, Play, Square } from 'lucide-react';
+import { MousePointerClick, Pause, Play, Square } from 'lucide-react';
 
 interface BarState {
   phase: 'recording' | 'paused';
@@ -24,6 +24,8 @@ interface BarState {
   ss: string;
   pauseHint: string;
   stopHint: string;
+  clickHighlight: boolean;
+  clickHighlightHint: string;
 }
 
 export default function RecorderBarPage() {
@@ -38,7 +40,7 @@ export default function RecorderBarPage() {
   if (!state) return null;
 
   const startDrag = () => { void getCurrentWindow().startDragging(); };
-  const emit = (event: 'recorder-bar:pause' | 'recorder-bar:stop') => {
+  const emit = (event: 'recorder-bar:pause' | 'recorder-bar:stop' | 'recorder-bar:toggle-click-highlight') => {
     void getCurrentWindow().emit(event);
   };
 
@@ -49,6 +51,14 @@ export default function RecorderBarPage() {
     >
       <span className={`h-2 w-2 rounded-full ${state.phase === 'recording' ? 'animate-pulse bg-red-500' : 'bg-pm-text-muted'}`} />
       <span className="text-[12px] tabular-nums text-pm-text-secondary">{state.mm}:{state.ss}</span>
+      <button
+        onMouseDown={e => e.stopPropagation()}
+        onClick={() => emit('recorder-bar:toggle-click-highlight')}
+        title={state.clickHighlightHint}
+        className={`rounded p-1 hover:bg-pm-hover ${state.clickHighlight ? 'text-pm-accent' : 'text-pm-text-muted'}`}
+      >
+        <MousePointerClick size={14} />
+      </button>
       <button
         onMouseDown={e => e.stopPropagation()}
         onClick={() => emit('recorder-bar:pause')}

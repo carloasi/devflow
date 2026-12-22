@@ -528,6 +528,18 @@ a:focus-visible {
 .tree-drop-inside {
   animation: tree-drop-inside-pulse 850ms ease-in-out infinite;
 }
+
+/* Destaque de clique na gravação de tela (ScreenRecorder): um anel que
+   nasce no ponto clicado, cresce e some — só pra quem assiste o vídeo
+   depois ver onde foi clicado, sem precisar narrar. Um ciclo só (forwards),
+   não infinito como o "ping" do Tailwind. */
+@keyframes click-highlight-ping {
+  0% { transform: scale(0.4); opacity: 0.9; }
+  100% { transform: scale(1.8); opacity: 0; }
+}
+.click-highlight-ping {
+  animation: click-highlight-ping 550ms ease-out forwards;
+}
 /* Avisos por cima de um diálogo modal do Radix (Central de Sincronização,
    revisão): o Radix desliga os cliques em tudo fora do diálogo
    (body { pointer-events: none }), e os toasts herdavam isso — o "Desfazer"

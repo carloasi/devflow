@@ -10,6 +10,7 @@ import { normalizeRect, scaleRect } from './ScreenshotScrim';
 import { DEFAULT_SCRIM_SHORTCUTS, loadScrimShortcuts, matchesCombo, type ScrimShortcuts } from '@/lib/scrimShortcuts';
 import { loadDefaultVideoFolder, saveDefaultVideoFolder } from '@/lib/scrimVideoFolder';
 import { loadVideoQuality } from '@/lib/scrimVideoQuality';
+import { loadClickHighlightEnabled, saveClickHighlightEnabled } from '@/lib/scrimClickHighlight';
 
 // ─────────────────────────────────────────────────────────────────────────
 // F9 → "Gravar vídeo": arrasta pra escolher a região da tela (igual o Print
@@ -27,6 +28,12 @@ import { loadVideoQuality } from '@/lib/scrimVideoQuality';
 // render sem precisar de efeito pra isso): clicar em qualquer coisa que
 // faça o AppLayout re-renderizar (ex. selecionar um item na árvore) não pode
 // reiniciar o efeito de gravação e encerrar o vídeo no meio.
+//
+// Destaque de clique (toggle na barrinha, ver MousePointerClick): o anel só
+// aparece pra cliques DENTRO da janela do DevFlow (é um listener de mousedown
+// nela mesma, capturado porque faz parte do que a WGC grava). No modo "Tela
+// toda", clicar em OUTRA janela não gera anel nenhum — pegar isso exigiria um
+// hook de mouse global no Rust, fora do escopo por enquanto.
 // ─────────────────────────────────────────────────────────────────────────
 
 export interface ScreenRecorderProps {
@@ -62,6 +69,15 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   const [countdown, setCountdown] = useState(3);
   const [error, setError] = useState<string | null>(null);
   const [savedPath, setSavedPath] = useState<string | null>(null);
+  // Destaque de clique (anel no ponto clicado, só cosmético): liga/desliga
+  // pela barrinha, persiste pra próxima gravação (ver scrimClickHighlight).
+  const [clickHighlightEnabled, setClickHighlightEnabled] = useState(false);
+  const [pings, setPings] = useState<{ id: number; x: number; y: number }[]>([]);
+  const pingIdRef = useRef(0);
+
+  useEffect(() => {
+    void loadClickHighlightEnabled().then(setClickHighlightEnabled);
+  }, []);
   const [shortcuts, setShortcuts] = useState<ScrimShortcuts>(DEFAULT_SCRIM_SHORTCUTS);
   // A barrinha (janela separada) falhou ao abrir: sem ela o usuário fica sem
   // controle nenhum pra pausar/parar fora do atalho de teclado (que exige
@@ -115,7 +131,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   const openBarWindow = async (): Promise<boolean> => {
     const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
     const label = `recorder-bar-${Date.now()}`;
-    const width = 160;
+    const width = 190; // +30 pro botão de destaque de clique
     const height = 44;
     let position: { x: number; y: number } | null = null;
     const monitor = activeMonitorRef.current;
@@ -202,9 +218,17 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   useEffect(() => {
     const unlistenPause = listen('recorder-bar:pause', () => togglePauseRef.current());
     const unlistenStop = listen('recorder-bar:stop', () => handleStopRef.current());
+    const unlistenClickHighlight = listen('recorder-bar:toggle-click-highlight', () => {
+      setClickHighlightEnabled(prev => {
+        const next = !prev;
+        void saveClickHighlightEnabled(next);
+        return next;
+      });
+    });
     return () => {
       void unlistenPause.then(f => f());
       void unlistenStop.then(f => f());
+      void unlistenClickHighlight.then(f => f());
     };
   }, []);
 
@@ -251,8 +275,25 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       ss: String(seconds % 60).padStart(2, '0'),
       pauseHint: `${phase === 'recording' ? 'Pausar' : 'Retomar'} (${shortcuts.pause})`,
       stopHint: `Parar e salvar (${shortcuts.cancel})`,
+      clickHighlight: clickHighlightEnabled,
+      clickHighlightHint: `Destaque de clique no vídeo: ${clickHighlightEnabled ? 'ligado' : 'desligado'}`,
     }).catch(() => {});
-  }, [phase, elapsedMs, shortcuts]);
+  }, [phase, elapsedMs, shortcuts, clickHighlightEnabled]);
+
+  // Desenha o anel de destaque DENTRO da janela principal — é o que está
+  // sendo gravado (ver comentário mais abaixo, antes do "if (phase ===
+  // 'recording' ...)"), diferente da barrinha, que fica numa janela à parte
+  // justamente pra NÃO aparecer no vídeo.
+  useEffect(() => {
+    if (!clickHighlightEnabled || phase !== 'recording') return;
+    const onMouseDown = (e: MouseEvent) => {
+      const id = ++pingIdRef.current;
+      setPings(prev => [...prev, { id, x: e.clientX, y: e.clientY }]);
+      setTimeout(() => setPings(prev => prev.filter(p => p.id !== id)), 600);
+    };
+    window.addEventListener('mousedown', onMouseDown, true);
+    return () => window.removeEventListener('mousedown', onMouseDown, true);
+  }, [clickHighlightEnabled, phase]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -550,7 +591,22 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   }
 
   if (phase === 'selecting-region' || phase === 'starting') return null;
-  if ((phase === 'recording' || phase === 'paused') && !barFailed) return null;
+  if ((phase === 'recording' || phase === 'paused') && !barFailed) {
+    // Só os anéis de destaque de clique (se ligado) — o resto da barrinha
+    // mora na janela separada (contentProtected), que não aparece gravada.
+    if (pings.length === 0) return null;
+    return (
+      <div className="pointer-events-none fixed inset-0 z-[20000]">
+        {pings.map(p => (
+          <span
+            key={p.id}
+            className="click-highlight-ping absolute h-10 w-10 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-pm-accent"
+            style={{ left: p.x, top: p.y }}
+          />
+        ))}
+      </div>
+    );
+  }
 
   // Fallback: a barrinha não abriu, então mostra os controles aqui mesmo —
   // ainda que isso signifique que eles apareçam no vídeo — já que não ter
