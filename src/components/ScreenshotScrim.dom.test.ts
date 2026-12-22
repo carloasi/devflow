@@ -53,7 +53,7 @@ describe('ScreenshotScrim: ferramenta de texto', () => {
     act(() => { scrim.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
     await settle();
 
-    const textBtn = [...container.querySelectorAll('button')].find(b => b.title === 'Texto') as HTMLButtonElement;
+    const textBtn = [...container.querySelectorAll('button')].find(b => b.title.startsWith('Texto')) as HTMLButtonElement;
     expect(textBtn, 'botão "Texto" da barra de ferramentas não foi encontrado').toBeTruthy();
     act(() => { textBtn.click(); });
     await settle();
@@ -85,7 +85,7 @@ describe('ScreenshotScrim: ferramenta de texto', () => {
     await settle();
 
     const annotArea = () => [...scrim.children].find(el => el instanceof HTMLDivElement && el.style.cursor === 'text') as HTMLDivElement;
-    const textBtn = () => [...container.querySelectorAll('button')].find(b => b.title === 'Texto') as HTMLButtonElement;
+    const textBtn = () => [...container.querySelectorAll('button')].find(b => b.title.startsWith('Texto')) as HTMLButtonElement;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     const type = async (input: HTMLInputElement, v: string) =>
       act(async () => { setter.call(input, v); input.dispatchEvent(new Event('input', { bubbles: true })); });
@@ -138,7 +138,10 @@ describe('ScreenshotScrim: desfazer, atalhos, borrão e seleção múltipla', ()
     [...scrim.children].find(
       el => el instanceof HTMLDivElement && ['crosshair', 'default', 'text'].includes(el.style.cursor)
     ) as HTMLDivElement;
-  const toolBtn = (title: string) => [...container.querySelectorAll('button')].find(b => b.title === title) as HTMLButtonElement;
+  // startsWith (não ===): os títulos agora trazem a tecla de atalho entre
+  // parênteses (ex. "Retângulo (R)") — casar só o prefixo evita quebrar os
+  // testes toda vez que o texto depois da tecla mudar.
+  const toolBtn = (title: string) => [...container.querySelectorAll('button')].find(b => b.title.startsWith(title)) as HTMLButtonElement;
   // Alças de uma FORMA selecionada (h-2.5/w-2.5) — diferente das da própria
   // área de seleção (h-3/w-3), que ficam sempre visíveis em "editing".
   const shapeHandleCount = () =>
@@ -175,7 +178,7 @@ describe('ScreenshotScrim: desfazer, atalhos, borrão e seleção múltipla', ()
 
     act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', bubbles: true })); });
     await settle();
-    expect(toolBtn('Borrar — oculta token/senha visível no print').className).toContain('bg-pm-row-active');
+    expect(toolBtn('Borrar').className).toContain('bg-pm-row-active');
 
     act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', bubbles: true })); });
     await settle();
@@ -185,7 +188,7 @@ describe('ScreenshotScrim: desfazer, atalhos, borrão e seleção múltipla', ()
   it('ferramenta de borrão: desenha com alças de redimensionar, sem cor/espessura na barra', async () => {
     const scrim = await openAndSelectArea();
     const area = annotArea(scrim);
-    act(() => { toolBtn('Borrar — oculta token/senha visível no print').click(); });
+    act(() => { toolBtn('Borrar').click(); });
     act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 30, clientY: 30 })); });
     act(() => { area.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 90, clientY: 70 })); });
     act(() => { area.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
@@ -248,6 +251,35 @@ describe('ScreenshotScrim: desfazer, atalhos, borrão e seleção múltipla', ()
     expect(toolBtn('Elipse').className).toContain('bg-pm-row-active');
   });
 
+  it('ferramenta de marcador (marca-texto): desenha com alças de redimensionar, tem cor mas não espessura', async () => {
+    const scrim = await openAndSelectArea();
+    const area = annotArea(scrim);
+    const highlightBtn = () => [...container.querySelectorAll('button')].find(b => b.title.startsWith('Marcador (H)')) as HTMLButtonElement;
+    act(() => { highlightBtn().click(); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 30, clientY: 30 })); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 90, clientY: 70 })); });
+    act(() => { area.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+    await settle();
+    expect(shapeHandleCount(), 'marca-texto redimensiona como um retângulo (4 cantos)').toBe(4);
+    expect(container.querySelector('button[title^="Espessura"]'), 'marca-texto não tem espessura (opacidade fixa)').toBeNull();
+    expect(toolBtn('#ef4444'), 'marca-texto tem cor').toBeTruthy();
+  });
+
+  it('atalho de teclado H troca pro marcador (marca-texto)', async () => {
+    await openAndSelectArea();
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true })); });
+    await settle();
+    expect([...container.querySelectorAll('button')].find(b => b.title.startsWith('Marcador (H)'))?.className).toContain('bg-pm-row-active');
+  });
+
+  it('barra de cores tem mais opções além das 6 originais', async () => {
+    await openAndSelectArea();
+    act(() => { toolBtn('Retângulo').click(); });
+    await settle();
+    const swatches = [...container.querySelectorAll('button')].filter(b => /^#[0-9a-f]{6}$/i.test(b.title));
+    expect(swatches.length, 'paleta devia ter ganhado mais cores').toBeGreaterThan(6);
+  });
+
   it('marcador numerado: clique único já coloca a forma (sem arrastar), sem alças nem espessura, e numera em sequência', async () => {
     const scrim = await openAndSelectArea();
     const area = annotArea(scrim);
@@ -275,6 +307,6 @@ describe('ScreenshotScrim: desfazer, atalhos, borrão e seleção múltipla', ()
     await openAndSelectArea();
     act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true })); });
     await settle();
-    expect(toolBtn('Marcador numerado — passo 1, 2, 3... (útil pra tutoriais/bugs)').className).toContain('bg-pm-row-active');
+    expect(toolBtn('Marcador numerado').className).toContain('bg-pm-row-active');
   });
 });

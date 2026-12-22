@@ -9,7 +9,7 @@ import { Image as TauriImage } from '@tauri-apps/api/image';
 import { writeImage, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile } from '@tauri-apps/plugin-fs';
-import { ArrowRight, Circle, EyeOff, ListOrdered, MousePointer2, Square, Type, Undo2 } from 'lucide-react';
+import { ArrowRight, Circle, EyeOff, Highlighter, ListOrdered, MousePointer2, Square, Type, Undo2 } from 'lucide-react';
 import { DEFAULT_SCRIM_SHORTCUTS, loadScrimShortcuts, matchesCombo } from '@/lib/scrimShortcuts';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -37,6 +37,10 @@ export type Shape =
   | { type: 'ellipse'; x: number; y: number; w: number; h: number; color: string; strokeWidth: number }
   | { type: 'arrow'; x1: number; y1: number; x2: number; y2: number; color: string; strokeWidth: number }
   | { type: 'text'; x: number; y: number; text: string; color: string; fontSize: number }
+  // Marcador tipo marca-texto: retângulo preenchido semi-transparente, sem
+  // espessura (sempre a mesma opacidade) — pra destacar uma área sem tapar
+  // o que tem embaixo.
+  | { type: 'highlight'; x: number; y: number; w: number; h: number; color: string }
   // Marcador numerado (passo 1, 2, 3...) — tamanho fixo, só move, não
   // redimensiona; o número é atribuído no clique (ver handleAnnotMouseDown).
   | { type: 'marker'; x: number; y: number; n: number; color: string }
@@ -45,7 +49,7 @@ export type Shape =
   // tornada ilegível.
   | { type: 'blur'; x: number; y: number; w: number; h: number };
 
-type Tool = 'select' | 'rect' | 'ellipse' | 'arrow' | 'text' | 'marker' | 'blur';
+type Tool = 'select' | 'rect' | 'ellipse' | 'arrow' | 'text' | 'highlight' | 'marker' | 'blur';
 
 type DragState =
   | { mode: 'move'; index: number; start: Point; orig: Shape }
@@ -59,8 +63,10 @@ const MIN_SHAPE_SIZE = 8;
 // Raio do marcador numerado — tamanho fixo (não redimensiona), grande o
 // bastante pra ler o número dentro mesmo com 2 dígitos.
 const MARKER_RADIUS = 14;
+// Opacidade fixa do marcador tipo marca-texto (highlight) — não é configurável.
+const HIGHLIGHT_ALPHA = 0.35;
 const DEFAULT_COLOR = '#ef4444';
-const COLORS = ['#ef4444', '#f59e0b', '#22c55e', '#3b82f6', '#a855f7', '#ffffff'];
+const COLORS = ['#ef4444', '#f59e0b', '#22c55e', '#3b82f6', '#a855f7', '#ec4899', '#06b6d4', '#000000', '#ffffff'];
 const STROKE_WIDTHS = [2, 4, 6];
 const FONT_SIZES = [12, 14, 18, 24];
 const DEFAULT_FONT_SIZE = 14;
@@ -118,10 +124,11 @@ function markerTextColor(hex: string): string {
 
 /** Pra selecionar uma forma já desenhada clicando em cima dela (ferramenta "select"). */
 function hitTestShape(shape: Shape, p: Point): boolean {
-  // Elipse usa a mesma caixa delimitadora do retângulo pro teste de clique
-  // (aproximação de cantos — suficiente pra selecionar, sem repetir a
-  // matemática de "ponto dentro da elipse" só pra isso).
-  if (shape.type === 'rect' || shape.type === 'blur' || shape.type === 'ellipse') {
+  // Elipse e o marca-texto (highlight) usam a mesma caixa delimitadora do
+  // retângulo pro teste de clique (aproximação de cantos pra elipse —
+  // suficiente pra selecionar, sem repetir a matemática de "ponto dentro
+  // da elipse" só pra isso).
+  if (shape.type === 'rect' || shape.type === 'blur' || shape.type === 'ellipse' || shape.type === 'highlight') {
     return p.x >= shape.x && p.x <= shape.x + shape.w && p.y >= shape.y && p.y <= shape.y + shape.h;
   }
   if (shape.type === 'arrow') {
@@ -188,6 +195,11 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, scaleX: number, 
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
     ctx.stroke();
+  } else if (shape.type === 'highlight') {
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = HIGHLIGHT_ALPHA;
+    ctx.fillRect(shape.x * scaleX, shape.y * scaleY, shape.w * scaleX, shape.h * scaleY);
+    ctx.globalAlpha = prevAlpha;
   } else if (shape.type === 'marker') {
     const cx = shape.x * scaleX, cy = shape.y * scaleY;
     const r = MARKER_RADIUS * scale;
@@ -237,7 +249,7 @@ export function drawShapes(ctx: CanvasRenderingContext2D, shapes: Shape[], scale
  *  esquerda, a origem local muda — desloca as formas pra ficarem coladas no
  *  mesmo lugar da "foto", não no mesmo lugar da janela de seleção. */
 function shiftShape(s: Shape, dx: number, dy: number): Shape {
-  if (s.type === 'rect' || s.type === 'blur' || s.type === 'ellipse') return { ...s, x: s.x + dx, y: s.y + dy };
+  if (s.type === 'rect' || s.type === 'blur' || s.type === 'ellipse' || s.type === 'highlight') return { ...s, x: s.x + dx, y: s.y + dy };
   if (s.type === 'arrow') return { ...s, x1: s.x1 + dx, y1: s.y1 + dy, x2: s.x2 + dx, y2: s.y2 + dy };
   return { ...s, x: s.x + dx, y: s.y + dy }; // text, marker
 }
@@ -363,7 +375,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
     if (!s || s.type === 'blur') return; // borrão não tem cor/espessura/fonte
     setColor(s.color);
     if (s.type === 'text') setFontSize(s.fontSize);
-    else if (s.type !== 'marker') setStrokeWidth(s.strokeWidth); // marcador não tem espessura
+    else if (s.type !== 'marker' && s.type !== 'highlight') setStrokeWidth(s.strokeWidth); // sem espessura
   }, [selected, shapes]);
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -454,11 +466,11 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
           if (drag.mode === 'move') {
             const dx = p.x - drag.start.x, dy = p.y - drag.start.y;
             const orig = drag.orig;
-            if (orig.type === 'rect' || orig.type === 'ellipse') return { ...orig, x: orig.x + dx, y: orig.y + dy };
+            if (orig.type === 'rect' || orig.type === 'ellipse' || orig.type === 'highlight') return { ...orig, x: orig.x + dx, y: orig.y + dy };
             if (orig.type === 'arrow') return { ...orig, x1: orig.x1 + dx, y1: orig.y1 + dy, x2: orig.x2 + dx, y2: orig.y2 + dy };
             return { ...orig, x: orig.x + dx, y: orig.y + dy }; // text, marker, blur
           }
-          if (drag.mode === 'resize-rect' && (s.type === 'rect' || s.type === 'blur' || s.type === 'ellipse')) {
+          if (drag.mode === 'resize-rect' && (s.type === 'rect' || s.type === 'blur' || s.type === 'ellipse' || s.type === 'highlight')) {
             const next = normalizeRect(drag.anchor, p);
             // Ignora o update (mantém o tamanho anterior) em vez de deixar
             // colapsar: ver MIN_SHAPE_SIZE.
@@ -638,7 +650,9 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
       // letras que Greenshot/Shottr usam pra selecionar/retângulo/seta/texto.
       // E (elipse) e N (marcador numerado) seguem o mesmo esquema.
       if (!textInput && phase === 'editing' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        const toolForKey: Record<string, Tool> = { v: 'select', r: 'rect', e: 'ellipse', a: 'arrow', t: 'text', n: 'marker', b: 'blur' };
+        const toolForKey: Record<string, Tool> = {
+          v: 'select', r: 'rect', e: 'ellipse', a: 'arrow', t: 'text', h: 'highlight', n: 'marker', b: 'blur',
+        };
         const next = toolForKey[e.key.toLowerCase()];
         if (next) {
           e.preventDefault();
@@ -736,6 +750,8 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
         ? { type: 'ellipse', x: p.x, y: p.y, w: 0, h: 0, color, strokeWidth }
         : tool === 'arrow'
         ? { type: 'arrow', x1: p.x, y1: p.y, x2: p.x, y2: p.y, color, strokeWidth }
+        : tool === 'highlight'
+        ? { type: 'highlight', x: p.x, y: p.y, w: 0, h: 0, color }
         : { type: 'blur', x: p.x, y: p.y, w: 0, h: 0 }
     );
   };
@@ -746,7 +762,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
     const bounds = e.currentTarget.getBoundingClientRect();
     const p = { x: e.clientX - bounds.left, y: e.clientY - bounds.top };
     setDraft(
-      draft.type === 'rect' || draft.type === 'blur' || draft.type === 'ellipse'
+      draft.type === 'rect' || draft.type === 'blur' || draft.type === 'ellipse' || draft.type === 'highlight'
         ? { ...draft, ...normalizeRect(origin, p) }
         : draft.type === 'arrow'
         ? { ...draft, x1: origin.x, y1: origin.y, x2: p.x, y2: p.y }
@@ -760,7 +776,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
     // mas a farpa da seta ainda desenhava uma marquinha no ponto clicado.
     // Mesmo limiar da seleção da área (normalizeRect/handleMouseUp).
     const tooSmall =
-      draft?.type === 'rect' || draft?.type === 'blur' || draft?.type === 'ellipse'
+      draft?.type === 'rect' || draft?.type === 'blur' || draft?.type === 'ellipse' || draft?.type === 'highlight'
         ? draft.w < 4 || draft.h < 4
         : draft?.type === 'arrow'
         ? Math.hypot(draft.x2 - draft.x1, draft.y2 - draft.y1) < 4
@@ -933,48 +949,55 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
             <Undo2 size={14} />
           </ToolButton>
           <div className="mx-1 h-4 w-px bg-pm-border" />
-          <ToolButton active={tool === 'select'} onClick={() => setTool('select')} title="Selecionar">
+          <ToolButton active={tool === 'select'} onClick={() => setTool('select')} title="Selecionar (V)">
             <MousePointer2 size={14} />
           </ToolButton>
           <ToolButton
             active={tool === 'rect'}
             onClick={() => { setSelected(null); setExtraSelected(new Set()); setTool('rect'); }}
-            title="Retângulo"
+            title="Retângulo (R)"
           >
             <Square size={14} />
           </ToolButton>
           <ToolButton
             active={tool === 'ellipse'}
             onClick={() => { setSelected(null); setExtraSelected(new Set()); setTool('ellipse'); }}
-            title="Elipse"
+            title="Elipse (E)"
           >
             <Circle size={14} />
           </ToolButton>
           <ToolButton
             active={tool === 'arrow'}
             onClick={() => { setSelected(null); setExtraSelected(new Set()); setTool('arrow'); }}
-            title="Seta"
+            title="Seta (A)"
           >
             <ArrowRight size={14} />
           </ToolButton>
           <ToolButton
             active={tool === 'text'}
             onClick={() => { setSelected(null); setExtraSelected(new Set()); setTool('text'); }}
-            title="Texto"
+            title="Texto (T)"
           >
             <Type size={14} />
           </ToolButton>
           <ToolButton
+            active={tool === 'highlight'}
+            onClick={() => { setSelected(null); setExtraSelected(new Set()); setTool('highlight'); }}
+            title="Marcador (H) — destaca uma área, tipo marca-texto"
+          >
+            <Highlighter size={14} />
+          </ToolButton>
+          <ToolButton
             active={tool === 'marker'}
             onClick={() => { setSelected(null); setExtraSelected(new Set()); setTool('marker'); }}
-            title="Marcador numerado — passo 1, 2, 3... (útil pra tutoriais/bugs)"
+            title="Marcador numerado (N) — passo 1, 2, 3... (útil pra tutoriais/bugs)"
           >
             <ListOrdered size={14} />
           </ToolButton>
           <ToolButton
             active={tool === 'blur'}
             onClick={() => { setSelected(null); setExtraSelected(new Set()); setTool('blur'); }}
-            title="Borrar — oculta token/senha visível no print"
+            title="Borrar (B) — oculta token/senha visível no print"
           >
             <EyeOff size={14} />
           </ToolButton>
@@ -1000,7 +1023,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
               </div>
             </>
           )}
-          {selectedShapeKind !== 'text' && selectedShapeKind !== 'blur' && selectedShapeKind !== 'marker' && (
+          {selectedShapeKind !== 'text' && selectedShapeKind !== 'blur' && selectedShapeKind !== 'marker' && selectedShapeKind !== 'highlight' && (
             <>
               <div className="mx-1 h-4 w-px bg-pm-border" />
               <div className="flex items-center gap-0.5">
@@ -1013,7 +1036,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
                         pushHistory(shapes);
                         setShapes(prev =>
                           prev.map((s, i) =>
-                            bulkTargets.has(i) && s.type !== 'text' && s.type !== 'blur' && s.type !== 'marker'
+                            bulkTargets.has(i) && s.type !== 'text' && s.type !== 'blur' && s.type !== 'marker' && s.type !== 'highlight'
                               ? { ...s, strokeWidth: w }
                               : s
                           )
@@ -1136,7 +1159,7 @@ function ToolButton({
  *  mover/mudar de cor. */
 function SelectionOutline({ shape }: { shape: Shape }) {
   let box: Rect;
-  if (shape.type === 'rect' || shape.type === 'blur' || shape.type === 'ellipse') {
+  if (shape.type === 'rect' || shape.type === 'blur' || shape.type === 'ellipse' || shape.type === 'highlight') {
     box = shape;
   } else if (shape.type === 'arrow') {
     box = normalizeRect({ x: shape.x1, y: shape.y1 }, { x: shape.x2, y: shape.y2 });
@@ -1173,7 +1196,7 @@ function ResizeHandles({
     />
   );
 
-  if (shape.type === 'rect' || shape.type === 'blur' || shape.type === 'ellipse') {
+  if (shape.type === 'rect' || shape.type === 'blur' || shape.type === 'ellipse' || shape.type === 'highlight') {
     const { x, y, w, h } = shape;
     return (
       <>
