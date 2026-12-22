@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::task::JoinHandle;
 
-use crate::SslVerifyState;
+use crate::{find_header_key, SslVerifyState};
 
 // Guardas de sanidade — evita que a UI derrube o app pedindo algo absurdo.
 const MAX_VUS: u32 = 2000;
@@ -1597,17 +1597,23 @@ impl ScriptEngine {
                 .map_err(|e| e.to_string())?;
             let r = Arc::clone(&request);
             globals
-                .set("__headers_get", Func::from(move |k: String| -> Option<String> { r.lock().ok().and_then(|r| r.headers.get(&k).cloned()) }))
+                .set("__headers_get", Func::from(move |k: String| -> Option<String> {
+                    r.lock().ok().and_then(|r| {
+                        let actual = find_header_key(&r.headers, &k)?;
+                        r.headers.get(&actual).cloned()
+                    })
+                }))
                 .map_err(|e| e.to_string())?;
             let r = Arc::clone(&request);
             globals
-                .set("__headers_has", Func::from(move |k: String| -> bool { r.lock().map(|r| r.headers.contains_key(&k)).unwrap_or(false) }))
+                .set("__headers_has", Func::from(move |k: String| -> bool { r.lock().map(|r| find_header_key(&r.headers, &k).is_some()).unwrap_or(false) }))
                 .map_err(|e| e.to_string())?;
             let r = Arc::clone(&request);
             globals
                 .set("__headers_set", Func::from(move |k: String, v: String| {
                     if let Ok(mut r) = r.lock() {
-                        r.headers.insert(k, v);
+                        let actual = find_header_key(&r.headers, &k).unwrap_or(k);
+                        r.headers.insert(actual, v);
                     }
                 }))
                 .map_err(|e| e.to_string())?;
@@ -1615,7 +1621,7 @@ impl ScriptEngine {
             globals
                 .set("__headers_remove", Func::from(move |k: String| {
                     if let Ok(mut r) = r.lock() {
-                        r.headers.remove(&k);
+                        if let Some(actual) = find_header_key(&r.headers, &k) { r.headers.remove(&actual); }
                     }
                 }))
                 .map_err(|e| e.to_string())?;

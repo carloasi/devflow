@@ -251,6 +251,29 @@ mod content_type_tests {
     }
 }
 
+/// Acha a chave de header já existente que bate com `key` ignorando
+/// maiúscula/minúscula (HTTP headers não diferenciam case; o resto do
+/// sistema — response_headers, buildRequestHeaders no TS — já normaliza
+/// assim, só pm.request.headers ficava comparando exato).
+pub(crate) fn find_header_key(headers: &HashMap<String, String>, key: &str) -> Option<String> {
+    headers.keys().find(|k| k.eq_ignore_ascii_case(key)).cloned()
+}
+
+#[cfg(test)]
+mod find_header_key_tests {
+    use super::find_header_key;
+    use std::collections::HashMap;
+
+    #[test]
+    fn matches_regardless_of_case() {
+        let mut headers = HashMap::new();
+        headers.insert("Authorization".to_string(), "Bearer x".to_string());
+        assert_eq!(find_header_key(&headers, "authorization"), Some("Authorization".to_string()));
+        assert_eq!(find_header_key(&headers, "AUTHORIZATION"), Some("Authorization".to_string()));
+        assert_eq!(find_header_key(&headers, "Content-Type"), None);
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ScriptRequest {
@@ -511,15 +534,14 @@ fn execute_script_backend(
 
         let unset_fn = Func::from(move |key: String| {
             // Guarda o valor ANTES de remover: depois do remove ele não
-            // existe mais em lugar nenhum pra ser mostrado.
-            let anterior = env_unset
-                .lock()
-                .ok()
-                .and_then(|mut env| env.remove(&key))
-                .unwrap_or_default();
-
-            if let Ok(mut ops) = unset_ops_record.lock() {
-                ops.push(VariableSetEntry { key, value: anterior, removed: true });
+            // existe mais em lugar nenhum pra ser mostrado. Só registra a
+            // operação quando removeu algo de verdade — unset de uma
+            // variável que não existia não é uma remoção pro relatório.
+            let removed = env_unset.lock().ok().and_then(|mut env| env.remove(&key));
+            if let Some(anterior) = removed {
+                if let Ok(mut ops) = unset_ops_record.lock() {
+                    ops.push(VariableSetEntry { key, value: anterior, removed: true });
+                }
             }
         });
 
@@ -567,25 +589,35 @@ fn execute_script_backend(
         // ── pm.request.headers: get/has/add/upsert/remove ────────────────
         let headers_get = Arc::clone(&shared_request);
         let headers_get_fn = Func::from(move |key: String| -> Option<String> {
-            headers_get.lock().ok().and_then(|r| r.headers.get(&key).cloned())
+            headers_get.lock().ok().and_then(|r| {
+                let actual = find_header_key(&r.headers, &key)?;
+                r.headers.get(&actual).cloned()
+            })
         });
         globals.set("__headers_get", headers_get_fn).map_err(|e| e.to_string())?;
 
         let headers_has = Arc::clone(&shared_request);
         let headers_has_fn = Func::from(move |key: String| -> bool {
-            headers_has.lock().map(|r| r.headers.contains_key(&key)).unwrap_or(false)
+            headers_has.lock().map(|r| find_header_key(&r.headers, &key).is_some()).unwrap_or(false)
         });
         globals.set("__headers_has", headers_has_fn).map_err(|e| e.to_string())?;
 
         let headers_set = Arc::clone(&shared_request);
         let headers_set_fn = Func::from(move |key: String, value: String| {
-            if let Ok(mut r) = headers_set.lock() { r.headers.insert(key, value); }
+            if let Ok(mut r) = headers_set.lock() {
+                // Mesma chave (ignorando case) já existe: atualiza ela, sem
+                // criar uma segunda entrada com outra capitalização.
+                let actual = find_header_key(&r.headers, &key).unwrap_or(key);
+                r.headers.insert(actual, value);
+            }
         });
         globals.set("__headers_set", headers_set_fn).map_err(|e| e.to_string())?;
 
         let headers_remove = Arc::clone(&shared_request);
         let headers_remove_fn = Func::from(move |key: String| {
-            if let Ok(mut r) = headers_remove.lock() { r.headers.remove(&key); }
+            if let Ok(mut r) = headers_remove.lock() {
+                if let Some(actual) = find_header_key(&r.headers, &key) { r.headers.remove(&actual); }
+            }
         });
         globals.set("__headers_remove", headers_remove_fn).map_err(|e| e.to_string())?;
 
