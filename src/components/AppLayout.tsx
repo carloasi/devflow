@@ -24,6 +24,7 @@ import { getMonacoThemeName, registerDevflowMonacoThemes } from '@/lib/monacoThe
 import {  ResizableHandle,  ResizablePanel,  ResizablePanelGroup} from "@/components/ui/resizable";
 import { useGroupRef } from "react-resizable-panels";
 import Sidebar from "@/components/collection-tree/Sidebar";
+import { QuickSwitcher } from "@/components/QuickSwitcher";
 import { addNode, removeNode, renameNode, findNodeById, findParentId, findPathToItem, patchNode, pasteNodesBeside, backfillExampleRequests, collectStarMarks, applyStarMarks, findRequestsByName, partitionExisting, setRequestScript, setRequestUrl, type NamedMatch } from "@/components/collection-tree/utils/tree.utils";
 import { useAppZoom } from '@/lib/useAppZoom';
 import type { SnippetRequest } from '@/lib/codeSnippets';
@@ -1301,6 +1302,9 @@ export default function AppLayout() {
   // segredos (Settings → Security), que não tem acesso nenhum ao estado
   // interno do CollectionTree. Repassado como prop (ver focusRequest lá).
   const [focusRequest, setFocusRequest] = useState<{ id: string; nonce: number } | null>(null);
+  // Ctrl+K: achar qualquer request/pasta/example do workspace sem precisar
+  // abrir pasta por pasta na árvore (ver QuickSwitcher).
+  const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
   const [selectedWorkspace, setSelectedWorkspace] = useState<string>("");
   const selectedWorkspaceRef = useRef(selectedWorkspace); 
 
@@ -2420,6 +2424,23 @@ useEffect(() => {
   window.addEventListener('keydown', handleKeyDown);
   return () => window.removeEventListener('keydown', handleKeyDown);
 }, [handleUndo, handleRedo]);
+
+// Ctrl+K / Cmd+K: abre o quick switcher (ver QuickSwitcher). Funciona até
+// com foco num campo de texto (igual o Ctrl+K de outros apps), menos dentro
+// do Monaco — lá "Ctrl+K" já é o prefixo dos atalhos dele (comentar linha,
+// por exemplo), e interceptar aqui antes quebraria esse combo.
+useEffect(() => {
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'k') return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest?.('.monaco-editor')) return;
+    if (document.querySelector('[data-blocking-overlay]')) return;
+    e.preventDefault();
+    setQuickSwitcherOpen(true);
+  };
+  window.addEventListener('keydown', onKeyDown);
+  return () => window.removeEventListener('keydown', onKeyDown);
+}, []);
 
 const updateActiveTab = useCallback((updates: Partial<Tab>) => {
   if (!activeTabId) return;
@@ -8676,6 +8697,13 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
   onAskAiAboutScript={handleAskAiAboutScript}
 />
 <LoadTestPanel item={loadTestItem} open={!!loadTestItem} onClose={() => setLoadTestItem(null)} />
+{quickSwitcherOpen && (
+  <QuickSwitcher
+    items={collections}
+    onClose={() => setQuickSwitcherOpen(false)}
+    onSelect={item => handleJumpToItem(item.id)}
+  />
+)}
 
       {pendingClose && (
         <div
