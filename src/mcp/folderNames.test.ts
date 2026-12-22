@@ -77,6 +77,44 @@ describe('pasta com nome repetido no mesmo lugar é recusada', () => {
     expect(((await executeMcpTool('create_folder', { name: 'Flow 10 - Outro', parentFolderId: 'root' }, ctx)) as any).ok).toBe(true);
     expect(((await executeMcpTool('create_folder', { name: 'Flow 09 - Reserva paga', parentFolderId: 'f9' }, ctx)) as any).ok).toBe(true);
   });
+
+  it('name com "/" cria pasta aninhada (mkdir -p): cria os níveis que faltam, reaproveita os que já existem', async () => {
+    const ctx = ctxOf();
+    const out: any = await executeMcpTool('create_folder', { name: 'Sub A / Sub B / Sub C', parentFolderId: 'root' }, ctx);
+    expect(out.ok).toBe(true);
+    expect(out.name).toBe('Sub C');
+    expect(out.parent).toBe('Sub B');
+    // 3 chamadas: "Sub A", "Sub B" (criadas no caminho) e "Sub C" (a folha).
+    expect(ctx.addCollectionItem).toHaveBeenCalledTimes(3);
+
+    // De novo, mas com "Sub A" já existindo no mesmo lugar (criada na chamada
+    // acima, só que addCollectionItem é mock e não grava — simula reusando a
+    // mesma pasta "f9", que já existe de verdade na árvore de teste).
+    const ctx2 = ctxOf();
+    const out2: any = await executeMcpTool('create_folder', { name: 'Flow 09 - Reserva paga / Sub X', parentFolderId: 'root' }, ctx2);
+    expect(out2.ok).toBe(true);
+    expect(out2.parent).toBe('Flow 09 - Reserva paga');
+    // Só 1 chamada: "Flow 09 - Reserva paga" (f9) já existia, reaproveitada —
+    // só "Sub X" é criada de verdade.
+    expect(ctx2.addCollectionItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('name aninhado com o último segmento repetido continua recusando (mesma regra de sempre)', async () => {
+    const nested: CollectionItem[] = [
+      { id: 'root', name: 'Root', type: 'folder', item: [
+        { id: 'a', name: 'A', type: 'folder', item: [
+          { id: 'b', name: 'B', type: 'folder', item: [] },
+        ] },
+      ] } as CollectionItem,
+    ];
+    const ctx: McpContext = { ...ctxOf(), collections: nested };
+    // "A" já existe (reaproveitada); "B" também já existe DENTRO dela — o
+    // último segmento segue a mesma regra de sempre, não cria duplicata.
+    await expect(
+      executeMcpTool('create_folder', { name: 'A / B', parentFolderId: 'root' }, ctx)
+    ).rejects.toThrow(/already exists in "A" \(id: b/);
+    expect(ctx.addCollectionItem).not.toHaveBeenCalled();
+  });
 });
 
 describe('passo idêntico repetido (retry depois de TIMEOUT) é recusado', () => {

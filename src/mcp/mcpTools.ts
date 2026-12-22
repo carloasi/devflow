@@ -503,16 +503,21 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'create_folder',
     description:
-      'Create a folder. Without parentFolderId it becomes a new top-level collection. A folder is also a flow: run_collection and run_load_test run its requests in tree order. Saves locally only — push to GitHub stays a manual action in the app. Returns the new folder id.',
+      'Create a folder. Without parentFolderId it becomes a new top-level collection. A folder is also a flow: run_collection and run_load_test run its requests in tree order. ' +
+      'name may be a "/"-separated path ("Sub A / Sub B") to create nested folders in one call: every segment except the last is reused if it already exists there (only the last must be new, like mkdir -p). ' +
+      'Saves locally only — push to GitHub stays a manual action in the app. Returns the new folder id.',
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Folder name, e.g. "Booking Flow".' },
+        name: {
+          type: 'string',
+          description: 'Folder name, e.g. "Booking Flow". Use "/" to nest several levels at once, e.g. "Booking Flow / Payments".',
+        },
         parentFolderId: {
           type: 'string',
           description: 'Parent folder id or full path (as in list_folders). Omit to create a top-level collection.',
         },
-        description: { type: 'string', description: FOLDER_DOCS_HELP },
+        description: { type: 'string', description: `${FOLDER_DOCS_HELP} Applies only to the last folder of a nested "name" path.` },
       },
       required: ['name'],
     },
@@ -3399,10 +3404,29 @@ async function runTool(
     }
 
     case 'create_folder': {
-      const name = String(args.name ?? '').trim();
-      if (!name) throw new Error('name is required.');
+      // "A / B / C": cada segmento antes do último é reaproveitado se já
+      // existir ali (mkdir -p) — só o último precisa ser novo, mesma regra
+      // de assertFreeFolderName que já valia pra um nome só.
+      const segments = String(args.name ?? '')
+        .split('/')
+        .map(s => s.trim())
+        .filter(Boolean);
+      if (segments.length === 0) throw new Error('name is required.');
 
-      const parent = args.parentFolderId ? resolveTargetFolder(ctx, String(args.parentFolderId)) : null;
+      let parent: CollectionItem | null = args.parentFolderId ? resolveTargetFolder(ctx, String(args.parentFolderId)) : null;
+      for (const seg of segments.slice(0, -1)) {
+        const siblings = parent ? parent.item ?? [] : ctx.collections;
+        const existing = siblings.find(it => it.type === 'folder' && it.name.trim().toLowerCase() === seg.toLowerCase());
+        if (existing) {
+          parent = existing;
+          continue;
+        }
+        const mid: CollectionItem = { id: crypto.randomUUID(), name: seg, type: 'folder', item: [] };
+        await ctx.addCollectionItem(parent?.id ?? null, mid);
+        parent = mid;
+      }
+
+      const name = segments[segments.length - 1];
       assertFreeFolderName(ctx, parent, name);
       const node: CollectionItem = { id: crypto.randomUUID(), name, type: 'folder', item: [], ...folderDocs(args?.description) };
 
