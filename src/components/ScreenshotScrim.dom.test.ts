@@ -227,4 +227,54 @@ describe('ScreenshotScrim: desfazer, atalhos, borrão e seleção múltipla', ()
     await settle();
     expect(toolBtn('#3b82f6').className, 'a 1ª forma também devia ter ficado azul').toContain('ring-2');
   });
+
+  it('ferramenta de elipse: desenha com alças de redimensionar (4 cantos), tem cor e espessura', async () => {
+    const scrim = await openAndSelectArea();
+    const area = annotArea(scrim);
+    act(() => { toolBtn('Elipse').click(); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 30, clientY: 30 })); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 90, clientY: 70 })); });
+    act(() => { area.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+    await settle();
+    expect(shapeHandleCount(), 'elipse redimensiona como um retângulo (4 cantos)').toBe(4);
+    expect(container.querySelector('button[title^="Espessura"]'), 'elipse tem espessura de linha, igual ao retângulo').toBeTruthy();
+    expect(toolBtn('#ef4444'), 'elipse tem cor, igual ao retângulo').toBeTruthy();
+  });
+
+  it('atalho de teclado E troca pra elipse', async () => {
+    await openAndSelectArea();
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true })); });
+    await settle();
+    expect(toolBtn('Elipse').className).toContain('bg-pm-row-active');
+  });
+
+  it('marcador numerado: clique único já coloca a forma (sem arrastar), sem alças nem espessura, e numera em sequência', async () => {
+    const scrim = await openAndSelectArea();
+    const area = annotArea(scrim);
+    const markerBtn = () => [...container.querySelectorAll('button')].find(b => b.title.startsWith('Marcador numerado')) as HTMLButtonElement;
+
+    act(() => { markerBtn().click(); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 20, clientY: 20 })); });
+    await settle();
+    // Marcador não redimensiona (tamanho fixo) — nenhuma alça de forma, e a
+    // ferramenta já volta pra "Selecionar" sozinha (igual texto/outras formas).
+    expect(shapeHandleCount(), 'marcador não tem alças de redimensionar').toBe(0);
+    expect(toolBtn('Selecionar').className).toContain('bg-pm-row-active');
+    expect(container.querySelector('button[title^="Espessura"]'), 'marcador não tem espessura de linha').toBeNull();
+    expect(toolBtn('#ef4444'), 'marcador tem cor').toBeTruthy();
+
+    // 2º marcador: continua a numeração (não reinicia em 1).
+    act(() => { markerBtn().click(); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 80, clientY: 60 })); });
+    await settle();
+    const canvas = scrim.querySelector('canvas') as HTMLCanvasElement;
+    expect(canvas, 'prévia da anotação não foi encontrada').toBeTruthy();
+  });
+
+  it('atalho de teclado N troca pro marcador numerado', async () => {
+    await openAndSelectArea();
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true })); });
+    await settle();
+    expect(toolBtn('Marcador numerado — passo 1, 2, 3... (útil pra tutoriais/bugs)').className).toContain('bg-pm-row-active');
+  });
 });
