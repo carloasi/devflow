@@ -2,6 +2,7 @@
 
 import { X } from 'lucide-react'
 import { useTheme } from '../ThemeContext'
+import { useSkin } from '../SkinContext'
 import { ThemePreviewCard } from './ThemePreviewCard'
 
 interface Props {
@@ -11,6 +12,7 @@ interface Props {
 
 export function ThemesModal({ open, onClose }: Props) {
   const { themeId, syncWithSystem, setThemeId, setSyncWithSystem, themes } = useTheme()
+  const { skinId, setSkinId, skins } = useSkin()
 
   if (!open) return null
 
@@ -88,6 +90,29 @@ export function ThemesModal({ open, onClose }: Props) {
               onSelect={() => setThemeId(theme.id)}
             />
           ))}
+        </div>
+
+        {/* Skin: diferente de tema (THEMES acima) — muda a decoração visual
+            (cantos, bordas, fonte) por cima dos mesmos componentes, não só a
+            cor. 'default' não carrega CSS nenhum, então volta ao visual de
+            sempre sem qualquer lógica extra de "restaurar". */}
+        <div className="px-5 pb-5 pt-2 border-t border-pm-border">
+          <span className="text-[11.5px] font-medium text-pm-text-muted">Skin</span>
+          <div className="mt-2 grid grid-cols-2 gap-3">
+            {skins.map((skin) => (
+              <button
+                key={skin.id}
+                type="button"
+                onClick={() => setSkinId(skin.id)}
+                className={`text-left rounded-md border p-3 cursor-pointer transition-colors ${
+                  skinId === skin.id ? 'border-[#2f67cc] bg-[#2f67cc]/10' : 'border-pm-border hover:bg-pm-hover'
+                }`}
+              >
+                <div className="text-[13px] font-medium text-pm-text">{skin.name}</div>
+                <div className="text-[11px] text-pm-text-muted mt-0.5">{skin.description}</div>
+              </button>
+            ))}
+          </div>
         </div>
       </div>
     </div>

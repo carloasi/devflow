@@ -1,0 +1,4 @@
+/* Skin Cyberpunk — tudo aqui é escopado em [data-skin='cyberpunk'], então
+   não tem efeito nenhum quando o skin é 'default' (atributo ausente).
+   Fase 1 (infraestrutura) só cria o arquivo; a decoração visual (cantos
+   chanfrados, bordas tipo mira, fonte tech) entra nas próximas fases. */

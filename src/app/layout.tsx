@@ -4,6 +4,7 @@ import { Inter } from "next/font/google";
 import "./globals.css";
 import { EnvironmentProvider } from "@/components/EnvironmentContext";
 import { ThemeProvider } from "@/components/ThemeContext";
+import { SkinProvider } from "@/components/SkinContext";
 import { AppUpdateGate } from "@/components/AppUpdateGate";
 import { ErrorLogger } from "@/components/ErrorLogger";
 import { Toaster } from 'sonner';
@@ -29,6 +30,19 @@ const themeInitScript = `
       theme = stored;
     }
     document.documentElement.setAttribute('data-theme', theme);
+  } catch (e) {}
+})();
+`;
+
+// Mesma ideia do themeInitScript acima, pro skin — evita que a UI nasça no
+// visual default e só troque pro skin salvo depois que o React hidratar.
+const skinInitScript = `
+(function() {
+  try {
+    var skin = localStorage.getItem('devflow_skin_id');
+    if (skin && skin !== 'default') {
+      document.documentElement.setAttribute('data-skin', skin);
+    }
   } catch (e) {}
 })();
 `;
@@ -71,6 +85,7 @@ export default function RootLayout({
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+        <script dangerouslySetInnerHTML={{ __html: skinInitScript }} />
       </head>
       <body className={`${inter.className} overflow-hidden`}>
         <ErrorLogger />
@@ -80,14 +95,16 @@ export default function RootLayout({
           {/* 2. Área de Conteúdo Principal (Direita) */}
           <main className="flex-1 flex flex-col h-full overflow-hidden">
             <ThemeProvider>
-              <EnvironmentProvider>
-                <AppUpdateGate>
-                  {children}
-                </AppUpdateGate>
-                <Toaster theme="dark" position="bottom-right" richColors closeButton />
-                {/* "Ver diferença" dos avisos de merge (lib/sync/mergeDiffStore). */}
-                <MergeDiffHost />
-              </EnvironmentProvider>
+              <SkinProvider>
+                <EnvironmentProvider>
+                  <AppUpdateGate>
+                    {children}
+                  </AppUpdateGate>
+                  <Toaster theme="dark" position="bottom-right" richColors closeButton />
+                  {/* "Ver diferença" dos avisos de merge (lib/sync/mergeDiffStore). */}
+                  <MergeDiffHost />
+                </EnvironmentProvider>
+              </SkinProvider>
             </ThemeProvider>
           </main>
 
