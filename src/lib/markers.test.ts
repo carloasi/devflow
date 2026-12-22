@@ -239,6 +239,14 @@ describe('markers > filtro', () => {
     expect(items[0].item![0].item!.map(i => i.id)).toEqual(['r1', 'r2']);
   });
 
+  it('pasta marcada + um filho revelado (recém-colado) continua trazendo os dois', () => {
+    // Bug: colar (ou criar) um item sem o marcador dentro de uma pasta que
+    // tem o marcador (não os filhos) fazia o resto da pasta sumir — o filho
+    // "revelado" batendo trocava a subárvore inteira pelos filhos filtrados.
+    const items = filterTreeByMarkers(applyMarker(tree(), ['f1'], 'm1'), ['m1'], 'any', new Set(['r1']));
+    expect(items[0].item![0].item!.map(i => i.id)).toEqual(['r1', 'r2']);
+  });
+
   it('modo any junta, modo all exige os dois', () => {
     let items = applyMarker(tree(), ['r1'], 'm1');
     items = applyMarker(items, ['r3'], 'm2');

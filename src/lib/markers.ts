@@ -371,9 +371,14 @@ export function filterTreeByMarkers(
   const walkFilter = (list: CollectionItem[]): CollectionItem[] =>
     list
       .map(item => {
+        // O próprio nó bate (ou foi revelado) PRIMEIRO: senão, marcar uma
+        // pasta e colar/criar um item sem o marcador dentro dela fazia o
+        // resto do que já tinha o marcador (mas não o próprio marcador da
+        // pasta) sumir — virava "só o recém-criado", porque um filho batendo
+        // trocava a subárvore inteira pelos filhos filtrados.
+        if (keepIds?.has(item.id) || nodeMatchesMarkers(item, markerIds, mode)) return item;
         const children = item.item ? walkFilter(item.item) : [];
         if (children.length > 0) return { ...item, item: children };
-        if (keepIds?.has(item.id) || nodeMatchesMarkers(item, markerIds, mode)) return item;
         return null;
       })
       .filter((item): item is CollectionItem => item !== null);
