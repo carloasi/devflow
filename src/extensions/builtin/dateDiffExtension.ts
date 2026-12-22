@@ -35,6 +35,10 @@ const DATE_DIFF_HTML = `
   body.open #panel { display: block; }
 
   #bar { height: 22px; display: flex; align-items: center; justify-content: flex-end; }
+  /* Painel aberto: o rodapé inteiro ganha o mesmo destaque que só o botão do
+     relógio tinha antes — senão a hora ficava num "pill" de cor diferente
+     do resto da faixa, destoando. */
+  body.open #bar { background: var(--color-pm-row-active); }
   #trigger {
     display: inline-flex; align-items: center; gap: 4px;
     height: 22px; padding: 0 8px; border: 0; background: transparent;
@@ -43,7 +47,7 @@ const DATE_DIFF_HTML = `
     font-variant-numeric: tabular-nums;
   }
   #trigger:hover { background: var(--color-pm-hover); color: var(--color-pm-text-secondary); }
-  body.open #trigger { background: var(--color-pm-row-active); color: var(--color-pm-text); }
+  body.open #trigger { color: var(--color-pm-text); }
 
   .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
   .title {
