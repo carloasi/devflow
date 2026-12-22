@@ -8047,22 +8047,24 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
           <ResizablePanel id="main-panel" defaultSize={80}>
             <div className="flex flex-col h-full overflow-hidden bg-pm-bg">
 
-          <TabBar
-            tabs={tabs}
-            activeTabId={activeTabId}
-            onTabClick={setActiveTabId}
-            onTabClose={handleCloseTab}
-            onTabsReorder={setTabs}
-            onNewTab={handleNewTab}
-            onCloseOthers={handleCloseOthers}
-            onCloseToRight={handleCloseToRight}
-            onCloseAll={handleCloseAllTabs}
-            currentSessionId={currentSessionId}
-            onUpdateCurrentSession={handleUpdateCurrentSession}
-            groups={liveTabGroups}
-            onGroupsChange={setTabGroups}
-            onAddAllTabsToFlow={handleAddAllTabsToFlow}
-          />
+          <div id="tab-bar">
+            <TabBar
+              tabs={tabs}
+              activeTabId={activeTabId}
+              onTabClick={setActiveTabId}
+              onTabClose={handleCloseTab}
+              onTabsReorder={setTabs}
+              onNewTab={handleNewTab}
+              onCloseOthers={handleCloseOthers}
+              onCloseToRight={handleCloseToRight}
+              onCloseAll={handleCloseAllTabs}
+              currentSessionId={currentSessionId}
+              onUpdateCurrentSession={handleUpdateCurrentSession}
+              groups={liveTabGroups}
+              onGroupsChange={setTabGroups}
+              onAddAllTabsToFlow={handleAddAllTabsToFlow}
+            />
+          </div>
 
               {activeTab ? (
                 // data-request-area: onde Ctrl+Enter e Ctrl+Z são da request

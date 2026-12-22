@@ -1,4 +1,42 @@
 /* Skin Cyberpunk — tudo aqui é escopado em [data-skin='cyberpunk'], então
    não tem efeito nenhum quando o skin é 'default' (atributo ausente).
-   Fase 1 (infraestrutura) só cria o arquivo; a decoração visual (cantos
-   chanfrados, bordas tipo mira, fonte tech) entra nas próximas fases. */
+   A cor coral é fixa (igual ao mockup "Arasaka"), independente do tema de
+   cor escolhido — o skin é um visual próprio, não depende do tema. */
+
+/* Fase 2: fonte tech em todo o app. #app-root (não <body>) é quem carrega
+   a classe utilitária font-sans de verdade (ver AppLayout.tsx), então é
+   nele que a fonte precisa ser trocada pra herdar pros filhos. */
+[data-skin='cyberpunk'] #app-root {
+  font-family: var(--font-share-tech-mono), monospace;
+}
+
+/* Fase 2: borda coral nos painéis principais. !important é necessário
+   porque a lib react-resizable-panels (ResizablePanel) seta border:none
+   via style inline no próprio elemento — inline sempre vence CSS comum,
+   não é um problema de especificidade do seletor. */
+:is(
+  [data-skin='cyberpunk'] #sidebar-panel,
+  [data-skin='cyberpunk'] #tab-bar,
+  [data-skin='cyberpunk'] #request-panel,
+  [data-skin='cyberpunk'] #response-panel,
+  [data-skin='cyberpunk'] #empty-request-panel,
+  [data-skin='cyberpunk'] #empty-response-panel
+) {
+  border: 1px solid rgba(240, 90, 90, 0.4) !important;
+}
+
+/* Cantos chanfrados (clip-path) só em painéis cujos menus/dropdowns são
+   renderizados em portal (document.body) — TabBar e os paineis de
+   request/response usam Radix DropdownMenu ou createPortal, então um
+   clip-path no painel não corta esses menus. A sidebar fica de fora: o
+   menu de contexto da árvore (TreeContextMenu) NÃO usa portal, e um
+   clip-path ali cortaria o menu quando ele ultrapassasse o canto. */
+:is(
+  [data-skin='cyberpunk'] #tab-bar,
+  [data-skin='cyberpunk'] #request-panel,
+  [data-skin='cyberpunk'] #response-panel,
+  [data-skin='cyberpunk'] #empty-request-panel,
+  [data-skin='cyberpunk'] #empty-response-panel
+) {
+  clip-path: polygon(0 0, calc(100% - 11px) 0, 100% 11px, 100% 100%, 11px 100%, 0 calc(100% - 11px));
+}
