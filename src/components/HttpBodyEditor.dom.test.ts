@@ -11,7 +11,11 @@ const fake = vi.hoisted(() => ({
   selected: false,
   edits: [] as string[],
   up: (() => {}) as (e: unknown) => void,
-  command: () => {},
+  // Uma entrada por addCommand, na ordem em que o componente os registra
+  // (hoje: Ctrl+Espaço, depois Ctrl+Enter) — sobrescrever um "command" só
+  // (como antes) perderia o primeiro quando o componente ganhasse um 2º atalho.
+  commands: [] as Array<() => void>,
+  domNode: null as HTMLElement | null,
 }));
 const toastError = vi.hoisted(() => vi.fn());
 vi.mock('sonner', () => ({ toast: { error: toastError } }));
@@ -37,9 +41,9 @@ vi.mock('@monaco-editor/react', () => ({
           ? { isEmpty: () => false, startLineNumber: 1, startColumn: 1, getStartPosition: () => at(0), getEndPosition: () => at(fake.text.length) }
           : null,
         getPosition: () => at(0),
-        getDomNode: () => null,
+        getDomNode: () => fake.domNode,
         onMouseUp: (fn: typeof fake.up) => { fake.up = fn; },
-        addCommand: (_key: unknown, fn: () => void) => { fake.command = fn; },
+        addCommand: (_key: unknown, fn: () => void) => { fake.commands.push(fn); },
         executeEdits: (_source: string, edits: { text: string }[]) => { fake.edits.push(edits[0].text); },
         createDecorationsCollection: () => ({ set() {} }),
       };
@@ -67,7 +71,7 @@ const Grab = () => {
 let root: Root;
 const v = (key: string, value: string, enabled = true): EnvironmentValue => ({ id: key, key, value, enabled, type: 'default' });
 const open = async (text: string, values: EnvironmentValue[], selected = false) => {
-  Object.assign(fake, { text, selected, edits: [] });
+  Object.assign(fake, { text, selected, edits: [], commands: [], domNode: document.createElement('div') });
   toastError.mockClear();
   const host = document.createElement('div');
   document.body.append(host);
@@ -133,15 +137,29 @@ describe('HttpBodyEditor — valor da variável no popover', () => {
 describe('HttpBodyEditor — Ctrl+Espaço com seleção', () => {
   it('um par vira variável', async () => {
     await open('"a": 1', [], true);
-    await act(async () => fake.command());
+    await act(async () => fake.commands[0]());
     expect(fake.edits).toEqual(['"a": {{a}}']);
     expect(values()).toEqual([['a', '1', true]]);
   });
   it('duas propriedades: avisa e não toca em nada', async () => {
     await open('"a": 1, "b": 2', [], true);
-    await act(async () => fake.command());
+    await act(async () => fake.commands[0]());
     expect(fake.edits).toEqual([]);
     expect(values()).toEqual([]);
     expect(toastError).toHaveBeenCalled();
+  });
+});
+
+describe('HttpBodyEditor — Ctrl+Enter', () => {
+  it('não pula linha: dispara um keydown Ctrl+Enter de verdade a partir do editor, em vez do "Insert Line Below" padrão do Monaco', async () => {
+    await open('{"a":1}', []);
+    let seen: KeyboardEvent | null = null;
+    fake.domNode!.addEventListener('keydown', e => { seen = e as KeyboardEvent; });
+    // commands[1]: o 2º addCommand do componente (Ctrl+Espaço é o 1º).
+    await act(async () => fake.commands[1]());
+    expect(seen).not.toBeNull();
+    expect(seen!.key).toBe('Enter');
+    expect(seen!.ctrlKey).toBe(true);
+    expect(seen!.bubbles).toBe(true);
   });
 });

@@ -1154,6 +1154,23 @@ export default function HttpBodyEditor({
       }
     );
 
+    // Ctrl+Enter (Cmd+Enter no macOS): o Monaco liga isso por padrão a
+    // "Insert Line Below" (editor.action.insertLineAfter) e não deixa o
+    // evento chegar à janela — o Ctrl+Enter de Send (AppLayout) nunca
+    // disparava escrevendo no body, só pulava linha. Sobrescreve o atalho
+    // pra, em vez de inserir linha, disparar um Ctrl+Enter "de verdade" a
+    // partir do próprio editor: sobe pela árvore (inclui o
+    // [data-request-area] que o listener do AppLayout usa pra saber que é
+    // da request aberta) e aciona Send/Cancel do mesmo jeito que fora do body.
+    editorInstance.addCommand(
+      monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Enter,
+      () => {
+        editorInstance.getDomNode()?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, metaKey: true, bubbles: true })
+        );
+      }
+    );
+
     updateDecorationsRef.current();
   };
 
