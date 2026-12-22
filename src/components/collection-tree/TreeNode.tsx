@@ -1,12 +1,13 @@
 'use client'
 
 import React, { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronRight, FileText, Folder, FolderOpen, FolderPlus, Layers, Plus, Star } from 'lucide-react'
+import { ChevronRight, FileText, Folder, FolderOpen, FolderPlus, Layers, Plus, Search, Star } from 'lucide-react'
 import { CollectionItem } from '@/app/types/CollectionItem'
 import type { Marker } from '@/lib/markers'
 import { MarkerGlyph } from './MarkerGlyph'
 import { methodMeta } from './methodMeta'
 import { foldedMatches } from './utils/foldText'
+import { docMatchOf } from './utils/tree.utils'
 import { TreeActionMenu, type ActionMenuView } from './TreeActionMenu'
 import { useSortable } from '@dnd-kit/sortable'
 import type { DropIndicator } from './CollectionTree'
@@ -294,6 +295,9 @@ export const TreeNode = memo(function TreeNode({
   // requests.
   const isCollection = isFolder && depth === 0
   const collectionDot = !!isPendingPush && !editing
+  // Busca achou pela doc, não pelo nome (que já aparece destacado): mostra
+  // onde, senão o item aparecia filtrado sem explicação nenhuma na tela.
+  const docMatch = searchTokens?.length ? docMatchOf(item, searchTokens) : null
   // Com a busca ativa, "achadas / total": só o número filtrado parecia a
   // collection ter encolhido.
   const countLabel =
@@ -746,6 +750,12 @@ export const TreeNode = memo(function TreeNode({
             >
               {highlightName(item.name, searchTokens)}
             </button>
+          )}
+
+          {docMatch && (
+            <span data-tree-doc-match title={`Found in the docs: "${docMatch}"`} className="ml-1 flex shrink-0 items-center text-[#74b3ff]">
+              <Search size={11} />
+            </span>
           )}
 
           {/* "Não enviado" da collection ao lado do nome: na borda direita,

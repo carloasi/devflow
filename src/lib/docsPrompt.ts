@@ -49,7 +49,7 @@ export function buildDocsPrompt(input: DocsPromptInput): string {
   return lines.filter(Boolean).join('\n');
 }
 
-const plainLine = (raw: string) =>
+export const plainLine = (raw: string) =>
   raw
     .replace(/^\s{0,3}(#{1,6}\s+|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+|>\s?)+/, '')
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, '')

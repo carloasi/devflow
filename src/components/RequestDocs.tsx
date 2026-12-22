@@ -4,8 +4,8 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 import dynamic from 'next/dynamic';
 import type { OnMount } from '@monaco-editor/react';
 import {
-  AlignLeft, Bold, Check, Code, Columns2, Eye, Heading1, Heading2, Heading3, Italic, LayoutTemplate, Link, List,
-  ListChecks, ListOrdered, Loader2, Minus, PenLine, Pencil, Sparkles, SquareCode, Strikethrough, Table,
+  AlignLeft, Bold, Check, ChevronDown, ChevronUp, Code, Columns2, Eye, Heading1, Heading2, Heading3, Italic, LayoutTemplate, Link, List,
+  ListChecks, ListOrdered, Loader2, Minus, PenLine, Pencil, Search, Sparkles, SquareCode, Strikethrough, Table,
   TextQuote, Undo2, X, FileText,
 } from 'lucide-react';
 import { cancelGeneration, generateWithClaude, isClaudeMissing, unwrapMarkdown } from '@/claude/generateText';
@@ -162,6 +162,22 @@ export function RequestDocs({ value, onChange, aiPrompt, onOpenAiPanel, template
   const [splitPct, setSplitPct] = useState(readSplit);
   const [dragging, setDragging] = useState(false);
   const splitBoxRef = useRef<HTMLDivElement | null>(null);
+
+  // Busca dentro da doc, na leitura (sem "Find in page" nativo no WebView2
+  // do Tauri, Ctrl+F não fazia nada). `null` = fechada.
+  const [docSearch, setDocSearch] = useState<{ query: string; active: number } | null>(null);
+  const [docMatchCount, setDocMatchCount] = useState(0);
+  const docSearchInputRef = useRef<HTMLInputElement>(null);
+  const openDocSearch = () => setDocSearch(prev => prev ?? { query: '', active: 0 });
+  const closeDocSearch = () => setDocSearch(null);
+  const stepDocMatch = (dir: 1 | -1) => {
+    if (!docMatchCount) return;
+    setDocSearch(prev => (prev ? { ...prev, active: (prev.active + dir + docMatchCount) % docMatchCount } : prev));
+  };
+  const searchOpen = docSearch !== null;
+  useEffect(() => {
+    if (searchOpen) docSearchInputRef.current?.focus();
+  }, [searchOpen]);
 
   const resizeSplit = (pct: number) => {
     const next = clampSplit(pct);
@@ -345,6 +361,7 @@ export function RequestDocs({ value, onChange, aiPrompt, onOpenAiPanel, template
     setStartedWith(value);
     if (view === 'preview') setView('write');
     setEditing(true);
+    closeDocSearch();
   };
   const finish = () => {
     editorRef.current = null;
@@ -475,6 +492,19 @@ export function RequestDocs({ value, onChange, aiPrompt, onOpenAiPanel, template
 
   const empty = !value.trim();
   const edited = value !== startedWith;
+
+  // Ctrl+F abre a busca — só na leitura: editando, o Monaco já tem a própria.
+  useEffect(() => {
+    if (editing || empty) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        openDocSearch();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editing, empty]);
 
   if (editing) {
     const viewButton = (mode: ViewMode, label: string, icon: ReactNode) => (
@@ -691,39 +721,104 @@ export function RequestDocs({ value, onChange, aiPrompt, onOpenAiPanel, template
   // edição abre só pelo botão Edit.
 
   const words = wordCount(value);
+  // Clampado aqui (não num effect): a doc pode mudar por fora (sync/MCP)
+  // enquanto a busca está aberta e encolher a quantidade de matches.
+  const activeMatch = docMatchCount ? Math.min(docSearch?.active ?? 0, docMatchCount - 1) : 0;
   return (
     <div className="flex h-full flex-col">
       <div className="flex shrink-0 items-center gap-2 border-b border-pm-border px-4 py-1.5">
-        <AlignLeft size={13} className="text-pm-text-muted" />
-        <span className="text-[11.5px] font-medium text-pm-text-secondary">Documentation</span>
-        <span className="text-[10.5px] tabular-nums text-pm-text-muted">
-          · {words} {words === 1 ? 'word' : 'words'} · {Math.max(1, Math.round(words / 200))} min read
-        </span>
-        <div className="ml-auto flex items-center gap-1.5">
-          {aiPrompt && (
+        {docSearch ? (
+          <>
+            <Search size={13} className="shrink-0 text-pm-text-muted" />
+            <input
+              ref={docSearchInputRef}
+              value={docSearch.query}
+              onChange={e => setDocSearch({ query: e.target.value, active: 0 })}
+              onKeyDown={e => {
+                if (e.key === 'Escape') { e.preventDefault(); closeDocSearch(); }
+                else if (e.key === 'Enter') { e.preventDefault(); stepDocMatch(e.shiftKey ? -1 : 1); }
+              }}
+              placeholder="Search in this doc…"
+              aria-label="Search in this doc"
+              className="h-6 min-w-0 flex-1 bg-transparent text-[12px] text-pm-text outline-none placeholder:text-pm-text-muted"
+            />
+            <span className="shrink-0 whitespace-nowrap text-[10.5px] tabular-nums text-pm-text-muted">
+              {docMatchCount ? `${activeMatch + 1}/${docMatchCount}` : docSearch.query ? '0/0' : ''}
+            </span>
             <button
               type="button"
-              onClick={() => void writeWithAi()}
-              disabled={ai.kind === 'generating'}
-              title="Claude reviews and completes these docs — you see the draft before anything changes"
-              className="flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-pm-text-muted hover:bg-pm-hover hover:text-pm-text disabled:opacity-50 cursor-pointer"
+              onClick={() => stepDocMatch(-1)}
+              disabled={!docMatchCount}
+              title="Previous match (Shift+Enter)"
+              className="flex size-6 shrink-0 items-center justify-center rounded-md text-pm-text-muted hover:bg-pm-hover hover:text-pm-text disabled:opacity-35 cursor-pointer"
             >
-              <Sparkles size={11} className="text-[#f26b3a]" /> AI
+              <ChevronUp size={13} />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={startEditing}
-            className="flex h-6 items-center gap-1 rounded-md border border-pm-border px-2 text-[11px] text-pm-text-secondary hover:bg-pm-hover hover:text-pm-text cursor-pointer"
-          >
-            <Pencil size={11} /> Edit
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => stepDocMatch(1)}
+              disabled={!docMatchCount}
+              title="Next match (Enter)"
+              className="flex size-6 shrink-0 items-center justify-center rounded-md text-pm-text-muted hover:bg-pm-hover hover:text-pm-text disabled:opacity-35 cursor-pointer"
+            >
+              <ChevronDown size={13} />
+            </button>
+            <button
+              type="button"
+              onClick={closeDocSearch}
+              title="Close search (Esc)"
+              className="flex size-6 shrink-0 items-center justify-center rounded-md text-pm-text-muted hover:bg-pm-hover hover:text-pm-text cursor-pointer"
+            >
+              <X size={13} />
+            </button>
+          </>
+        ) : (
+          <>
+            <AlignLeft size={13} className="text-pm-text-muted" />
+            <span className="text-[11.5px] font-medium text-pm-text-secondary">Documentation</span>
+            <span className="text-[10.5px] tabular-nums text-pm-text-muted">
+              · {words} {words === 1 ? 'word' : 'words'} · {Math.max(1, Math.round(words / 200))} min read
+            </span>
+            <div className="ml-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={openDocSearch}
+                title="Search in this doc (Ctrl+F)"
+                className="flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-pm-text-muted hover:bg-pm-hover hover:text-pm-text cursor-pointer"
+              >
+                <Search size={11} />
+              </button>
+              {aiPrompt && (
+                <button
+                  type="button"
+                  onClick={() => void writeWithAi()}
+                  disabled={ai.kind === 'generating'}
+                  title="Claude reviews and completes these docs — you see the draft before anything changes"
+                  className="flex h-6 items-center gap-1 rounded-md px-2 text-[11px] text-pm-text-muted hover:bg-pm-hover hover:text-pm-text disabled:opacity-50 cursor-pointer"
+                >
+                  <Sparkles size={11} className="text-[#f26b3a]" /> AI
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={startEditing}
+                className="flex h-6 items-center gap-1 rounded-md border border-pm-border px-2 text-[11px] text-pm-text-secondary hover:bg-pm-hover hover:text-pm-text cursor-pointer"
+              >
+                <Pencil size={11} /> Edit
+              </button>
+            </div>
+          </>
+        )}
       </div>
       {aiPanel}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-[840px] px-8 pb-12 pt-6">
-          <MarkdownView text={value} />
+          <MarkdownView
+            text={value}
+            highlight={docSearch?.query}
+            activeMatchIndex={activeMatch}
+            onMatchCount={setDocMatchCount}
+          />
         </div>
       </div>
     </div>

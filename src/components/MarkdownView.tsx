@@ -1,6 +1,6 @@
 'use client';
 
-import { Children, isValidElement, useState, type ReactElement, type ReactNode } from 'react';
+import { Children, cloneElement, isValidElement, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Check, Copy } from 'lucide-react';
@@ -68,6 +68,52 @@ function withVars(children: ReactNode): ReactNode {
   });
 }
 
+/**
+ * Busca dentro da doc (não há "Find in page" nativo no WebView2 do Tauri):
+ * embrulha cada trecho que bate em `<mark>`, em React — não mexe no DOM por
+ * fora dele, senão um re-render (a doc mudando por um sync/MCP enquanto a
+ * busca está aberta) deixava marcação velha por cima do texto novo. `counter`
+ * numera os matches na ordem do documento (cada chamada incrementa), pra
+ * "match 3 de 7" e o scroll até o ativo baterem com o texto renderizado.
+ * Não acha um termo que atravessa duas tags (ex.: metade em **negrito**,
+ * metade fora) — mesma limitação do find nativo de navegador.
+ */
+function highlightText(node: ReactNode, query: string, counter: { current: number }, activeIndex: number): ReactNode {
+  if (!query) return node;
+  if (typeof node === 'string') {
+    const lower = node.toLowerCase();
+    if (!lower.includes(query)) return node;
+    const parts: ReactNode[] = [];
+    let last = 0;
+    let at = lower.indexOf(query);
+    while (at !== -1) {
+      if (at > last) parts.push(node.slice(last, at));
+      const index = counter.current++;
+      const active = index === activeIndex;
+      parts.push(
+        <mark
+          key={`m${index}`}
+          data-doc-search-match
+          data-doc-search-index={index}
+          data-doc-search-active={active ? '' : undefined}
+          className={active ? 'rounded-sm bg-[#f26b3a] text-white' : 'rounded-sm bg-[#f26b3a]/35 text-pm-text'}
+        >
+          {node.slice(at, at + query.length)}
+        </mark>
+      );
+      last = at + query.length;
+      at = lower.indexOf(query, last);
+    }
+    if (last < node.length) parts.push(node.slice(last));
+    return parts;
+  }
+  if (Array.isArray(node)) return Children.map(node, child => highlightText(child, query, counter, activeIndex));
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return cloneElement(node, undefined, highlightText(node.props.children, query, counter, activeIndex));
+  }
+  return node;
+}
+
 function textOf(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node);
   if (Array.isArray(node)) return node.map(textOf).join('');
@@ -129,27 +175,55 @@ function openDocLink(rawHref: string, vars: Record<string, string>) {
   else toast.error('This link has no web address to open', { description: url });
 }
 
+interface MarkdownViewProps {
+  text: string;
+  /** Busca dentro da doc (já em minúsculas); ausente/vazia = sem marcação. */
+  highlight?: string;
+  /** Qual match (na ordem do documento) fica com o destaque "ativo" e recebe o scroll. */
+  activeMatchIndex?: number;
+  /** Quantos matches a busca atual encontrou, depois de renderizar. */
+  onMatchCount?: (count: number) => void;
+}
+
 /** Markdown formatado com o visual do app. */
-export function MarkdownView({ text }: { text: string }) {
+export function MarkdownView({ text, highlight, activeMatchIndex = -1, onMatchCount }: MarkdownViewProps) {
   const environment = useOptionalEnvironment();
   const vars = buildEnvMap(environment?.activeEnv?.values);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // Conta os matches NESTE render (ordem do documento) — zera a cada render
+  // porque highlightText incrementa à medida que o Markdown é montado.
+  const counterRef = useRef(0);
+  counterRef.current = 0;
+  const query = highlight?.toLowerCase() ?? '';
+  const render = (children: ReactNode) => (query ? highlightText(withVars(children), query, counterRef, activeMatchIndex) : withVars(children));
+
+  useEffect(() => {
+    onMatchCount?.(counterRef.current);
+  });
+
+  // Rola até o match ativo (não ao abrir a busca: só quando o alvo muda).
+  useEffect(() => {
+    if (!query || activeMatchIndex < 0) return;
+    rootRef.current?.querySelector('mark[data-doc-search-active]')?.scrollIntoView({ block: 'center' });
+  }, [query, activeMatchIndex, text]);
+
   return (
-    <div className="devflow-markdown max-w-[780px] text-[13.5px] leading-[1.7] text-pm-text-secondary">
+    <div ref={rootRef} className="devflow-markdown max-w-[780px] text-[13.5px] leading-[1.7] text-pm-text-secondary">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={[rehypeHeadingIds]}
         components={{
-          h1: ({ children, id }) => <h1 id={id} className="scroll-mt-4 mb-3 mt-8 text-[22px] font-semibold leading-tight tracking-tight text-pm-text first:mt-0">{withVars(children)}</h1>,
+          h1: ({ children, id }) => <h1 id={id} className="scroll-mt-4 mb-3 mt-8 text-[22px] font-semibold leading-tight tracking-tight text-pm-text first:mt-0">{render(children)}</h1>,
           h2: ({ children, id }) => (
-            <h2 id={id} className="scroll-mt-4 mb-3 mt-8 border-b border-pm-border pb-1.5 text-[17px] font-semibold leading-snug text-pm-text first:mt-0">{withVars(children)}</h2>
+            <h2 id={id} className="scroll-mt-4 mb-3 mt-8 border-b border-pm-border pb-1.5 text-[17px] font-semibold leading-snug text-pm-text first:mt-0">{render(children)}</h2>
           ),
-          h3: ({ children, id }) => <h3 id={id} className="scroll-mt-4 mb-2 mt-6 text-[14.5px] font-semibold text-pm-text first:mt-0">{withVars(children)}</h3>,
+          h3: ({ children, id }) => <h3 id={id} className="scroll-mt-4 mb-2 mt-6 text-[14.5px] font-semibold text-pm-text first:mt-0">{render(children)}</h3>,
           h4: ({ children, id }) => (
-            <h4 id={id} className="scroll-mt-4 mb-1.5 mt-5 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-pm-text-muted first:mt-0">{withVars(children)}</h4>
+            <h4 id={id} className="scroll-mt-4 mb-1.5 mt-5 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-pm-text-muted first:mt-0">{render(children)}</h4>
           ),
-          p: ({ children }) => <p className="my-3 first:mt-0">{withVars(children)}</p>,
-          strong: ({ children }) => <strong className="font-semibold text-pm-text">{withVars(children)}</strong>,
-          em: ({ children }) => <em>{withVars(children)}</em>,
+          p: ({ children }) => <p className="my-3 first:mt-0">{render(children)}</p>,
+          strong: ({ children }) => <strong className="font-semibold text-pm-text">{render(children)}</strong>,
+          em: ({ children }) => <em>{render(children)}</em>,
           ul: ({ className, children }) => (
             <ul
               className={`my-3 space-y-1 marker:text-pm-text-muted [&_ol]:my-1 [&_ul]:my-1 ${
@@ -161,7 +235,7 @@ export function MarkdownView({ text }: { text: string }) {
           ),
           ol: ({ children }) => <ol className="my-3 list-decimal space-y-1 pl-5 marker:text-pm-text-muted [&_ol]:my-1 [&_ul]:my-1">{children}</ol>,
           li: ({ className, children, id }) => (
-            <li id={id} className={`pl-0.5 ${className?.includes('task-list-item') ? 'flex items-baseline gap-2' : ''}`}>{withVars(children)}</li>
+            <li id={id} className={`pl-0.5 ${className?.includes('task-list-item') ? 'flex items-baseline gap-2' : ''}`}>{render(children)}</li>
           ),
           input: ({ checked }) => (
             <input type="checkbox" checked={!!checked} readOnly disabled className="size-3.5 shrink-0 translate-y-[2px] accent-[#f26b3a]" />
@@ -193,7 +267,9 @@ export function MarkdownView({ text }: { text: string }) {
             /language-/.test(className ?? '') || String(children).includes('\n') ? (
               <code className={className}>{children}</code>
             ) : (
-              <code className="rounded-[4px] border border-pm-border bg-pm-hover/60 px-[5px] py-px font-mono text-[0.88em] text-pm-text">{children}</code>
+              <code className="rounded-[4px] border border-pm-border bg-pm-hover/60 px-[5px] py-px font-mono text-[0.88em] text-pm-text">
+                {query ? highlightText(children, query, counterRef, activeMatchIndex) : children}
+              </code>
             ),
           pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
           table: ({ children }) => (
@@ -205,12 +281,12 @@ export function MarkdownView({ text }: { text: string }) {
           ),
           th: ({ children, style }) => (
             <th style={style} className="border-b border-pm-border bg-pm-hover/60 px-3 py-2 text-left text-[11.5px] font-semibold text-pm-text">
-              {withVars(children)}
+              {render(children)}
             </th>
           ),
           td: ({ children, style }) => (
             <td style={style} className="border-b border-pm-border/60 px-3 py-1.5 align-top">
-              {withVars(children)}
+              {render(children)}
             </td>
           ),
           img: ({ alt }) => <span className="text-pm-text-muted">[image: {alt}]</span>,

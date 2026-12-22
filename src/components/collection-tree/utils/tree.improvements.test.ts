@@ -8,6 +8,7 @@ import {
   positionOf,
   restorePosition,
   renameNode,
+  docMatchOf,
 } from './tree.utils';
 import type { CollectionItem } from '@/app/types/CollectionItem';
 
@@ -57,6 +58,47 @@ describe('filterTree com o caminho de pastas', () => {
 
   it('termos fora de ordem e métodos continuam valendo', () => {
     expect(ids(filterTree(tree(), 'post list'))).toEqual(['col', 'pay', 'list']);
+  });
+
+  it('termo só na doc (description) acha a request mesmo não batendo no nome', () => {
+    const items = tree();
+    items[0].item![0].item![0].description = 'Precisa do bearerToken gerado no login.';
+    expect(ids(filterTree(items, 'bearertoken'))).toEqual(['col', 'pay', 'create']);
+  });
+
+  it('a doc de uma request não acha a de outra', () => {
+    const items = tree();
+    items[0].item![0].item![1].description = 'Lista tudo sem filtro.';
+    expect(ids(filterTree(items, 'bearertoken'))).toEqual([]);
+  });
+});
+
+describe('docMatchOf — onde a busca achou dentro da doc, pro item sem bater no nome', () => {
+  it('devolve a linha (sem a sintaxe do Markdown) que bateu', () => {
+    const item = request('r1', 'List');
+    item.description = '## Autenticação\nPrecisa do **bearerToken** gerado no login.';
+    expect(docMatchOf(item, ['bearertoken'])).toBe('Precisa do bearerToken gerado no login.');
+  });
+
+  it('null quando o NOME já bate (já aparece destacado, não repete)', () => {
+    const item = request('r1', 'Token');
+    item.description = 'fala de token também';
+    expect(docMatchOf(item, ['token'])).toBeNull();
+  });
+
+  it('null sem doc, ou com doc que não bate', () => {
+    const item = request('r1', 'List');
+    expect(docMatchOf(item, ['token'])).toBeNull();
+    item.description = 'nada a ver';
+    expect(docMatchOf(item, ['token'])).toBeNull();
+  });
+
+  it('corta no tamanho máximo, com reticências', () => {
+    const item = request('r1', 'List');
+    item.description = `${'x'.repeat(200)} token`;
+    const out = docMatchOf(item, ['token'], 20)!;
+    expect(out.length).toBe(20);
+    expect(out.endsWith('…')).toBe(true);
   });
 });
 

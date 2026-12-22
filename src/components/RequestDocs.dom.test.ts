@@ -319,6 +319,75 @@ describe('aba Docs', () => {
   });
 });
 
+describe('aba Docs: busca dentro da doc (leitura)', () => {
+  const search = () => container.querySelector<HTMLInputElement>('input[aria-label="Search in this doc"]');
+  const iconButton = (title: string) => container.querySelector<HTMLButtonElement>(`button[title^="${title}"]`)!;
+
+  it('Ctrl+F abre a busca; digitar marca os matches e mostra "1/N"; Esc fecha', () => {
+    value = '## Token\nO token vem do passo 01. Token expira em 1h.';
+    render();
+    expect(search()).toBeNull();
+    act(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true })));
+    const input = search()!;
+    expect(input).toBeTruthy();
+
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => { setter.call(input, 'token'); input.dispatchEvent(new Event('input', { bubbles: true })); });
+    expect(container.textContent).toContain('1/3'); // Token (h2) + token + Token
+    expect(container.querySelectorAll('mark[data-doc-search-match]').length).toBe(3);
+
+    act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(search()).toBeNull();
+    expect(container.querySelector('mark[data-doc-search-match]')).toBeNull();
+  });
+
+  it('Enter/Shift+Enter e as setas avançam e voltam entre os matches, dando a volta', () => {
+    value = 'ab ab ab';
+    render();
+    act(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true })));
+    const input = search()!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => { setter.call(input, 'ab'); input.dispatchEvent(new Event('input', { bubbles: true })); });
+    expect(container.textContent).toContain('1/3');
+
+    act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(container.textContent).toContain('2/3');
+    act(() => iconButton('Previous match').click());
+    expect(container.textContent).toContain('1/3');
+    act(() => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true })));
+    expect(container.textContent).toContain('3/3'); // deu a volta pro último
+  });
+
+  it('sem match mostra "0/0"; clicar no botão de busca também abre', () => {
+    value = 'Texto qualquer';
+    render();
+    act(() => iconButton('Search in this doc').click());
+    const input = search()!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => { setter.call(input, 'xyz'); input.dispatchEvent(new Event('input', { bubbles: true })); });
+    expect(container.textContent).toContain('0/0');
+    expect(container.querySelector('mark[data-doc-search-match]')).toBeNull();
+  });
+
+  it('não diferencia maiúsculas/minúsculas', () => {
+    value = 'O Token e o token são a mesma coisa.';
+    render();
+    act(() => iconButton('Search in this doc').click());
+    const input = search()!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    act(() => { setter.call(input, 'TOKEN'); input.dispatchEvent(new Event('input', { bubbles: true })); });
+    expect(container.querySelectorAll('mark[data-doc-search-match]').length).toBe(2);
+  });
+
+  it('editando, Ctrl+F não abre a busca da doc (o Monaco tem a própria)', () => {
+    value = 'Token aqui';
+    render();
+    act(() => button('Edit').click());
+    act(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true })));
+    expect(search()).toBeNull();
+  });
+});
+
 describe('Write with AI (Claude Code direto na aba)', () => {
   const settle = async () => { for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); }); };
 

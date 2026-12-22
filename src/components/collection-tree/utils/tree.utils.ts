@@ -1,5 +1,6 @@
 import { CollectionItem } from '@/app/types/CollectionItem'
 import { dropRepeatedItems } from '@/lib/repeatedItems'
+import { plainLine } from '@/lib/docsPrompt'
 import { foldText } from './foldText'
 
 export function renameNode(
@@ -287,8 +288,10 @@ export function getItemUrl(item: CollectionItem): string {
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'del', 'head', 'options'])
 
 // Regras de cada termo da busca:
-//   - por padrão procura só no NOME (é o que está na tela e é destacado —
-//     achar pela URL mostrava itens que pareciam não bater com a busca);
+//   - por padrão procura no NOME (é o que está na tela e é destacado — achar
+//     pela URL mostrava itens que pareciam não bater com a busca) e na DOC
+//     (aba Docs/description — ver docMatchOf, que diz ONDE achou, pro item
+//     que só bate por causa dela não aparecer sem explicação na árvore);
 //   - termo que é um método HTTP ("post") também casa com o método, e "grpc"
 //     com as gRPC;
 //   - termo começando com "/" procura na URL ("/airSearch").
@@ -297,12 +300,31 @@ export function itemMatchesToken(item: CollectionItem, token: string): boolean {
     return item.type !== 'folder' && foldText(getItemUrl(item)).includes(token)
   }
   if (foldText(item.name).includes(token)) return true
+  if (item.description && foldText(item.description).includes(token)) return true
   if (token === 'grpc') return item.protocol === 'grpc'
   if (HTTP_METHODS.has(token) && item.method) {
     const method = item.method.toLowerCase()
     return method === token || (token === 'del' && method === 'delete')
   }
   return false
+}
+
+/**
+ * Pra que a árvore não mostre um item batendo com a busca sem dizer por quê:
+ * a 1ª linha da doc (sem a sintaxe do Markdown) que contém algum termo, só
+ * quando o NOME não bate com nenhum (o nome já aparece destacado — repetir
+ * não ajuda). `null` = não bate pela doc, ou bate mas o nome também bate.
+ */
+export function docMatchOf(item: CollectionItem, tokens: string[], max = 120): string | null {
+  const nameMatches = tokens.some(t => foldText(item.name).includes(t))
+  if (nameMatches || !item.description) return null
+  for (const raw of item.description.split(/\r?\n/)) {
+    if (!tokens.some(t => foldText(raw).includes(t))) continue
+    const line = plainLine(raw)
+    if (!line) continue
+    return line.length > max ? `${line.slice(0, max - 1)}…` : line
+  }
+  return null
 }
 
 /**
