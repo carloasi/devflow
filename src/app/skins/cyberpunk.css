@@ -6,7 +6,9 @@
   --cp-neon: #f05a5a;
   --cp-cyan: #38e1f5;
   --cp-line: rgb(240 90 90 / 0.4);
-  --cp-panel: color-mix(in srgb, var(--color-pm-bg) 80%, transparent);
+  /* Opacidade = luminosidade do tema: a cidade é escura e, num tema claro, 80%
+     deixava o texto secundário ilegível. */
+  --cp-panel: oklch(from var(--color-pm-bg) l c h / clamp(0.8, l, 0.93));
 }
 
 /* A fonte vai em #app-root (não <body>): é ele que carrega font-sans. */
@@ -39,51 +41,10 @@ html[data-skin='cyberpunk'] #app-root {
   position: absolute;
 }
 
-/* Sol/horizonte neon, respirando devagar. */
-#cyberpunk-backdrop .cp-horizon {
-  inset: 0;
-  background:
-    radial-gradient(ellipse 55% 34% at 60% 58%, rgb(240 90 90 / 0.6), transparent 70%),
-    radial-gradient(ellipse 40% 30% at 12% 20%, rgb(56 225 245 / 0.22), transparent 70%);
-  animation: cp-breathe 7s ease-in-out infinite alternate paused;
-}
-
-/* Skyline apoiado no horizonte (58% da altura). */
+/* A mesma cidade do tema Cyberpunk. */
 #cyberpunk-backdrop .cp-city {
-  left: 0;
-  right: 0;
-  bottom: 42%;
-  height: 180px;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='554' height='180'%3E%3Cpath d='M-2 182V120h36V70h40v50h22V40h12V22h4v18h14v80h30V84h44v36h20V56l24-16v80h36V96h40v30h18V30h10V8h3v22h23v90h28V76h42v44h38v62z' fill='%2312060c' stroke='%23f05a5a' stroke-opacity='.55'/%3E%3Cpath d='M42 82h6m6 0h6M42 96h6m56-40h5m5 0h5m-15 16h5m-5 16h5m50 12h6m8 0h6m56-34h5m-5 16h5m122-32h6m6 0h5m-17 18h6m-6 18h6m62 10h7m7 0h7' stroke='%2338e1f5' stroke-width='3' stroke-opacity='.75'/%3E%3Cpath d='M58 96h6m52-8h5m42 26h6m64-16h5m134-34h5m-5 18h5m50 40h7' stroke='%23ffb454' stroke-width='3' stroke-opacity='.8'/%3E%3C/svg%3E") repeat-x 0 48px / 554px 180px;
-}
-
-/* Piso em perspectiva: o plano anda exatamente uma célula (60px) por ciclo,
-   por isso o loop não tem emenda. */
-#cyberpunk-backdrop .cp-floor {
-  left: 0;
-  right: 0;
-  top: 58%;
-  bottom: 0;
-  overflow: hidden;
-  perspective: 260px;
-  perspective-origin: 60% 0;
-  border-top: 1px solid var(--cp-neon);
-  background: linear-gradient(to bottom, rgb(240 90 90 / 0.3), transparent 60%);
-}
-#cyberpunk-backdrop .cp-floor::before {
-  content: '';
-  position: absolute;
-  left: -100%;
-  right: -100%;
-  top: -60px;
-  height: 900px;
-  transform-origin: 50% 60px;
-  background-image:
-    linear-gradient(to right, rgb(240 90 90 / 0.75) 1.5px, transparent 1.5px),
-    linear-gradient(to bottom, rgb(240 90 90 / 0.75) 1.5px, transparent 1.5px);
-  background-size: 60px 60px;
-  will-change: transform;
-  animation: cp-floor 3s linear infinite paused;
+  inset: 0;
+  background: url('/themes/cyberpunk.svg') 50% 100% / cover no-repeat;
 }
 
 /* Chuva de dados: o texto vem duplicado, subir/descer 50% fecha o loop. */
@@ -98,16 +59,6 @@ html[data-skin='cyberpunk'] #app-root {
 }
 #cyberpunk-backdrop .cp-stream:nth-of-type(4n) {
   color: var(--cp-cyan);
-}
-
-#cyberpunk-backdrop .cp-kanji {
-  right: 5%;
-  top: 9%;
-  font-size: 200px;
-  font-weight: 700;
-  line-height: 1;
-  color: transparent;
-  -webkit-text-stroke: 2px rgb(240 90 90 / 0.55);
 }
 
 #cyberpunk-backdrop .cp-beam {
@@ -127,14 +78,6 @@ html[data-skin='cyberpunk'] #app-root {
   background: repeating-linear-gradient(to bottom, rgb(0 0 0 / 0.28) 0 1px, transparent 1px 3px);
 }
 
-@keyframes cp-breathe {
-  from { opacity: 0.55; }
-  to { opacity: 1; }
-}
-@keyframes cp-floor {
-  from { transform: rotateX(68deg) translateY(0); }
-  to { transform: rotateX(68deg) translateY(60px); }
-}
 @keyframes cp-rain {
   from { transform: translateY(-50%); }
   to { transform: translateY(0); }
@@ -365,26 +308,18 @@ html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
 
 @media (prefers-reduced-motion: reduce) {
   #cyberpunk-backdrop *,
-  #cyberpunk-backdrop *::before,
   #cyberpunk-compass {
     animation: none !important;
   }
   #cyberpunk-backdrop .cp-beam {
     display: none;
   }
-  #cyberpunk-backdrop .cp-floor::before {
-    transform: rotateX(68deg);
-  }
 }
 /* Botão "Background animation" desligado: o mesmo do movimento reduzido. */
 html[data-still] #cyberpunk-backdrop *,
-html[data-still] #cyberpunk-backdrop *::before,
 html[data-still] #cyberpunk-compass {
   animation: none !important;
 }
 html[data-still] #cyberpunk-backdrop .cp-beam {
   display: none;
-}
-html[data-still] #cyberpunk-backdrop .cp-floor::before {
-  transform: rotateX(68deg);
 }

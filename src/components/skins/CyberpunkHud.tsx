@@ -53,13 +53,10 @@ function CyberpunkBackdrop() {
   const [streams] = useState(() => Array.from({ length: STREAM_COUNT }, (_, i) => randomStream(i)))
   return (
     <div id="cyberpunk-backdrop" aria-hidden="true">
-      <div className="cp-horizon" />
+      <div className="cp-city" />
       {streams.map((stream, i) => (
         <span key={i} className="cp-stream" style={stream.style}>{stream.text}</span>
       ))}
-      <div className="cp-kanji">武士</div>
-      <div className="cp-city" />
-      <div className="cp-floor" />
       <div className="cp-beam" />
       <div className="cp-crt" />
     </div>
