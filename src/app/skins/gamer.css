@@ -71,23 +71,39 @@ html[data-still] #status-bar::before,
 html[data-still] #status-bar::after {
   animation: none !important;
 }
-/* Luta em pixel atrás dos painéis: cada linha do SVG é um golpe de 16 quadros.
-   GamerFight.tsx sorteia a linha (--move) e o lugar. */
+/* Luta em pixel atrás dos painéis: cada linha da imagem é um golpe de 30 quadros,
+   em dobro do tamanho. GamerFight.tsx sorteia a linha (--move) e o lugar, e cuida
+   da vida, que são os dois <i> dentro das molduras desenhadas. */
 #gamer-fight { display: none; }
 html:not([data-still]):is([data-theme='gamer'], [data-skin='gamer']) #gamer-fight {
   display: block;
   position: fixed;
   z-index: -1;
-  left: calc(50% - 144px);
-  top: calc(100% - 172px);
-  width: 288px;
-  height: 138px;
+  left: calc(50% - 150px);
+  top: calc(100% - 206px);
+  width: 300px;
+  height: 176px;
   pointer-events: none;
-  background: url('/themes/gamer-fight.svg') 0 calc(var(--move, 0) * -138px);
-  animation: gm-fight 2s steps(16) infinite;
+  background: url('/themes/gamer-fight.png') 0 calc(var(--move, 0) * -176px) / 9000px auto;
+  image-rendering: pixelated;
+  animation: gm-fight 2.5s steps(30) infinite;
+}
+#gamer-fight i {
+  position: absolute;
+  top: 6px;
+  left: 10px;
+  width: 116px;
+  height: 6px;
+  background: linear-gradient(#6ff5ff 50%, #2d8bff 50%);
+  transform-origin: left;
+}
+#gamer-fight i + i {
+  left: 174px;
+  background: linear-gradient(#ffb067 50%, #ff2b8a 50%);
+  transform-origin: right;
 }
 @keyframes gm-fight {
-  to { background-position-x: -4608px; }
+  to { background-position-x: -9000px; }
 }
 @media (prefers-reduced-motion: reduce) {
   #status-bar::before,
