@@ -278,18 +278,30 @@ html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
    "quase preto" que já existe no tema atual, então não destoa se o
    usuário também trocar de tema (bordas/cantos continuam fixos em
    coral, que é a identidade do skin — só esse fundo acompanha o tema). */
-[data-skin='cyberpunk'] button {
+[data-skin='cyberpunk'] button:not(.rounded-full) {
   clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
   background-color: var(--color-pm-surface);
   border: 1px solid rgba(240, 90, 90, 0.35);
   transition: border-color 0.15s ease, box-shadow 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 }
-[data-skin='cyberpunk'] button:hover:not(:disabled) {
+[data-skin='cyberpunk'] button:not(.rounded-full):hover:not(:disabled) {
   border-color: #f05a5a;
   box-shadow: 0 0 10px rgba(240, 90, 90, 0.3);
 }
 [data-skin='cyberpunk'] button:disabled {
   opacity: 0.5;
+}
+/* Botões "pílula" (chips de filtro: Favorites, Changed, marcadores) usam
+   rounded-full — cortar o canto deles ia criar um entalhe estranho numa
+   forma que já é toda arredondada, então ficam de fora do corte acima e
+   só ganham a borda coral (border-color sozinho, sem o shorthand
+   "border", porque senão perderiam a espessura/estilo que o próprio
+   componente já define pro estado ativo/inativo). */
+[data-skin='cyberpunk'] button.rounded-full {
+  border-color: rgba(240, 90, 90, 0.4) !important;
+}
+[data-skin='cyberpunk'] button.rounded-full:hover:not(:disabled) {
+  border-color: #f05a5a !important;
 }
 
 /* Árvore (sidebar): a linha (role=treeitem) pinta fundo/outline via style
