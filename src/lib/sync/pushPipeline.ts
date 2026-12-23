@@ -31,12 +31,13 @@ export type PushScope =
   | { kind: 'environment'; envId: string };
 
 /**
- * normal   → mescla com o GitHub (o que mudou só lá entra; conflito → revisão);
- * reviewed → logo depois de uma revisão: as collections já foram decididas,
- *            só os environments ainda passam pela mescla;
- * force    → "sobrescrever o GitHub com o meu": nada é mesclado.
+ * normal → mescla com o GitHub (o que mudou só lá entra; conflito → revisão).
+ *          Também o envio logo depois de uma revisão: a base gravada nela já
+ *          faz o que foi decidido subir sem perguntar de novo, e o que um
+ *          colega enviou com ela aberta entra em vez de ser sobrescrito;
+ * force  → "sobrescrever o GitHub com o meu": nada é mesclado.
  */
-export type PushMode = 'normal' | 'reviewed' | 'force';
+export type PushMode = 'normal' | 'force';
 
 export interface PushRequest {
   workspace: string;
@@ -157,8 +158,8 @@ export function preparePush(input: PreparePushInput): PreparedPush {
     return { status: 'ready', localNext: { collections: null, environments: null }, baseAdopt: NO_BASE, send: { collections: [sent], environments: [] }, report: EMPTY_REPORT };
   }
 
-  // ── Collections (normal: mescla; reviewed: como a revisão decidiu) ─────
-  const rebase = mode === 'normal' ? rebaseCollections(local.collections, remote.collections, base, input.pendingCollectionIds) : null;
+  // ── Collections (mescla) ─────
+  const rebase = rebaseCollections(local.collections, remote.collections, base, input.pendingCollectionIds);
   // Os environments só entram no push do workspace inteiro.
   const envResult = scope.kind === 'workspace' ? rebaseEnvironments(local.environments, remote.environments, base) : null;
   const envChanged = !!envResult && envResult.incoming > 0;
@@ -166,16 +167,16 @@ export function preparePush(input: PreparePushInput): PreparedPush {
 
   const inScope = (nodeId: string): boolean => {
     if (scope.kind === 'workspace') return true;
-    const node = rebase?.nodes.find(n => n.id === nodeId);
+    const node = rebase.nodes.find(n => n.id === nodeId);
     if (!node) return false;
     return scope.kind === 'collection'
       ? node.rootId === scope.rootId || node.id === scope.rootId
       : isInSubtree(node, scope.itemId);
   };
-  const conflicts = (rebase?.conflicts ?? []).filter(inScope);
+  const conflicts = rebase.conflicts.filter(inScope);
   const report: PushReport = {
-    incoming: (rebase ? rebase.incoming + rebase.fieldMerged : 0) + (envResult?.incoming ?? 0),
-    keptMine: [...(rebase?.keptMineNames ?? []), ...(envResult?.keptMineNames ?? [])],
+    incoming: rebase.incoming + rebase.fieldMerged + (envResult?.incoming ?? 0),
+    keptMine: [...rebase.keptMineNames, ...(envResult?.keptMineNames ?? [])],
     rebase,
     envResult,
   };
@@ -183,8 +184,8 @@ export function preparePush(input: PreparePushInput): PreparedPush {
     return { status: 'review', conflicts, report, environments: envChanged ? envResult!.merged : null };
   }
 
-  const mergedTree = rebase?.merged ?? local.collections;
-  const collectionsChanged = !!rebase && rebase.incoming + rebase.fieldMerged > 0;
+  const mergedTree = rebase.merged;
+  const collectionsChanged = rebase.incoming + rebase.fieldMerged > 0;
 
   if (scope.kind === 'workspace') {
     const environments = envResult?.merged ?? local.environments;

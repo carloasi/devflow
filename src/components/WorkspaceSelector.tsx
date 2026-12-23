@@ -86,6 +86,10 @@ const HistoryIcon = () => (
 interface WorkspaceSelectorProps {
   selectedWorkspace: string;
   isSynced?: boolean; // ✅ novo
+  // Dá pra trocar, criar ou renomear agora? Falso com um sync rodando ou uma
+  // revisão aberta (o pai já avisou por quê). Perguntado ANTES de mexer na
+  // lista de workspaces.
+  canChangeWorkspace: () => boolean;
   // Usuário escolheu um workspace já existente no dropdown.
   onSelectWorkspace: (path: string) => void | Promise<void>;
   // Um workspace novo (vazio) foi criado — o pai deve limpar
@@ -108,6 +112,7 @@ interface WorkspaceSelectorProps {
 export default function WorkspaceSelector({
   selectedWorkspace,
   isSynced = false,
+  canChangeWorkspace,
   onSelectWorkspace,
   onCreateWorkspace,
   onRenameWorkspace,
@@ -269,7 +274,7 @@ export default function WorkspaceSelector({
 
   const handleCreate = useCallback(async () => {
     const trimmed = newWorkspaceName.trim();
-    if (!trimmed) return;
+    if (!trimmed || !canChangeWorkspace()) return;
 
     const created = await createWorkspace(trimmed);
     if (!created) {
@@ -281,12 +286,12 @@ export default function WorkspaceSelector({
     setIsAdding(false);
     setNewWorkspaceName('');
     await onCreateWorkspace(created);
-  }, [newWorkspaceName, refreshWorkspaces, onCreateWorkspace, showStatus]);
+  }, [newWorkspaceName, canChangeWorkspace, refreshWorkspaces, onCreateWorkspace, showStatus]);
 
   const handleRename = useCallback(async () => {
     if (!renamingPath) return;
     const trimmed = renameValue.trim();
-    if (!trimmed) return;
+    if (!trimmed || !canChangeWorkspace()) return;
 
     const oldPath = renamingPath;
     const renamed = await renameWorkspaceStore(oldPath, trimmed);
@@ -302,7 +307,7 @@ export default function WorkspaceSelector({
     if (renamed.path !== oldPath) {
       await onRenameWorkspace(oldPath, renamed);
     }
-  }, [renamingPath, renameValue, refreshWorkspaces, onRenameWorkspace, showStatus]);
+  }, [renamingPath, renameValue, canChangeWorkspace, refreshWorkspaces, onRenameWorkspace, showStatus]);
 
   const selectedLabel = useMemo(() => {
     if (!selectedWorkspace) return 'Select a workspace';

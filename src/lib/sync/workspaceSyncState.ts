@@ -88,6 +88,20 @@ export function syncedPathsToForget(synced: Record<string, string>, remotePath: 
   return out;
 }
 
+/**
+ * A base da última sincronização fala DESTE GitHub? Ela é guardada só pelo
+ * nome do workspace. Com a pasta vazia lá (repositório novo, ou apagada por
+ * alguém) ou num repositório/branch em que ele nunca foi sincronizado
+ * (`synced`: os arquivos dele registrados neste), tudo o que falta lá
+ * parecia "apagado no GitHub" — e a mescla apagava daqui.
+ */
+export function baseIsFromRemote(
+  remote: { collectionPaths: string[]; envPaths: string[] },
+  synced: Record<string, string>
+): boolean {
+  return remote.collectionPaths.length + remote.envPaths.length > 0 && Object.keys(synced).length > 0;
+}
+
 export type RemoteRenameOutcome = 'renamed' | 'nothing' | 'failed';
 
 /**
@@ -97,7 +111,7 @@ export type RemoteRenameOutcome = 'renamed' | 'nothing' | 'failed';
  */
 export function remoteRenameFailure(outcome: RemoteRenameOutcome | undefined, error?: unknown): string | null {
   if (error !== undefined) return error instanceof Error ? error.message : String(error);
-  if (outcome === 'failed') return 'Outro sync estava rodando, ou falta a senha de sincronização.';
+  if (outcome === 'failed') return 'Outro sync estava rodando.';
   return null;
 }
 

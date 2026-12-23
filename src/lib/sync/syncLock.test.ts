@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   acquireSyncLock,
   acquireSyncLockQueued,
+  acquireWorkspaceChange,
   holdsSyncLock,
   releaseSyncLock,
   syncLockHolder,
@@ -103,3 +104,26 @@ describe('sync lock — queue', () => {
   });
 });
 
+
+describe('changing the open workspace', () => {
+  it('waits for the sync that reads its tree, and holds the next one until it is done', async () => {
+    const push = acquireSyncLock('push');
+    expect(acquireWorkspaceChange(false)).toEqual({ blockedBy: 'sync' });
+    releaseSyncLock(push);
+
+    const change = acquireWorkspaceChange(false);
+    if (!('lock' in change)) throw new Error('should have started');
+    const queued = acquireSyncLockQueued('push');
+    expect(syncLockHolder()).toBe('workspace change');
+    // Apagar o workspace aberto troca pra outro com a mesma trava.
+    expect(acquireWorkspaceChange(false, change.lock)).toEqual({ lock: change.lock });
+    releaseSyncLock(change.lock);
+    releaseSyncLock(await queued);
+    expect(syncLockHolder()).toBeNull();
+  });
+
+  it('is refused while a review is open, without taking the lock', () => {
+    expect(acquireWorkspaceChange(true)).toEqual({ blockedBy: 'review' });
+    expect(syncLockHolder()).toBeNull();
+  });
+});

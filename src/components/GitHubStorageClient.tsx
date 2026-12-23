@@ -706,6 +706,9 @@ async function fetchRemoteWorkspace(
   const peek = opts?.peek === true;
   const wsRemotePath = `${WORKSPACES_ROOT}/${workspaceName}`;
   const listed = await storage.resolveWorkspaceFilePaths(wsRemotePath, ref);
+  // Antes de baixar: o catálogo de marcadores não é listado, e a leitura dele
+  // (abaixo) volta a marcá-lo como visto.
+  if (!ref && !peek) storage.forgetUnlisted(wsRemotePath, [...listed.collectionPaths, ...listed.envPaths]);
   // Prévia logo depois de um envio daqui: arquivos criados ou apagados por
   // ele entram (ou saem) mesmo que a listagem ainda não os mostre.
   const { collectionPaths, envPaths } = !ref && peek ? withRecentWrites(storage.repoKey, wsRemotePath, listed) : listed;
@@ -1508,6 +1511,13 @@ useEffect(() => {
         showStatus("error", SYNC_BUSY_MESSAGE);
         return;
       }
+      // Trocou de workspace enquanto esperava a vez: o que baixar daqui seria
+      // aplicado no que está aberto agora.
+      if (workspace !== workspaceRef.current) {
+        releaseSyncLock(lock);
+        showStatus("error", `Pull cancelled — "${workspace}" is no longer the open workspace.`);
+        return;
+      }
       setLoading(true);
       showStatus("info", `Downloading and decrypting files...`);
       // Esperou (um push, por exemplo): a lista de arquivos de antes pode não
@@ -1764,6 +1774,13 @@ useEffect(() => {
       showStatus("error", SYNC_BUSY_MESSAGE);
       return;
     }
+    // Era o aberto e deixou de ser enquanto esperava a vez: a revisão abriria
+    // sobre a árvore de outro workspace.
+    if (workspaceName === workspace && workspace !== workspaceRef.current) {
+      releaseSyncLock(lock);
+      showStatus("error", `Restore cancelled — "${workspaceName}" is no longer the open workspace.`);
+      return;
+    }
     setRestoringCommit(true);
     showStatus("info", `Downloading "${workspaceName}" at ${sha.slice(0, 7)}...`);
 
@@ -1869,7 +1886,7 @@ useEffect(() => {
         showStatus("error", `✗ Revert cancelled — ${result.conflicts.length} file(s) changed while reverting. Try again.`);
         return;
       }
-      showStatus("success", `✓ Commit ${sha.slice(0, 7)} reverted.`);
+      showStatus("success", `✓ Commit ${sha.slice(0, 7)} reverted on GitHub. Pull to bring the change here.`);
       setConfirmingRevert(false);
       setSelectedCommitSha(null);
       setCommitChanges({});
@@ -1877,6 +1894,8 @@ useEffect(() => {
       // não bater com o commit de revert, recém-criado com a SUA identidade
       // — escondendo da lista a prova de que o revert funcionou.
       setCommitFilter('');
+      // O aviso de novidade no GitHub conta com o que acabou de mudar lá.
+      void resolveWorkspaceFiles({ quiet: true });
       // A nova lista já traz o commit de revert no topo. Numa chamada à
       // parte, pra uma falha aqui (ex. rate limit) não virar "Revert
       // failed" por cima do sucesso que acabou de ser mostrado acima.
@@ -1896,7 +1915,7 @@ useEffect(() => {
       releaseSyncLock(lock);
       setRevertingCommit(false);
     }
-  }, [isConfigValid, client, showStatus]);
+  }, [isConfigValid, client, showStatus, resolveWorkspaceFiles]);
 
   // ── Gravação de um push, qualquer alcance (lib/sync/pushPipeline) ───────
   // A decisão do que sobe (mescla com o GitHub, o que entra aqui, a base) é
@@ -1949,11 +1968,6 @@ useEffect(() => {
       }
 
       const existing = await storage.workspaceListing(wsRemotePath);
-      // O sha de cada arquivo listado vira "visto": sem isto, apagar um
-      // sobrado (abaixo, staleToRemove) nunca detectava conflito — o path
-      // nunca passava por getFile, e uma edição de alguém entre esta
-      // listagem e o commit sumia sem aviso (ver rememberListedShas).
-      storage.rememberListedShas(existing.shas);
       // Catálogo, árvore e plano saem juntos de UMA leitura do catálogo de lá
       // — e são refeitos se só ele mudar no meio do envio (laço do commit).
       // Environment sozinho não leva o catálogo.
@@ -1983,6 +1997,10 @@ useEffect(() => {
       const writtenIds = new Set(
         plan.files.filter((f) => f.kind !== "markers").map((f) => rootIdOf(f.content)).filter((id): id is string => !!id)
       );
+      // Só dos sobrados, o sha listado vira "visto": sem isto, apagar um que
+      // nunca passou por getFile não detectava conflito. Nunca dos que vão ser
+      // gravados: quem enviou depois da leitura do push seria sobrescrito.
+      storage.rememberListedShas(Object.fromEntries(plan.stalePaths.map((path) => [path, existing.shas[path]])));
       const { renamed, ask } = await staleToRemove(storage, input.workspaceName, plan.stalePaths, writtenIds);
       let removed: string[] = [...renamed];
       let keptStale: string[] = [];
@@ -2065,53 +2083,24 @@ useEffect(() => {
     }
 
     try {
-      const storage = client();
-      const oldRemotePath = `${WORKSPACES_ROOT}/${oldName}`;
-      const newRemotePath = `${WORKSPACES_ROOT}/${newName}`;
-
-      const files = await storage.listAllFilesRecursive(oldRemotePath);
-      if (files.length === 0) return "nothing";
-
+      setSingleOp(`Renaming "${oldName}" on GitHub...`);
+      showStatus("info", `Renaming "${oldName}" to "${newName}" on GitHub...`);
+      const result = await client().moveFolder(
+        `${WORKSPACES_ROOT}/${oldName}`,
+        `${WORKSPACES_ROOT}/${newName}`,
+        `sync: rename workspace "${oldName}" to "${newName}"`
+      );
+      if (result === "nothing") {
+        showStatus("info", `"${oldName}" isn't on GitHub — only the workspace here was renamed.`);
+        return "nothing";
+      }
       // Já existe uma pasta com o nome novo no GitHub (outra pessoa criou um
-      // workspace com esse nome, que talvez nem exista aqui): copiar por cima
-      // substituiria os arquivos dela. Para antes de mexer em qualquer coisa.
-      const destination = await storage.listAllFilesRecursive(newRemotePath);
-      if (destination.length > 0) {
-        const message = `A workspace named "${newName}" already exists on GitHub (${destination.length} file(s)). Nothing was moved there — pick another name, or remove that folder on GitHub first.`;
+      // workspace com esse nome, que talvez nem exista aqui): nada é movido.
+      if (result === "exists") {
+        const message = `A workspace named "${newName}" already exists on GitHub. Nothing was moved there — pick another name, or remove that folder on GitHub first.`;
         showStatus("error", message);
         throw new Error(message);
       }
-
-      if (!passphrase) {
-        showStatus(
-          "error",
-          `✗ "${oldName}" has files on GitHub but couldn't be renamed there — set your sync passphrase and rename again.`
-        );
-        return "failed";
-      }
-
-      setSingleOp(`Renaming "${oldName}" on GitHub...`);
-      showStatus("info", `Renaming "${oldName}" to "${newName}" on GitHub...`);
-
-      // Copia tudo ANTES de apagar qualquer coisa: se parar no meio (rede,
-      // conflito, token expirado), a pasta antiga continua intacta e completa —
-      // só sobra, no pior caso, uma pasta nova pela metade, não dado perdido.
-      // Um commit só: cópia e exclusão entram juntas, ou nada entra. Antes eram
-      // dois commits POR ARQUIVO, e uma falha no meio deixava as duas pastas.
-      const changes: { path: string; content?: unknown; delete?: boolean; noCheck?: boolean }[] = [];
-      for (const file of files) {
-        const data = await storage.getFile(file.path);
-        // Sem conteúdo (sumiu no meio, ou não deu pra ler): pular deixava a
-        // pasta antiga com esse arquivo — e o "Pull de todos" recriava o
-        // workspace antigo. Para tudo; a pasta antiga continua inteira.
-        if (!data) {
-          throw new Error(`Could not read "${file.path.split("/").pop()}" on GitHub — nothing was renamed there. Try again.`);
-        }
-        changes.push({ path: `${newRemotePath}${file.path.slice(oldRemotePath.length)}`, content: data.content, noCheck: true });
-        changes.push({ path: file.path, delete: true, noCheck: true });
-      }
-      const result = await storage.commitFiles(changes, `sync: rename workspace "${oldName}" to "${newName}"`);
-      if (!result.ok) throw new Error(`"${oldName}" changed on GitHub while renaming — try again.`);
       showStatus("success", `"${oldName}" renamed to "${newName}" on GitHub.`);
       return "renamed";
     } catch (e) {
@@ -2121,7 +2110,7 @@ useEffect(() => {
       releaseSyncLock(lock);
       setSingleOp(null);
     }
-  }, [isConfigValid, client, passphrase, showStatus]);
+  }, [isConfigValid, client, showStatus]);
 
   useEffect(() => {
     setConfigDraft(config);

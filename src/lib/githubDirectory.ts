@@ -1,4 +1,4 @@
-import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
+import { githubRequest } from '@/lib/sync/githubStorage';
 import { storeGet } from '@/lib/tauriStore';
 import { getSecret } from '@/lib/secureStorage';
 
@@ -63,7 +63,7 @@ export async function listGithubDirectory(config: GithubDirectoryConfig, path: s
   const targetUrl = `${repoContentsUrl(config, path)}?ref=${encodeURIComponent(config.branch)}`;
 
   try {
-    const res = await tauriFetch(targetUrl, {
+    const res = await githubRequest(targetUrl, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${config.token}`,

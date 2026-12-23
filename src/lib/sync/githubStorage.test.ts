@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // ─────────────────────────────────────────────────────────────────────────
 // commitFiles contra um GitHub de mentira (em memória): é o caminho que grava
@@ -45,13 +45,16 @@ import {
   clearContentCache,
   clearRequestCache,
   GitHubRateLimitError,
+  githubRequest,
   GitHubStorageClient,
   requestTiming,
   SEEN_SHAS_MAX_ENTRIES,
   SEEN_SHAS_STORAGE_KEY,
   seenShas,
+  SILENCE_LIMIT_MS,
 } from './githubStorage';
 
+import { loadSyncedShas, recordSyncedShas } from '@/lib/remoteVersions';
 import { FakeGitHub, res } from './testing/fakeGitHub';
 
 let BRANCH = 'main';
@@ -183,6 +186,42 @@ describe('commitFiles', () => {
     expect(gh.fileAtHead('Postman/W/old_collection.json')).toBe('theirs-edit');
   });
 
+  it.each([true, false])('the answer to the last step is lost (saved there: %s)', async saved => {
+    gh.commit({ 'Postman/W/a.json': '"a0"' });
+    const c = client();
+    await c.getFile('Postman/W/a.json');
+    http.fetch.mockImplementation(async (url: string, init: { method?: string; body?: string }) => {
+      if (init.method !== 'PATCH') return gh.handle(url, init);
+      if (saved) await gh.handle(url, init);
+      throw new Error('connection reset');
+    });
+    const push = c.commitFiles([{ path: 'Postman/W/a.json', content: 'mine' }], 'push');
+    if (saved) expect((await push).ok).toBe(true);
+    else await expect(push).rejects.toThrow('connection reset');
+  });
+
+  it('listing a file already read keeps the version read: a change in between is a conflict', async () => {
+    gh.commit({ 'Postman/W/old_collection.json': '"x0"' });
+    const c = client();
+    await c.getFile('Postman/W/old_collection.json');
+    gh.commit({ 'Postman/W/old_collection.json': '"theirs-edit"' });
+    c.rememberListedShas((await c.workspaceListing('Postman/W')).shas);
+    expect((await c.commitFiles([{ path: 'Postman/W/old_collection.json', delete: true }], 'push')).ok).toBe(false);
+  });
+
+  it('a file someone deleted can be sent again after the folder is read', async () => {
+    gh.commit({ 'Postman/W/a.json': '"a0"', 'Postman/W2/b.json': '"b0"' });
+    const c = client();
+    await c.getFile('Postman/W/a.json');
+    await c.getFile('Postman/W2/b.json');
+    gh.commit({ 'Postman/W/a.json': null, 'Postman/W2/b.json': null });
+    const write = (path: string) => c.commitFiles([{ path, content: 'mine' }], 'push');
+    expect((await write('Postman/W/a.json')).ok).toBe(false);
+    c.forgetUnlisted('Postman/W', []);
+    expect((await write('Postman/W/a.json')).ok).toBe(true);
+    expect((await write('Postman/W2/b.json')).ok).toBe(false); // outra pasta: não foi relida
+  });
+
   it('force writes over a changed file', async () => {
     gh.commit({ 'Postman/W/a.json': '"a0"' });
     await client().getFile('Postman/W/a.json');
@@ -212,7 +251,73 @@ describe('commitFiles', () => {
   });
 });
 
+describe('commitFiles — the branch refuses the update', () => {
+  const refuse = (message: string) =>
+    gh.queued.push({ match: (m, u) => m === 'PATCH' && u.includes('/git/refs'), response: res(422, { message }) as never });
+  const push = () => client().commitFiles([{ path: 'Postman/W/a.json', content: 'mine' }], 'push');
+
+  it('a repository rule: says what GitHub said, and does not try again', async () => {
+    gh.commit({ 'README.md': 'x' });
+    refuse('Repository rule violations found\n\nChanges must be made through a pull request.');
+    await expect(push()).rejects.toThrow(/refused to update the branch.*HTTP 422.*made through a pull request\./);
+    expect(gh.calls.filter(c => c.method === 'PATCH')).toHaveLength(1);
+  });
+
+  it('someone pushed at that moment: tries again', async () => {
+    gh.commit({ 'README.md': 'x' });
+    refuse('Update is not a fast forward');
+    expect((await push()).ok).toBe(true);
+  });
+});
+
+describe('moveFolder', () => {
+  const move = () => client().moveFolder('Postman/W', 'Postman/N', 'rename');
+
+  it('takes what a teammate pushed at that very moment, in one commit, without downloading', async () => {
+    gh.commit({ 'Postman/W/a.json': '"a0"', 'Postman/W/environments/e.json': '"e0"', 'Postman/W2/b.json': '"b0"' });
+    gh.beforeRefMove = () => void gh.commit({ 'Postman/W/a.json': '"theirs"', 'Postman/W/new.json': '"n"' });
+    expect(await move()).toBe('moved');
+    expect([...gh.treeAt('')!.keys()].sort()).toEqual([
+      'Postman/N/a.json', 'Postman/N/environments/e.json', 'Postman/N/new.json', 'Postman/W2/b.json',
+    ]);
+    expect(gh.fileAtHead('Postman/N/a.json')).toBe('theirs');
+    expect(gh.calls.some(c => c.url.includes('/contents/') || c.url.endsWith('/git/blobs'))).toBe(false);
+  });
+
+  it('what was synced stays as it was: news from a teammate is still news', async () => {
+    gh.commit({ 'Postman/W/a.json': '"a0"', 'Postman/W/b.json': '"b0"' });
+    const c = client();
+    const at = (p: string) => gh.treeAt('')!.get(p)!;
+    await recordSyncedShas(c.repoKey, { 'Postman/W/a.json': at('Postman/W/a.json'), 'Postman/W/b.json': at('Postman/W/b.json') });
+    gh.commit({ 'Postman/W/a.json': '"theirs"' });
+    await move();
+    const synced = await loadSyncedShas(c.repoKey);
+    expect(Object.keys(synced).sort()).toEqual(['Postman/N/a.json', 'Postman/N/b.json']);
+    expect(synced['Postman/N/a.json']).not.toBe(at('Postman/N/a.json'));
+    expect(synced['Postman/N/b.json']).toBe(at('Postman/N/b.json'));
+  });
+
+  it('nothing there, or the new name is taken: nothing changes', async () => {
+    gh.commit({ 'README.md': 'x' });
+    expect(await move()).toBe('nothing');
+    const head = gh.commit({ 'Postman/W/a.json': '"a0"', 'Postman/N/z.json': '"z"' });
+    expect(await move()).toBe('exists');
+    expect(gh.head).toBe(head);
+  });
+});
+
 describe('revertCommit', () => {
+  it('does not count as synced: the change is on GitHub, not here yet', async () => {
+    gh.commit({ 'Postman/W/a.json': '"a0"' });
+    const c = client();
+    await c.getFile('Postman/W/a.json');
+    await c.commitFiles([{ path: 'Postman/W/a.json', content: 'bad' }], 'push');
+    const before = (await loadSyncedShas(c.repoKey))['Postman/W/a.json'];
+    await c.revertCommit(gh.head!, 'Postman/W');
+    expect(gh.fileAtHead('Postman/W/a.json')).toBe('a0');
+    expect((await loadSyncedShas(c.repoKey))['Postman/W/a.json']).toBe(before);
+  });
+
   it('undoes only what the commit changed: modified file back to before, removed file recreated, added file deleted', async () => {
     gh.commit({ 'Postman/W/a.json': '"a0"', 'Postman/W/old.json': '"keep"' });
     const sha2 = gh.commit(
@@ -353,6 +458,59 @@ describe('githubRequest — rate limit, temporary errors, conditional reads', ()
   });
 });
 
+describe('githubRequest — a connection that hangs', () => {
+  const read = () => githubRequest('https://api.github.com/x', { headers: {} });
+  const hang = () => new Promise(() => undefined);
+  // Um corpo que chega aos pedaços; `null` = para de chegar.
+  const body = (chunks: (string | null)[], everyMs = 0) =>
+    new Response(new ReadableStream({
+      async pull(controller) {
+        const chunk = chunks.shift();
+        if (chunk === null) return hang() as Promise<void>;
+        await new Promise(resolve => setTimeout(resolve, everyMs));
+        if (chunk === undefined) controller.close();
+        else controller.enqueue(new TextEncoder().encode(chunk));
+      },
+    }, { highWaterMark: 0 }));
+
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it('a read is aborted, tried once more, and then fails with a clear error', async () => {
+    http.fetch.mockImplementation(hang);
+    const failed = expect(read()).rejects.toThrow(/did not answer in time/);
+    await vi.advanceTimersByTimeAsync(2 * SILENCE_LIMIT_MS);
+    await failed;
+    expect(http.fetch.mock.calls.map(([, init]) => init.signal.aborted)).toEqual([true, true]);
+  });
+
+  it('stopping in the middle of the answer counts too; the second try is used', async () => {
+    http.fetch.mockResolvedValueOnce(body(['{"a":', null])).mockResolvedValueOnce(body(['{"a":', '1}']));
+    const result = read();
+    await vi.advanceTimersByTimeAsync(SILENCE_LIMIT_MS + 10);
+    expect(await (await result).json()).toEqual({ a: 1 });
+  });
+
+  it('slow but still arriving is not cut, however long it takes', async () => {
+    http.fetch.mockResolvedValueOnce(body(['{"a"', ':', '1', '}'], SILENCE_LIMIT_MS - 1000));
+    const result = read();
+    await vi.advanceTimersByTimeAsync(5 * SILENCE_LIMIT_MS);
+    expect(await (await result).json()).toEqual({ a: 1 });
+    expect(http.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('a write is never repeated, and a big one gets time to upload', async () => {
+    http.fetch.mockImplementation(hang);
+    let error: Error | null = null;
+    githubRequest('https://api.github.com/x', { method: 'POST', headers: {}, body: 'x'.repeat(2_000_000) }).catch(e => { error = e; });
+    await vi.advanceTimersByTimeAsync(SILENCE_LIMIT_MS + 99_000);
+    expect(error).toBeNull();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(String(error)).toMatch(/may or may not have been saved/);
+    expect(http.fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('listing — one call for the whole repository', () => {
   const files = {
     'Postman/W/api.postman_collection.json': '"api"',
@@ -399,6 +557,17 @@ describe('listing — one call for the whole repository', () => {
     expect(listing.collectionPaths).toEqual(['Postman/W/api.postman_collection.json']);
     expect(gh.calls.some(c => c.url.includes('/contents/'))).toBe(false);
     expect(gh.calls.filter(c => c.url.includes('/git/trees/'))).toHaveLength(1);
+  });
+
+  it.each(['nope', 'feature/nope'])('a missing branch (%s) is an error, not an empty workspace', async branch => {
+    gh.commit(files);
+    const c = new GitHubStorageClient({ token: 't', owner: 'o', repo: 'r', branch }, 'pass');
+    await expect(c.workspaceListing('Postman/W')).rejects.toThrow(/HTTP 404.*nope/);
+  });
+
+  it('a repository with no commit yet is empty', async () => {
+    http.fetch.mockResolvedValueOnce(res(409, { message: 'Git Repository is empty.' }));
+    expect((await client().workspaceListing('Postman/W')).exists).toBe(false);
   });
 
   it('a tree too big (cut by GitHub) falls back to the per-folder listing', async () => {

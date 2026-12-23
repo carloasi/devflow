@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import type { Environment } from '@/app/types/Environment';
 import {
+  baseIsFromRemote,
   envPendingAfterDiscard,
   pendingAfterDiscard,
   pendingIdsToKeepLocal,
@@ -99,6 +100,19 @@ describe('remoteRenameFailure (Z)', () => {
   it('an error gives its message', () => {
     expect(remoteRenameFailure(undefined, new Error('A workspace named "X" already exists'))).toBe('A workspace named "X" already exists');
     expect(remoteRenameFailure(undefined, 'boom')).toBe('boom');
+  });
+});
+
+describe('is the sync base about this GitHub?', () => {
+  const files = { collectionPaths: ['Postman/W/c1.json'], envPaths: [] };
+  const synced = { 'Postman/W/c1.json': 'b1' };
+
+  it('only when the folder has files there and this machine synced it with that repository', () => {
+    expect(baseIsFromRemote(files, synced)).toBe(true);
+    // Pasta apagada no GitHub: nada lá é "apagado por alguém" item a item.
+    expect(baseIsFromRemote({ collectionPaths: [], envPaths: [] }, synced)).toBe(false);
+    // Outro repositório (ou branch), que já tem uma pasta com este nome.
+    expect(baseIsFromRemote(files, {})).toBe(false);
   });
 });
 

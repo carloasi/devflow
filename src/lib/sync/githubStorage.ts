@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { throwIfSyncCancelled } from "@/lib/sync/syncCenterStore";
 import { encryptData, decryptData } from "@/lib/syncCrypto";
 import { diffCollection, diffEnvironment, fileTitle, prettyContent, type FileChange } from "@/lib/commitDiff";
-import { recordSyncedShas, repoKeyOf, type FileShas } from "@/lib/remoteVersions";
+import { loadSyncedShas, recordSyncedShas, repoKeyOf, type FileShas } from "@/lib/remoteVersions";
 import { MARKERS_FILE } from "@/lib/sync/pushPlan";
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -102,6 +102,17 @@ export class GitHubRateLimitError extends Error {
   }
 }
 
+export class GitHubTimeoutError extends Error {
+  constructor(isRead: boolean) {
+    super(
+      isRead
+        ? "GitHub did not answer in time — check your connection and try again."
+        : "GitHub did not answer in time, so this may or may not have been saved there — sync again to check."
+    );
+    this.name = "GitHubTimeoutError";
+  }
+}
+
 /**
  * 403/429 por limite de taxa caía no "HTTP 403" genérico, indistinguível de
  * um 403 de permissão de verdade (token sem escopo, repo privado sem
@@ -144,6 +155,8 @@ export function rateLimitErrorFrom(res: Response): GitHubRateLimitError | null {
 //    (If-None-Match com o ETag da última resposta). A resposta "não mudou"
 //    (304) não gasta a cota do GitHub — e é o caso comum da checagem de
 //    fundo a cada 3 minutos e de reler um arquivo que já se leu.
+// 4. Conexão pendurada: desiste depois de um tempo SEM NADA chegar. Sem isto
+//    a chamada nunca voltava, e a trava do sync ficava presa com ela.
 
 /** Espera mais longa que vale aguardar sozinho, antes de desistir. */
 /** Quantos arquivos sobem ao mesmo tempo num push. */
@@ -152,6 +165,11 @@ export const BLOB_UPLOAD_CONCURRENCY = 4;
 export const MAX_RATE_LIMIT_WAIT_MS = 60_000;
 const MAX_ATTEMPTS = 4;
 const TRANSIENT = new Set([502, 503, 504]);
+
+/** Sem resposta, ou sem mais nenhum pedaço dela, por este tempo: desiste. */
+export const SILENCE_LIMIT_MS = 60_000;
+/** Um envio não mostra progresso: soma o tempo de subir o corpo a 20 KB/s. */
+const SLOWEST_UPLOAD_BYTES_PER_MS = 20;
 
 /** Trocável nos testes (sem esperar de verdade). */
 export const requestTiming = {
@@ -236,6 +254,53 @@ export function rateLimitIsLow(info: RateLimitInfo): boolean {
   return info.remaining <= Math.min(100, info.limit * 0.05);
 }
 
+/**
+ * Uma chamada com limite de silêncio. O corpo é lido aqui dentro: a conexão
+ * também pode travar no meio dele, depois de os cabeçalhos chegarem. Conta a
+ * partir do último pedaço, então um download lento mas vivo não é cortado.
+ */
+async function fetchOrGiveUp(
+  url: string,
+  init: { method: string; headers: Record<string, string>; body?: string }
+): Promise<GitHubResponse> {
+  const aborter = new AbortController();
+  let release = () => aborter.abort();
+  let expire!: () => void;
+  const expired = new Promise<never>((_, reject) => {
+    expire = () => {
+      reject(new GitHubTimeoutError(init.method === "GET"));
+      release();
+    };
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const allow = (ms: number) => {
+    clearTimeout(timer);
+    timer = setTimeout(expire, ms);
+  };
+  const answer = async (): Promise<GitHubResponse> => {
+    allow(SILENCE_LIMIT_MS + (init.body?.length ?? 0) / SLOWEST_UPLOAD_BYTES_PER_MS);
+    const res = await tauriFetch(url, { ...init, signal: aborter.signal });
+    const reader = res.body?.getReader();
+    if (!reader) return res; // 304, 204
+    // Daqui em diante o pedido já terminou no Rust: solta só o corpo.
+    release = () => void reader.cancel().catch(() => undefined);
+    const chunks: BlobPart[] = [];
+    for (;;) {
+      allow(SILENCE_LIMIT_MS);
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+    }
+    const text = await new Blob(chunks).text();
+    return { ok: res.ok, status: res.status, headers: res.headers, json: async () => JSON.parse(text) };
+  };
+  try {
+    return await Promise.race([answer(), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function githubRequest(
   url: string,
   init: { method?: string; headers: Record<string, string>; body?: string }
@@ -246,7 +311,15 @@ export async function githubRequest(
   for (let attempt = 1; ; attempt++) {
     const cached = isRead ? etagCache.get(cacheKey) : undefined;
     const headers = cached ? { ...init.headers, "If-None-Match": cached.etag } : init.headers;
-    const res = await tauriFetch(url, { ...init, method, headers });
+    let res: Response;
+    try {
+      res = (await fetchOrGiveUp(url, { ...init, method, headers })) as unknown as Response;
+    } catch (e) {
+      // Uma leitura tenta só mais uma vez (a conexão pode ter morrido com o PC
+      // suspenso ou a VPN trocada). Escrita não: pode ter chegado lá.
+      if (isRead && attempt === 1 && e instanceof GitHubTimeoutError) continue;
+      throw e;
+    }
     noteRateLimit(res);
 
     if (res.status === 304 && cached) {
@@ -371,6 +444,10 @@ class PersistedShaMap {
     return removed;
   }
 
+  keys(): string[] {
+    return [...this.load().keys()];
+  }
+
   clear(): void {
     this.load().clear();
     this.scheduleSave();
@@ -464,9 +541,24 @@ export class GitHubStorageClient {
    * visto, e a checagem de conflito do commitFiles não tinha com o que
    * comparar: a exclusão passava direto, mesmo que alguém tivesse mudado o
    * arquivo entre a listagem e o push.
+   *
+   * Um que já foi lido fica com a versão lida: se a da listagem é outra,
+   * alguém mudou no meio, e isso tem que dar conflito.
    */
   rememberListedShas(shas: FileShas): void {
-    for (const [path, sha] of Object.entries(shas)) if (sha) this.rememberSha(path, sha);
+    for (const [path, sha] of Object.entries(shas)) if (sha && !seenShas.has(this.seenKey(path))) this.rememberSha(path, sha);
+  }
+
+  /**
+   * Esquece a versão vista do que não está mais na pasta (alguém apagou lá):
+   * a leitura acabou de ver que não existe. Sem isto, gravar de novo um
+   * desses arquivos dava conflito pra sempre — o sha visto nunca batia com
+   * "não existe", e reler não mudava nada.
+   */
+  forgetUnlisted(folder: string, listed: string[]): void {
+    const prefix = this.seenKey(`${folder}/`);
+    const there = new Set(listed.map((path) => this.seenKey(path)));
+    for (const key of seenShas.keys()) if (key.startsWith(prefix) && !there.has(key)) seenShas.delete(key);
   }
 
   /** sha com que gravar: o visto por último, ou o atual se nunca foi lido. */
@@ -507,6 +599,12 @@ export class GitHubStorageClient {
     return items.filter((item) => item.type === "dir");
   }
 
+  private branchNotFound(status = 404): Error {
+    return new Error(
+      `HTTP ${status}: branch "${this.config.branch}" not found in ${this.config.owner}/${this.config.repo} (or this token has no access to it).`
+    );
+  }
+
   /**
    * Todos os arquivos e pastas do repositório num `ref` (branch, commit ou
    * árvore), numa chamada SÓ (git/trees, recursivo) — no lugar de uma
@@ -525,6 +623,7 @@ export class GitHubStorageClient {
       const segments = target.split("/").map(encodeURIComponent).join("/");
       const head = await this.gitJson<{ object: { sha: string } }>(`/ref/heads/${segments}`);
       if (!head.data) {
+        if (head.status === 404 && !ref) throw this.branchNotFound();
         if (head.status === 404 || head.status === 409) return [];
         throw new Error(`HTTP ${head.status} while reading branch "${target}" on GitHub`);
       }
@@ -543,7 +642,10 @@ export class GitHubStorageClient {
       method: "GET",
       headers: this.headers(),
     });
-    // Branch que não existe, ou repositório ainda vazio: nada lá.
+    // A branch da configuração não existe, ou o token não vê o repositório: não
+    // é "nada lá". Lido como vazio, o push tirava daqui tudo o que "sumiu".
+    if (res.status === 404 && !ref) throw rateLimitErrorFrom(res) ?? this.branchNotFound();
+    // Repositório ainda sem nenhum commit (409), ou commit que não existe.
     if (res.status === 404 || res.status === 409) return [];
     if (!res.ok) throw rateLimitErrorFrom(res) ?? new Error(`HTTP ${res.status} while listing the repository on GitHub`);
     const data = (await res.json()) as { tree?: TreeEntry[]; truncated?: boolean };
@@ -601,26 +703,26 @@ export class GitHubStorageClient {
 // Lista recursivamente todos os arquivos (não diretórios) dentro de um path,
 // descendo em subpastas. Usado para descobrir tudo que precisa ser apagado
 // ao excluir um workspace remoto inteiro.
-async listAllFilesRecursive(path: string): Promise<RepoItem[]> {
+async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
   // Strict: rename e exclusão decidem o que mover/apagar por esta lista — uma
   // falha de rede não pode parecer "a pasta está vazia" (rename que não faz
   // nada sem avisar, exclusão que apaga só parte e diz que terminou).
   // A árvore inteira numa chamada; sem ela, pasta por pasta.
-  const tree = await this.repoTree();
+  const tree = await this.repoTree(ref);
   if (tree) {
     const prefix = `${path.replace(/\/+$/, "")}/`;
     return tree
       .filter((e) => e.type === "blob" && e.path.startsWith(prefix))
       .map((e) => ({ name: e.path.split("/").pop() ?? e.path, path: e.path, type: "file", sha: e.sha }));
   }
-  const items = await this.listDirectoryStrict(path);
+  const items = await this.listDirectoryStrict(path, ref);
   const files: RepoItem[] = [];
 
   for (const item of items) {
     if (item.type === "file") {
       files.push(item);
     } else if (item.type === "dir") {
-      const nested = await this.listAllFilesRecursive(item.path);
+      const nested = await this.listAllFilesRecursive(item.path, ref);
       files.push(...nested);
     }
   }
@@ -1080,7 +1182,7 @@ async listAllFilesRecursive(path: string): Promise<RepoItem[]> {
     }
 
     const firstLine = String(data?.commit?.message ?? "").split("\n")[0];
-    return this.commitFiles(changes, `Revert "${firstLine}" (${sha.slice(0, 7)})`);
+    return this.commitFiles(changes, `Revert "${firstLine}" (${sha.slice(0, 7)})`, { remoteOnly: true });
   }
 
   async putFile(path: string, content: any, message: string, opts?: { force?: boolean }): Promise<void> {
@@ -1160,7 +1262,7 @@ async listAllFilesRecursive(path: string): Promise<RepoItem[]> {
     return `${this.baseUrl}/repos/${this.config.owner}/${this.config.repo}/git${path}`;
   }
 
-  private async gitJson<T>(path: string, init?: { method: string; body: unknown }): Promise<{ status: number; data: T | null }> {
+  private async gitJson<T>(path: string, init?: { method: string; body: unknown }): Promise<{ status: number; data: T | null; message?: string }> {
     const res = await githubRequest(this.gitUrl(path), {
       method: init?.method ?? "GET",
       headers: this.headers(),
@@ -1169,10 +1271,10 @@ async listAllFilesRecursive(path: string): Promise<RepoItem[]> {
     if (!res.ok) {
       const rateLimit = rateLimitErrorFrom(res);
       if (rateLimit) throw rateLimit;
+      const errBody = (await res.json().catch(() => ({}))) as any;
       // Quem chama decide o que fazer com 404/409/422 (branch vazia, ref
       // que andou); o resto vira erro com o status no texto (isAuthError).
-      if ([404, 409, 422].includes(res.status)) return { status: res.status, data: null };
-      const errBody = (await res.json().catch(() => ({}))) as any;
+      if ([404, 409, 422].includes(res.status)) return { status: res.status, data: null, message: errBody?.message };
       throw new Error(`HTTP ${res.status}${errBody?.message ? `: ${errBody.message}` : ""}`);
     }
     return { status: res.status, data: (await res.json()) as T };
@@ -1185,24 +1287,24 @@ async listAllFilesRecursive(path: string): Promise<RepoItem[]> {
    * marcadores, que o pull mescla em vez de revisar). Com `force` no
    * cliente, nada passa.
    *
+   * `remoteOnly`: o que é gravado NÃO está aqui (reverter um commit). O arquivo
+   * não conta como sincronizado, e o aviso de novidade no GitHub aparece.
+   *
    * Devolve os paths em conflito sem gravar nada, ou o sha de cada arquivo
    * gravado. Repositório sem nenhum commit ainda: cai na Contents API, um
    * arquivo por vez, que é a única que cria o primeiro commit.
    */
   async commitFiles(
     changes: { path: string; content?: unknown; delete?: boolean; noCheck?: boolean }[],
-    message: string
+    message: string,
+    options: { remoteOnly?: boolean } = {}
   ): Promise<{ ok: true; written: FileShas } | { ok: false; conflicts: string[] }> {
-    // Segmento a segmento: uma branch "feature/x" é o caminho heads/feature/x
-    // na rota da ref. Codificada inteira ("feature%2Fx"), a rota não acha a
-    // branch.
-    const branch = this.config.branch.split("/").map(encodeURIComponent).join("/");
     const writes = changes.filter((c) => !c.delete);
     const deletes = changes.filter((c) => c.delete);
 
     // "Cancelar" da Central: antes de mandar qualquer coisa.
     throwIfSyncCancelled();
-    const head0 = await this.gitJson<{ object: { sha: string } }>(`/ref/heads/${branch}`);
+    const head0 = await this.readHead();
     if (!head0.data) {
       // 409 = repositório ainda sem nenhum commit: só a Contents API cria o
       // primeiro. Qualquer outra resposta (404: branch que não existe, ou
@@ -1210,9 +1312,7 @@ async listAllFilesRecursive(path: string): Promise<RepoItem[]> {
       // arquivo aqui fazia um commit por arquivo, sem a garantia de tudo ou
       // nada, e no fim falhava do mesmo jeito.
       if (head0.status === 409) return this.commitFilesOneByOne(changes, message);
-      throw new Error(
-        `HTTP ${head0.status}: branch "${this.config.branch}" not found in ${this.config.owner}/${this.config.repo} (or this token has no access to it).`
-      );
+      throw this.branchNotFound(head0.status);
     }
 
     // Cifra e cria cada blob UMA vez (o retry reaproveita) — e só dos
@@ -1232,7 +1332,6 @@ async listAllFilesRecursive(path: string): Promise<RepoItem[]> {
       return blob.data.sha;
     };
 
-    const identity = await buildCommitIdentity();
     let headSha = head0.data.object.sha;
 
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -1308,7 +1407,7 @@ async listAllFilesRecursive(path: string): Promise<RepoItem[]> {
           rememberContent(sha, w.content);
           if (!unchanged.has(w.path)) rememberRecentWrite(this.repoKey, w.path, sha);
         }
-        await recordSyncedShas(this.repoKey, recorded);
+        if (!options.remoteOnly) await recordSyncedShas(this.repoKey, recorded);
         return { ok: true as const, written };
       };
 
@@ -1322,32 +1421,8 @@ async listAllFilesRecursive(path: string): Promise<RepoItem[]> {
       ];
       // Nada mudou de verdade: sem commit vazio.
       if (tree.length === 0) return writes.length > 0 ? finish({}) : { ok: true, written: {} };
-      // Último ponto seguro: até aqui nada mudou no GitHub (os blobs soltos
-      // não aparecem em lugar nenhum). Depois do commit, o envio está feito.
-      throwIfSyncCancelled();
-
-      const newTree = await this.gitJson<{ sha: string }>("/trees", {
-        method: "POST",
-        body: { base_tree: baseTree, tree },
-      });
-      if (!newTree.data) throw new Error(`HTTP ${newTree.status} while building the commit`);
-
-      const newCommit = await this.gitJson<{ sha: string }>("/commits", {
-        method: "POST",
-        body: {
-          message,
-          tree: newTree.data.sha,
-          parents: [headSha],
-          ...(identity ? { author: identity, committer: identity } : {}),
-        },
-      });
-      if (!newCommit.data) throw new Error(`HTTP ${newCommit.status} while creating the commit`);
-
-      const moved = await this.gitJson<unknown>(`/refs/heads/${branch}`, {
-        method: "PATCH",
-        body: { sha: newCommit.data.sha, force: false },
-      });
-      if (moved.data) {
+      const movedTo = await this.commitTree(headSha, baseTree, tree, message);
+      if (movedTo === null) {
         const gone: Record<string, null> = {};
         for (const d of deletes) {
           gone[d.path] = null;
@@ -1356,16 +1431,132 @@ async listAllFilesRecursive(path: string): Promise<RepoItem[]> {
         }
         return finish(gone);
       }
-
-      // 422 = não é fast-forward: alguém enviou entre ler o topo e mover a
-      // ref. Relê o topo e tenta de novo — a checagem acima pega o caso em
-      // que essa pessoa mexeu num arquivo deste push.
-      const head = await this.gitJson<{ object: { sha: string } }>(`/ref/heads/${branch}`);
-      if (!head.data) throw new Error(`HTTP ${head.status} while reading ${this.config.branch}`);
-      headSha = head.data.object.sha;
+      // Alguém enviou no meio: de novo em cima do novo topo — a checagem acima
+      // pega o caso em que essa pessoa mexeu num arquivo deste push.
+      headSha = movedTo;
     }
 
     throw new Error("GitHub kept changing while pushing — try again in a moment.");
+  }
+
+  /**
+   * Muda uma pasta de nome num commit só, sem baixar nada: os mesmos blobs, em
+   * outro caminho, a partir do topo DAQUELE commit. Relendo e regravando cada
+   * arquivo, o que alguém enviasse no meio ficava pra trás na pasta antiga ou
+   * era trocado pela versão lida antes.
+   */
+  async moveFolder(from: string, to: string, message: string): Promise<"moved" | "nothing" | "exists"> {
+    const head = await this.readHead();
+    if (head.status === 409) return "nothing"; // repositório sem nenhum commit
+    if (!head.data) throw this.branchNotFound(head.status);
+    let headSha = head.data.object.sha;
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const files = await this.listAllFilesRecursive(from, headSha);
+      if (files.length === 0) return "nothing";
+      if ((await this.listAllFilesRecursive(to, headSha)).length > 0) return "exists";
+      const commit = await this.gitJson<{ tree: { sha: string } }>(`/commits/${headSha}`);
+      if (!commit.data) throw new Error(`HTTP ${commit.status} while reading ${this.config.branch}`);
+
+      const moves = files.map((f) => ({ old: f.path, path: `${to}${f.path.slice(from.length)}`, sha: f.sha! }));
+      const movedTo = await this.commitTree(
+        headSha,
+        commit.data.tree.sha,
+        moves.flatMap((m) => [
+          { path: m.path, mode: "100644", type: "blob", sha: m.sha },
+          { path: m.old, mode: "100644", type: "blob", sha: null },
+        ]),
+        message
+      );
+      if (movedTo !== null) {
+        headSha = movedTo;
+        continue;
+      }
+      // A versão vista e a sincronizada vão junto como estavam: o que um colega
+      // tinha enviado e ainda não chegou aqui continua sendo novidade.
+      const synced = await loadSyncedShas(this.repoKey);
+      const changes: Record<string, string | null> = {};
+      for (const m of moves) {
+        this.rememberSha(m.path, seenShas.get(this.seenKey(m.old)));
+        this.rememberSha(m.old, undefined);
+        rememberRecentWrite(this.repoKey, m.path, m.sha);
+        rememberRecentWrite(this.repoKey, m.old, null);
+        if (synced[m.old]) changes[m.path] = synced[m.old];
+        changes[m.old] = null;
+      }
+      await recordSyncedShas(this.repoKey, changes, { remoteToo: false });
+      return "moved";
+    }
+
+    throw new Error("GitHub kept changing while renaming — try again in a moment.");
+  }
+
+  // Segmento a segmento: uma branch "feature/x" é o caminho heads/feature/x na
+  // rota da ref. Codificada inteira ("feature%2Fx"), a rota não acha a branch.
+  private get branchPath(): string {
+    return this.config.branch.split("/").map(encodeURIComponent).join("/");
+  }
+
+  private readHead() {
+    return this.gitJson<{ object: { sha: string } }>(`/ref/heads/${this.branchPath}`);
+  }
+
+  /**
+   * Cria o commit em cima de `headSha` e avança a branch, sem force. `null` =
+   * feito; um sha = alguém enviou no meio, e este é o topo de agora.
+   */
+  private async commitTree(
+    headSha: string,
+    baseTree: string,
+    tree: { path: string; mode: string; type: string; sha: string | null }[],
+    message: string
+  ): Promise<string | null> {
+    // Último ponto seguro: até aqui nada mudou no GitHub (os blobs soltos não
+    // aparecem em lugar nenhum). Depois do commit, o envio está feito.
+    throwIfSyncCancelled();
+    const identity = await buildCommitIdentity();
+
+    const newTree = await this.gitJson<{ sha: string }>("/trees", {
+      method: "POST",
+      body: { base_tree: baseTree, tree },
+    });
+    if (!newTree.data) throw new Error(`HTTP ${newTree.status} while building the commit`);
+
+    const newCommit = await this.gitJson<{ sha: string }>("/commits", {
+      method: "POST",
+      body: {
+        message,
+        tree: newTree.data.sha,
+        parents: [headSha],
+        ...(identity ? { author: identity, committer: identity } : {}),
+      },
+    });
+    if (!newCommit.data) throw new Error(`HTTP ${newCommit.status} while creating the commit`);
+    const newSha = newCommit.data.sha;
+
+    const moved = await this.gitJson<unknown>(`/refs/heads/${this.branchPath}`, {
+      method: "PATCH",
+      body: { sha: newSha, force: false },
+    }).catch(async (e) => {
+      // A resposta se perdeu, mas a branch pode ter andado. Dado como falha,
+      // o que subiu voltaria no próximo sync como mudança de outra pessoa.
+      const now = await this.readHead().catch(() => null);
+      if (now?.data?.object.sha !== newSha) throw e;
+      return { status: 200, data: {}, message: undefined };
+    });
+    if (moved.data) return null;
+
+    const head = await this.readHead();
+    if (!head.data) throw new Error(`HTTP ${head.status} while reading ${this.config.branch}`);
+    const now = head.data.object.sha;
+    // O 422 é o mesmo pra "alguém enviou no meio" e pra uma regra do repositório
+    // (branch protegida). Na regra a branch não andou, e tentar de novo não adianta.
+    if (now === headSha && moved.message && !/fast.?forward/i.test(moved.message)) {
+      throw new Error(
+        `GitHub refused to update the branch "${this.config.branch}" (HTTP ${moved.status}): ${moved.message.replace(/\s+/g, " ").trim()}`
+      );
+    }
+    return now;
   }
 
   /** Caminho antigo, arquivo por arquivo — só pra repositório sem commit. */

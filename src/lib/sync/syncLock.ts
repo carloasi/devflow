@@ -91,6 +91,27 @@ export function holdsSyncLock(token: string | null | undefined): boolean {
   return !!token && holder?.token === token;
 }
 
+/**
+ * Trocar, criar, apagar ou renomear o workspace aberto usa a MESMA trava: um
+ * push ou pull lê a árvore do workspace aberto depois de esperar o GitHub, e
+ * trocá-lo nesse meio mandava as collections de um pra pasta do outro.
+ *
+ * Com uma revisão aberta também não: ela é aplicada no workspace aberto, e
+ * não segura a trava enquanto a pessoa decide.
+ *
+ * `held`: a trava de quem já está mudando de workspace (apagar o aberto troca
+ * pra outro) — segue com ela.
+ */
+export function acquireWorkspaceChange(
+  reviewOpen: boolean,
+  held?: string | null
+): { lock: string } | { blockedBy: 'review' | 'sync' } {
+  if (reviewOpen) return { blockedBy: 'review' };
+  if (holdsSyncLock(held)) return { lock: held! };
+  const lock = acquireSyncLock('workspace change');
+  return lock ? { lock } : { blockedBy: 'sync' };
+}
+
 /** O que está rodando agora (`null` = nada). */
 export function syncLockHolder(): string | null {
   return holder?.what ?? null;

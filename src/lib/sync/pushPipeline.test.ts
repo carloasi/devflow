@@ -70,13 +70,25 @@ describe('preparePush — workspace', () => {
     expect(Object.fromEntries(p.send.environments[0].values.map(v => [v.key, v.value]))).toEqual({ url: 'u1', user: 'bia' });
   });
 
-  it('reviewed: collections go as decided, without a new merge', () => {
-    const local = [col('c1', [req('a', 'decided'), req('b', 'b0')]), col('c2', [req('x', 'x0')])];
-    const remote = [col('c1', [req('a', 'a-theirs'), req('b', 'b0')]), col('c2', [req('x', 'x0')])];
-    const p = preparePush(input({ mode: 'reviewed', local: { collections: local, environments: syncedEnvs }, remote: { collections: remote, environments: syncedEnvs } }));
+  // A revisão grava o GitHub que mostrou como base; o envio vem depois.
+  const seen = [col('c1', [req('a', 'a-theirs'), req('b', 'b0'), req('new-there')])];
+  const decided = [col('c1', [req('a', 'decided'), req('b', 'b0')]), col('c2', [req('x', 'x0')])];
+  const afterReview = (remote: CollectionItem[]) =>
+    preparePush(input({ local: { collections: decided, environments: [] }, remote: { collections: remote, environments: [] }, base: nodeHashes(seen), pendingCollectionIds: new Set(['c1', 'c2']) }));
+
+  it('after a review: what was decided goes up without asking again', () => {
+    const p = afterReview(seen);
     expect(p.status).toBe('ready');
     if (p.status !== 'ready') return;
-    expect(bodyOf(p.send.collections, 'c1', 'a')).toBe('decided');
+    // "Mine" na request, na que só existe lá (fica apagada) e na collection apagada lá (volta).
+    expect(p.send.collections).toEqual(decided);
+    expect(p.localNext.collections).toBeNull();
+  });
+
+  it('after a review: what a teammate pushed while it was open comes in; the same item asks again', () => {
+    const p = afterReview([col('c1', [req('a', 'a-theirs'), req('b', 'b-later'), req('new-there')])]);
+    expect(p.status === 'ready' && [bodyOf(p.send.collections, 'c1', 'a'), bodyOf(p.send.collections, 'c1', 'b')]).toEqual(['decided', 'b-later']);
+    expect(afterReview([col('c1', [req('a', 'a-later'), req('b', 'b0'), req('new-there')])])).toMatchObject({ status: 'review', conflicts: ['a'] });
   });
 
   it('force: yours, as it is', () => {
