@@ -40,3 +40,51 @@
 ) {
   clip-path: polygon(0 0, calc(100% - 11px) 0, 100% 11px, 100% 100%, 11px 100%, 0 calc(100% - 11px));
 }
+
+/* Fase 3: paleta e fundo animado — reaproveita a paleta/SVG do tema
+   Arasaka (coral/preto-avermelhado), só que fixos aqui: o skin impõe essa
+   cor por cima de QUALQUER tema escolhido (ex.: tema "Light" + skin
+   Cyberpunk = ainda fica nessa paleta escura). Por isso o seletor é
+   "html[data-skin=...]" em vez de só "[data-skin=...]": especificidade
+   (0,1,1) bate a de "[data-theme='x']" (0,1,0) mesmo se o tema vier
+   depois no CSS compilado. */
+html[data-skin='cyberpunk'] {
+  --color-pm-bg: #11080a;
+  --color-pm-sidebar: #14090b;
+  --color-pm-border: #4a1418;
+  --color-pm-accent: #f05a5a;
+  --color-pm-text: #f5d6d6;
+  --color-pm-text-muted: #9e6b6b;
+  --color-pm-text-secondary: #d99a9a;
+  --color-pm-hover: #1c0d10;
+  --color-pm-row-active: #241012;
+  --color-pm-surface: #180b0d;
+}
+
+/* Mesmo fundo animado (SVG + varredura de cor + feixe vertical) do tema
+   Arasaka, só que em #app-root escopado por html[data-skin=...] — por
+   especificidade (1,1,1), sempre vence o #app-root de qualquer tema
+   (1,1,0), inclusive o Arasaka de verdade. */
+html[data-skin='cyberpunk'] #app-root {
+  background-image:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='44'%3E%3Cpath d='M2 2h6M2 2v6' stroke='%23f05a5a' stroke-width='0.8' opacity='0.5'/%3E%3Cpath d='M138 42h-6M138 42v-6' stroke='%23f05a5a' stroke-width='0.8' opacity='0.5'/%3E%3Cpath d='M0 5L140 39' stroke='%23f05a5a' stroke-width='0.5' opacity='0.12'/%3E%3Crect x='100' y='6' width='1' height='32' fill='%23f05a5a' opacity='0.35'/%3E%3Crect x='103' y='6' width='2' height='32' fill='%23f05a5a' opacity='0.3'/%3E%3Crect x='108' y='6' width='1' height='32' fill='%23f05a5a' opacity='0.4'/%3E%3Crect x='112' y='6' width='3' height='32' fill='%23f05a5a' opacity='0.25'/%3E%3Crect x='118' y='6' width='1' height='32' fill='%23f05a5a' opacity='0.4'/%3E%3Crect x='122' y='6' width='2' height='32' fill='%23f05a5a' opacity='0.3'/%3E%3Crect x='127' y='6' width='1' height='32' fill='%23f05a5a' opacity='0.4'/%3E%3Ctext x='3' y='11' font-family='monospace' font-size='5' fill='%23f05a5a' opacity='0.5'%3E01001101%3C/text%3E%3Ctext x='46' y='41' font-family='monospace' font-size='5' fill='%23f05a5a' opacity='0.5'%3E1010%3C/text%3E%3Ccircle cx='90' cy='8' r='1.3' fill='%23f59e0b' opacity='0.75'/%3E%3Ctext x='55' y='32' font-size='16' font-weight='700' fill='%23f05a5a' opacity='0.85'%3E%E6%AD%A6%E5%A3%AB%3C/text%3E%3C/svg%3E"),
+    linear-gradient(120deg, rgba(240,90,90,0.32), rgba(255,110,110,0.2), rgba(240,90,90,0.32)),
+    linear-gradient(to bottom, transparent 0%, rgba(240,90,90,0.5) 48%, rgba(240,90,90,0.5) 52%, transparent 100%);
+  background-repeat: repeat, no-repeat, no-repeat;
+  background-size: 140px 44px, 200% 200%, 100% 320%;
+  animation: cyberpunk-skin-scan 6s ease-in-out infinite;
+}
+@keyframes cyberpunk-skin-scan {
+  0% { background-position: 0 0, 0% 50%, 0% -110%; }
+  50% { background-position: 0 0, 100% 50%, 0% 110%; }
+  100% { background-position: 0 0, 0% 50%, 0% -110%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-skin='cyberpunk'] #app-root { animation: none; }
+}
+
+/* Mesma exposição do fundo de #app-root através da barra de título (ver
+   nota igual nos temas, em globals.css). */
+html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
+  background-color: transparent;
+}
