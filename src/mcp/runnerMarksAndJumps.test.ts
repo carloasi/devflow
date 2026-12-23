@@ -147,9 +147,9 @@ describe('saltos do setNextRequest', () => {
     );
     const created = (ctx.addCollectionItem as any).mock.calls[0][1] as CollectionItem;
     const [p1, p2, p3] = created.item!;
-    expect(p1.request.scripts.postResponse).toContain(`setNextRequest("${p1.name}")`);
-    expect(p2.request.scripts.postResponse).toContain(`setNextRequest("${p2.name}")`);
-    expect(p3.request.scripts.postResponse).toContain(`setNextRequest("${p3.name}")`);
+    expect(p1.request!.scripts!.postResponse).toContain(`setNextRequest("${p1.name}")`);
+    expect(p2.request!.scripts!.postResponse).toContain(`setNextRequest("${p2.name}")`);
+    expect(p3.request!.scripts!.postResponse).toContain(`setNextRequest("${p3.name}")`);
   });
 
   const jumpTree = () =>

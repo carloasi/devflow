@@ -160,7 +160,7 @@ export interface McpToolDefinition {
 
 // Doc da pasta (flow/suíte) aceita por create_folder, create_flow e a receita.
 const FOLDER_DOCS_HELP =
-  'Optional docs of the folder (Markdown), shown in its Docs dialog: goal of the flow, prerequisites, what each step does and passes on, expected result. Never token/password/key values — use the {{variable}} name.';
+  'Folder docs (Markdown): goal of the flow, prerequisites, what each step does and passes on, expected result. Never token/password/key values — use the {{variable}} name.';
 
 export const MCP_TOOLS: McpToolDefinition[] = [
   {
@@ -337,7 +337,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       properties: {
         confirmProduction: {
           type: 'boolean',
-          description: 'Not needed: DevFlow itself asks the user, in its own window, before a run against production.',
+          description: 'Not needed: DevFlow asks the user in its own window.',
         },
         confirmRerun: {
           type: 'boolean',
@@ -366,12 +366,12 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         folderId: {
           type: 'string',
           description:
-            'Folder id (from list_folders or the folderId field of list_requests). The full folderPath string also works, e.g. "Barramento B2B - Dev / Flows / Booking Flow".',
+            'Folder id or full path (as in list_folders), e.g. "Barramento B2B - Dev / Flows / Booking Flow".',
         },
         environment: { type: 'string', description: 'Environment name. Defaults to the app selection.' },
         confirmProduction: {
           type: 'boolean',
-          description: 'Not needed: DevFlow itself asks the user, in its own window, before a run against production.',
+          description: 'Not needed: DevFlow asks the user in its own window.',
         },
         confirmRerun: {
           type: 'boolean',
@@ -433,7 +433,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       properties: {
         confirmProduction: {
           type: 'boolean',
-          description: 'Not needed: DevFlow itself asks the user, in its own window, before a run against production.',
+          description: 'Not needed: DevFlow asks the user in its own window.',
         },
         confirmRerun: {
           type: 'boolean',
