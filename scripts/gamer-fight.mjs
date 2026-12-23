@@ -3,7 +3,7 @@
 // é a de MOVES em src/components/skins/GamerFight.tsx.
 // Uso: node scripts/gamer-fight.mjs
 import { writeFileSync } from 'node:fs';
-import { deflateSync, crc32 } from 'node:zlib';
+import { png } from './png.mjs';
 
 const W = 150, H = 88, N = 30, GROUND = 83, HOME = 40;
 const TAU = Math.PI * 2;
@@ -276,14 +276,6 @@ rows.forEach((m, row) => {
     for (let y = 0; y < H; y++) out.set(sheet.px.subarray(y * W * 4, (y + 1) * W * 4), ((row * H + y) * sw + f * W) * 4);
   }
 });
-const raw = Buffer.alloc((sw * 4 + 1) * sh);
-for (let y = 0; y < sh; y++) out.copy(raw, y * (sw * 4 + 1) + 1, y * sw * 4, (y + 1) * sw * 4);
-const chunk = (type, data) => {
-  const body = Buffer.concat([Buffer.from(type), data]), b = Buffer.alloc(body.length + 8);
-  b.writeUInt32BE(data.length, 0); body.copy(b, 4); b.writeUInt32BE(crc32(body), body.length + 4);
-  return b;
-};
-const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(sw, 0); ihdr.writeUInt32BE(sh, 4); ihdr.set([8, 6, 0, 0, 0], 8);
-const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
-writeFileSync(new URL('../public/themes/gamer-fight.png', import.meta.url), png);
-console.log(`${sw}x${sh}, ${rows.length} golpes, ${(png.length / 1024).toFixed(0)} KB`);
+const file = png(sw, sh, out);
+writeFileSync(new URL('../public/themes/gamer-fight.png', import.meta.url), file);
+console.log(`${sw}x${sh}, ${rows.length} golpes, ${(file.length / 1024).toFixed(0)} KB`);

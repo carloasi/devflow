@@ -649,7 +649,7 @@
   --color-pm-surface: #1e100e;
 }
 
-/* Gamer — faixa RGB, luta em pixel pela tela e gatinho no rodapé. A arte está em skins/gamer.css. */
+/* Gamer — faixa RGB, luta em pixel pela tela e corrida no rodapé. A arte está em skins/gamer.css. */
 [data-theme='gamer'] {
   --color-pm-on-accent: var(--color-pm-bg);
   --color-pm-bg: #0b0a13;

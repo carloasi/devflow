@@ -8411,6 +8411,9 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
           </button>
         </div>
 
+        {/* Corrida em pixel do Gamer (gamer.css); escondida nos outros temas. */}
+        <div id="gamer-run" aria-hidden="true"><i /></div>
+
         <div className="flex items-center h-full">
           <button
             onClick={() => { setConsoleFilter('warn'); setConsoleOpen(true); }}
