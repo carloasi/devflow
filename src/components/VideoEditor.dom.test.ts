@@ -132,6 +132,91 @@ describe('VideoEditor', () => {
     expect(container.textContent).toContain('Todas as partes foram removidas');
   });
 
+  it('tecla segurada não fica removendo e restaurando a parte', async () => {
+    await open();
+    await key('Delete');
+    await key('Delete', { repeat: true });
+    expect(kinds()).toEqual(['removed']);
+  });
+
+  it('cortar onde não há nada pra cortar não gasta um "Desfazer"', async () => {
+    await open();
+    await click('Cortar antes'); // cursor no começo: nada antes dele
+    expect(button('Desfazer').disabled).toBe(true);
+  });
+
+  it('"Cortar depois" deixa o cursor no que ficou, e não na parte removida', async () => {
+    await open();
+    await goTo('30');
+    await click('Cortar depois');
+    expect(container.textContent).not.toContain('Parte removida');
+    expect(button('Remover parte')).toBeTruthy();
+  });
+
+  it('clicar em "Abrir pasta" não rouba a tecla espaço da prévia', async () => {
+    await open();
+    await click('Salvar corte');
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    button('Abrir pasta').dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true); // sem isto o botão pega o foco
+  });
+
+  it('refazer e recomeçar; recomeçar também se desfaz', async () => {
+    await open();
+    await goTo('30');
+    await click('Dividir');
+    await click('Remover parte');
+    await key('z', { ctrlKey: true });
+    expect(kinds()).toEqual(['kept', 'kept']);
+    await key('y', { ctrlKey: true });
+    expect(kinds()).toEqual(['kept', 'removed']);
+    await click('Desfazer');
+    await key('z', { ctrlKey: true, shiftKey: true });
+    expect(kinds()).toEqual(['kept', 'removed']);
+    await click('Recomeçar');
+    expect(kinds()).toEqual(['kept']);
+    expect(button('Recomeçar').disabled).toBe(true);
+    await click('Desfazer');
+    expect(kinds()).toEqual(['kept', 'removed']);
+    await click('Desfazer');
+    await click('Remover parte'); // edição nova: não há mais o que refazer
+    expect(button('Refazer').disabled).toBe(true);
+  });
+
+  it('fechar com cortes não exportados pergunta antes; sem cortes ou já exportado, fecha direto', async () => {
+    await open();
+    await goTo('30');
+    await click('Dividir');
+    await key('Escape');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Fechar sem exportar?');
+    await key('Escape'); // Esc na pergunta = não fazer nada
+    expect(onClose).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('Fechar sem exportar?');
+    await click('Fechar');
+    await click('Descartar cortes');
+    expect(onClose).toHaveBeenCalledOnce();
+    await click('Salvar corte');
+    await key('Escape');
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('Tab dá a volta dentro do editor, sem ir pro app atrás dele', async () => {
+    await open();
+    button('Salvar corte').focus(); // o último habilitado: 90 s não vira GIF
+    await key('Tab');
+    expect(document.activeElement).toBe(container.querySelector('input'));
+    await key('Tab', { shiftKey: true });
+    expect(document.activeElement).toBe(button('Salvar corte'));
+  });
+
+  it('tempo passa de um minuto como minutos', async () => {
+    await open();
+    expect(container.textContent).toContain('de 1:30,0');
+    await goTo('65.3');
+    expect(container.textContent).toContain('1:05,3 de');
+  });
+
   it('vídeo que não abre avisa', async () => {
     invoke.mockRejectedValue('arquivo sumiu');
     await open();

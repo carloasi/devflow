@@ -26,6 +26,12 @@ describe('videoParts', () => {
     expect(keptRanges(removeSide(removeSide(parts, 2, 'before'), 8, 'after'))).toEqual([[2, 8]]);
   });
 
+  it('cortar de um lado que já não tem nada não muda nada', () => {
+    expect(removeSide(whole, 0, 'before')).toBe(whole);
+    const cut = removeSide(whole, 5, 'after');
+    expect(removeSide(cut, 7, 'after')).toBe(cut);
+  });
+
   it('a prévia pula o que foi removido e para no fim', () => {
     const ranges = keptRanges(toggleRemoved(splitAt(splitAt(whole, 3), 6), 1));
     expect(nextPlayable(ranges, 1)).toBe(1);

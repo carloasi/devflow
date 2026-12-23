@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
-import { Pause, Play } from 'lucide-react';
+import { Pause, Play, Redo2, RotateCcw, Undo2 } from 'lucide-react';
 import { keptRanges, nextPlayable, partIndexAt, removeSide, splitAt, toggleRemoved, type VideoPart } from '@/lib/videoParts';
 
 // Corta o vídeo recém-gravado em quantas partes quiser e exporta o que sobrou em
@@ -22,7 +22,14 @@ const STEP = 0.1;
 
 const buttonClass = 'flex items-center gap-1 rounded px-2 py-1 text-[12px] text-pm-text-secondary hover:bg-pm-hover disabled:opacity-50';
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const seconds = (value: number) => `${value.toFixed(1).replace('.', ',')} s`;
+/** `12,3 s`; passando de um minuto, `1:05,3`. */
+const seconds = (value: number) => {
+  const tenths = Math.round(value * 10);
+  const text = tenths <= 600
+    ? `${(tenths / 10).toFixed(1)} s`
+    : `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`;
+  return text.replace('.', ',');
+};
 
 export function RevealButton({ path }: { path: string }) {
   return (
@@ -40,10 +47,15 @@ export function RevealButton({ path }: { path: string }) {
 }
 
 export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const [duration, setDuration] = useState(0);
   const [parts, setParts] = useState<VideoPart[]>([]);
   const [history, setHistory] = useState<VideoPart[][]>([]);
+  const [undone, setUndone] = useState<VideoPart[][]>([]);
+  // Cortes do último arquivo exportado: fechar com outros pergunta antes.
+  const [exported, setExported] = useState<VideoPart[] | null>(null);
+  const [confirmingClose, setConfirmingClose] = useState(false);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [busy, setBusy] = useState<'mp4' | 'gif' | null>(null);
@@ -53,6 +65,7 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
   const ranges = useMemo(() => keptRanges(parts), [parts]);
   const current = partIndexAt(parts, time);
   const ready = !!duration && !busy;
+  const edited = parts.length > 1 || !!parts[0]?.removed;
 
   useEffect(() => {
     let stale = false;
@@ -104,31 +117,71 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
 
   const apply = (next: VideoPart[]) => {
     if (next === parts) return;
-    setHistory(old => [...old, parts]);
+    setHistory([...history, parts]);
+    setUndone([]);
     setParts(next);
+    setConfirmingClose(false);
   };
   const undo = () => {
     const previous = history.at(-1);
     if (!previous) return;
     setHistory(history.slice(0, -1));
+    setUndone([...undone, parts]);
     setParts(previous);
+  };
+  const redo = () => {
+    const next = undone.at(-1);
+    if (!next) return;
+    setUndone(undone.slice(0, -1));
+    setHistory([...history, parts]);
+    setParts(next);
+  };
+  const cutAfter = () => {
+    apply(removeSide(parts, time, 'after'));
+    // A divisa já é da parte removida: volta um tiquinho pra ficar no que sobrou.
+    seek(time - 0.01);
+  };
+  // Só dá pra abrir o editor logo depois de gravar: sem perguntar, um Esc sem
+  // querer perdia todos os cortes.
+  const requestClose = () => {
+    if (edited && parts !== exported) setConfirmingClose(true);
+    else onClose();
   };
 
   // Refeito a cada render (como o `togglePause` do ScreenRecorder), pra tecla
   // sempre ver o estado atual. Devolve se a tecla era daqui.
   const onKeyRef = useRef<(e: KeyboardEvent) => boolean>(() => false);
   onKeyRef.current = e => {
+    if (e.key === 'Tab') {
+      // Sem isto o Tab ia pros botões do app, escondidos atrás do editor.
+      const items = [...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])') ?? [])];
+      const index = items.indexOf(document.activeElement as HTMLElement);
+      items.at((index + (e.shiftKey ? -1 : 1)) % items.length)?.focus();
+      return true;
+    }
     if (busy) return false;
-    if (e.key === 'Escape') { onClose(); return true; }
+    const arrow = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
+    // Tecla segurada só vale pra andar: Delete ficava removendo e restaurando.
+    if (e.repeat && !arrow) return true;
+    if (e.key === 'Escape') {
+      if (confirmingClose) setConfirmingClose(false);
+      else requestClose();
+      return true;
+    }
     if (!duration) return false;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { undo(); return true; }
+    const letter = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && (letter === 'z' || letter === 'y')) {
+      if (letter === 'y' || e.shiftKey) redo();
+      else undo();
+      return true;
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) return false;
     const step = e.shiftKey ? 1 : STEP;
     // Num botão focado pelo teclado, espaço continua sendo "apertar o botão".
     if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) togglePlay();
     else if (e.key === 'ArrowLeft') seek(time - step);
     else if (e.key === 'ArrowRight') seek(time + step);
-    else if (e.key.toLowerCase() === 's') apply(splitAt(parts, time));
+    else if (letter === 's') apply(splitAt(parts, time));
     else if (e.key === 'Delete') apply(toggleRemoved(parts, current));
     else return false;
     return true;
@@ -151,6 +204,8 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
     setSaved(null);
     try {
       setSaved(await invoke(kind === 'gif' ? 'export_gif' : 'trim_video', { path, parts: ranges }));
+      setExported(parts);
+      setConfirmingClose(false);
     } catch (e) {
       const message = `Não deu pra ${kind === 'gif' ? 'gerar o GIF' : 'cortar o vídeo'}: ${messageOf(e)}`;
       setError(message);
@@ -171,8 +226,17 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
 
   return (
     <div data-blocking-overlay className="fixed inset-0 z-[20000] flex items-center justify-center bg-black/60">
-      <div role="dialog" aria-modal="true" aria-label="Cortar vídeo" className="flex w-[min(860px,94vw)] flex-col gap-3 rounded-md border border-pm-border bg-pm-surface p-4 shadow-xl">
-        <div className="relative flex h-[min(480px,55vh)] items-center justify-center rounded bg-black">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Cortar vídeo"
+        // Clicar num botão não tira o foco da linha do tempo: senão espaço
+        // repetia o botão em vez de tocar a prévia.
+        onMouseDown={e => { if ((e.target as Element).closest('button')) e.preventDefault(); }}
+        className="flex max-h-[96vh] w-[min(860px,94vw)] flex-col gap-3 rounded-md border border-pm-border bg-pm-surface p-4 shadow-xl"
+      >
+        <div className="relative flex h-[min(480px,55vh)] min-h-0 items-center justify-center rounded bg-black">
           {duration > 0
             ? (
               <video
@@ -186,7 +250,7 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
                 onPlay={() => setPlaying(true)}
                 onPause={e => { setPlaying(false); setTime(e.currentTarget.currentTime); }}
                 onError={() => setError('Não deu pra tocar a prévia. Exportar ainda funciona.')}
-                className="max-h-full max-w-full"
+                className="absolute inset-0 h-full w-full object-contain"
               />
             )
             : <span className="text-[12px] text-pm-text-muted">{error ? 'Sem prévia' : 'Carregando...'}</span>}
@@ -196,7 +260,7 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
         </div>
 
         {duration > 0 && (
-          <div className="relative h-9">
+          <div className="relative h-9 shrink-0">
             {parts.map((part, i) => (
               <div
                 key={part.start}
@@ -222,23 +286,38 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
           </div>
         )}
 
-        {/* mousedown: clicar num botão não tira o foco da linha do tempo, e espaço
-            continua tocando em vez de repetir o botão. */}
-        <div onMouseDown={e => e.preventDefault()} className="flex flex-wrap items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <button onClick={togglePlay} disabled={!canExport} title="Tocar o resultado (Espaço)" className={buttonClass}>
             {playing ? <Pause size={13} /> : <Play size={13} />}
             {playing ? 'Pausar' : 'Tocar'}
           </button>
           <span className="mr-2 text-[12px] tabular-nums text-pm-text-muted">{seconds(time)} de {seconds(duration)}</span>
-          <button onClick={() => apply(splitAt(parts, time))} disabled={!ready} title="Dividir na posição atual (S)" className={buttonClass}>Dividir</button>
+          <button onClick={() => apply(splitAt(parts, time))} disabled={!ready || splitAt(parts, time) === parts} title="Dividir na posição atual (S)" className={buttonClass}>Dividir</button>
           <button onClick={() => apply(toggleRemoved(parts, current))} disabled={!ready} title="Remove ou restaura a parte onde está o cursor (Delete)" className={buttonClass}>
             {parts[current]?.removed ? 'Restaurar parte' : 'Remover parte'}
           </button>
-          <button onClick={() => apply(removeSide(parts, time, 'before'))} disabled={!ready} title="Remove tudo antes da posição atual" className={buttonClass}>Cortar antes</button>
-          <button onClick={() => apply(removeSide(parts, time, 'after'))} disabled={!ready} title="Remove tudo depois da posição atual" className={buttonClass}>Cortar depois</button>
-          <button onClick={undo} disabled={!ready || !history.length} title="Desfazer (Ctrl+Z)" className={buttonClass}>Desfazer</button>
+          <button onClick={() => apply(removeSide(parts, time, 'before'))} disabled={!ready || removeSide(parts, time, 'before') === parts} title="Remove tudo antes da posição atual" className={buttonClass}>Cortar antes</button>
+          <button onClick={cutAfter} disabled={!ready || removeSide(parts, time, 'after') === parts} title="Remove tudo depois da posição atual" className={buttonClass}>Cortar depois</button>
+          <span className="mx-1 h-4 w-px bg-pm-border" />
+          <button onClick={undo} disabled={!ready || !history.length} title="Desfaz a última alteração (Ctrl+Z)" className={buttonClass}>
+            <Undo2 size={13} />Desfazer
+          </button>
+          <button onClick={redo} disabled={!ready || !undone.length} title="Refaz o que foi desfeito (Ctrl+Y)" className={buttonClass}>
+            <Redo2 size={13} />Refazer
+          </button>
+          <button
+            onClick={() => apply([{ start: 0, end: duration, removed: false }])}
+            disabled={!ready || !edited}
+            title="Volta ao vídeo inteiro. Dá pra desfazer."
+            className={buttonClass}
+          >
+            <RotateCcw size={13} />Recomeçar
+          </button>
         </div>
 
+        <p className="text-[11px] text-pm-text-muted">
+          Espaço toca · S divide · Delete remove ou restaura · ← → andam 0,1 s (com Shift, 1 s) · Ctrl+Z desfaz · Ctrl+Y refaz
+        </p>
         <div aria-live="polite" className="text-[12px] text-pm-text-secondary">
           {busy === 'gif' && 'Gerando o GIF... pode levar alguns segundos.'}
           {busy === 'mp4' && 'Cortando o vídeo...'}
@@ -251,8 +330,15 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
             </p>
           )}
         </div>
+        {confirmingClose && (
+          <div role="alert" className="flex items-center justify-end gap-2 text-[12px] text-pm-text">
+            Fechar sem exportar? Os cortes serão perdidos; o vídeo gravado continua salvo.
+            <button onClick={() => setConfirmingClose(false)} className={buttonClass}>Continuar editando</button>
+            <button onClick={onClose} className={`${buttonClass} text-red-400`}>Descartar cortes</button>
+          </div>
+        )}
         <div className="flex justify-end gap-2">
-          <button onClick={onClose} disabled={!!busy} className={buttonClass}>Fechar</button>
+          <button onClick={requestClose} disabled={!!busy} className={buttonClass}>Fechar</button>
           <button onClick={() => void run('mp4')} disabled={!canExport} className={buttonClass}>Salvar corte (MP4)</button>
           <button
             onClick={() => void run('gif')}

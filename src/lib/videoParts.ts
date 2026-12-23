@@ -29,12 +29,16 @@ export function splitAt(parts: VideoPart[], time: number): VideoPart[] {
   return parts.toSpliced(index, 1, { ...part, end: time }, { ...part, start: time });
 }
 
-/** Remove tudo que vem antes (ou depois) de `time`. */
+/** Remove tudo que vem antes (ou depois) de `time`. Se já não há nada desse lado, devolve o mesmo array. */
 export function removeSide(parts: VideoPart[], time: number, side: 'before' | 'after'): VideoPart[] {
-  return splitAt(parts, time).map(part => {
+  let changed = false;
+  const next = splitAt(parts, time).map(part => {
     const before = (part.start + part.end) / 2 < time;
-    return before === (side === 'before') ? { ...part, removed: true } : part;
+    if (part.removed || before !== (side === 'before')) return part;
+    changed = true;
+    return { ...part, removed: true };
   });
+  return changed ? next : parts;
 }
 
 export function toggleRemoved(parts: VideoPart[], index: number): VideoPart[] {
