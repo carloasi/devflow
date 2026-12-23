@@ -6,11 +6,13 @@
 // plataformas os comandos devolvem erro sem tocar em nada, no mesmo padrão
 // do get_windows_user_photo em user_photo.rs.
 
+use std::time::{Duration, Instant};
+
 use serde::Deserialize;
 
 /// Região (em px físicos, já escalados pelo devicePixelRatio no frontend) a
 /// recortar de cada frame. Sem isso, grava a janela/tela inteira.
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct RegionArg {
     x: u32,
     y: u32,
@@ -50,11 +52,73 @@ impl VideoQuality {
     }
 }
 
+/// Relógio do vídeo: só anda enquanto não está pausado. Não dá pra medir a
+/// pausa pelos frames — com a tela parada a captura não entrega nenhum, e a
+/// pausa inteira virava um quadro congelado no MP4.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+struct ActiveClock {
+    started: Instant,
+    paused_total: Duration,
+    paused_since: Option<Instant>,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+impl ActiveClock {
+    /// Nasce pausado — ver `start_screen_recording`.
+    fn new(now: Instant) -> Self {
+        Self { started: now, paused_total: Duration::ZERO, paused_since: Some(now) }
+    }
+
+    fn set_paused(&mut self, paused: bool, now: Instant) {
+        if paused {
+            self.paused_since.get_or_insert(now);
+        } else if let Some(since) = self.paused_since.take() {
+            self.paused_total += now - since;
+        }
+    }
+
+    /// Tempo gravado até `now`, em ticks de 100ns (unidade da Media Foundation).
+    fn ticks(&self, now: Instant) -> i64 {
+        let active = self.paused_since.unwrap_or(now) - self.started - self.paused_total;
+        (active.as_nanos() / 100) as i64
+    }
+}
+
+/// Área a gravar dentro de um frame `frame_w`x`frame_h`. O que passa da borda
+/// (1px de arredondamento já basta) é cortado — nunca cai pra "grava tudo", que
+/// mostraria o que a pessoa deixou de fora. Lados pares: o H.264 guarda a cor em
+/// blocos de 2x2.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn resolve_region(region: Option<RegionArg>, frame_w: u32, frame_h: u32) -> Option<RegionArg> {
+    let r = region.unwrap_or(RegionArg { x: 0, y: 0, width: frame_w, height: frame_h });
+    let width = r.width.min(frame_w.saturating_sub(r.x)) & !1;
+    let height = r.height.min(frame_h.saturating_sub(r.y)) & !1;
+    (width > 0 && height > 0).then_some(RegionArg { x: r.x, y: r.y, width, height })
+}
+
+/// Copia as linhas de `src` (de cima pra baixo, com o padding do DirectX) pra
+/// `out` de baixo pra cima, como o `send_frame_buffer` espera — sem inverter, o
+/// vídeo sai de cabeça pra baixo. `out` tem sempre o tamanho do vídeo: se `src`
+/// for menor (janela encolheu durante a gravação), o resto fica preto.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn copy_flipped(src: &[u8], row_pitch: usize, src_size: (u32, u32), out_size: (u32, u32), out: &mut Vec<u8>) {
+    let (src_w, src_h) = (src_size.0.min(out_size.0) as usize, src_size.1.min(out_size.1) as usize);
+    let (out_w, out_h) = (out_size.0 as usize, out_size.1 as usize);
+    out.resize(out_w * out_h * 4, 0);
+    if src_w < out_w || src_h < out_h {
+        out.fill(0);
+    }
+    for y in 0..src_h {
+        let dst = (out_h - 1 - y) * out_w * 4;
+        out[dst..dst + src_w * 4].copy_from_slice(&src[y * row_pitch..y * row_pitch + src_w * 4]);
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod windows_impl {
     use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
 
     use tauri::Manager;
     use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
@@ -62,34 +126,19 @@ mod windows_impl {
         AudioSettingsBuilder, ContainerSettingsBuilder, VideoEncoder, VideoSettingsBuilder, VideoSettingsSubType,
     };
     use windows_capture::frame::Frame;
-    use windows_capture::graphics_capture_api::InternalCaptureControl;
-    use windows_capture::settings::{
-        ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, MinimumUpdateIntervalSettings,
-        SecondaryWindowSettings, Settings,
-    };
+    use windows_capture::graphics_capture_api::{GraphicsCaptureApi, InternalCaptureControl};
     use windows_capture::monitor::Monitor;
+    use windows_capture::settings::{
+        ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, GraphicsCaptureItemType,
+        MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+    };
     use windows_capture::window::Window;
 
-    use super::{CaptureMode, RegionArg, VideoQuality};
+    use super::{copy_flipped, resolve_region, ActiveClock, CaptureMode, RegionArg, VideoQuality};
 
-    /// `as_nopadding_buffer` devolve as linhas de cima pra baixo (como a
-    /// textura do DirectX); o `send_frame_buffer` da Media Foundation espera
-    /// de baixo pra cima (como um DIB clássico do Windows) — sem inverter, o
-    /// vídeo recortado sai de cabeça pra baixo. Escreve no `out` passado (em
-    /// vez de alocar um Vec novo), já que isso roda a cada frame recortado.
-    fn flip_rows_bgra(buffer: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
-        let row_len = (width * 4) as usize;
-        out.clear();
-        out.resize(buffer.len(), 0);
-        for y in 0..height as usize {
-            let src = &buffer[y * row_len..(y + 1) * row_len];
-            let dst_row = height as usize - 1 - y;
-            out[dst_row * row_len..(dst_row + 1) * row_len].copy_from_slice(src);
-        }
-    }
+    type RecorderError = Box<dyn std::error::Error + Send + Sync>;
 
     pub struct RecorderFlags {
-        paused: Arc<AtomicBool>,
         path: String,
         region: Option<RegionArg>,
         quality: VideoQuality,
@@ -99,38 +148,106 @@ mod windows_impl {
         // Criado só quando o primeiro frame chega (dá o width/height reais
         // que o WGC entrega, que não necessariamente batem com GetWindowRect).
         encoder: Option<VideoEncoder>,
-        paused: Arc<AtomicBool>,
         path: String,
         region: Option<RegionArg>,
         quality: VideoQuality,
-        crop_scratch: Vec<u8>,
-        flip_scratch: Vec<u8>,
-        // Pra tirar do vídeo o tempo em que ficou pausado: sem isso, o
-        // timestamp do frame (vem do relógio real da captura) dá um salto
-        // quando retoma, e o MP4 registra esse salto como um quadro congelado
-        // na pausa, em vez de simplesmente não aparecer — o comentário logo
-        // abaixo ("só pula esse trecho") só vale com isso aqui.
-        was_paused: bool,
-        pause_started_at: Option<i64>,
-        paused_ticks: i64,
+        clock: ActiveClock,
+        // Área fixada no primeiro frame: o tamanho do vídeo não pode mudar no
+        // meio, mesmo que a janela mude.
+        area: Option<RegionArg>,
+        // Último frame, já no formato do encoder. Reenviado ao pausar, retomar
+        // e parar: com a tela parada não chega frame novo, e sem isso o fim do
+        // vídeo era cortado.
+        last_frame: Vec<u8>,
+        last_ticks: Option<i64>,
+        outcome: Option<Result<(), String>>,
+    }
+
+    impl Recorder {
+        fn send_last_frame(&mut self) -> Result<(), RecorderError> {
+            let Some(encoder) = self.encoder.as_mut() else { return Ok(()) };
+            // Sempre crescente: pausar e retomar mandam dois frames no mesmo
+            // instante do relógio.
+            let ticks = self.clock.ticks(Instant::now()).max(self.last_ticks.map_or(0, |t| t + 10_000));
+            if let Err(e) = encoder.send_frame_buffer(&self.last_frame, ticks) {
+                return Err(self.fail(e.to_string()));
+            }
+            self.last_ticks = Some(ticks);
+            Ok(())
+        }
+
+        /// Encoder morto: guarda o erro pra retomar/parar não dizerem que deu certo.
+        fn fail(&mut self, message: String) -> RecorderError {
+            self.encoder = None;
+            self.outcome = Some(Err(message.clone()));
+            message.into()
+        }
+
+        fn create_encoder(&mut self, frame_w: u32, frame_h: u32) -> Result<RegionArg, RecorderError> {
+            let area = resolve_region(self.region, frame_w, frame_h).ok_or("a área escolhida está fora da tela.")?;
+            self.encoder = Some(VideoEncoder::new(
+                VideoSettingsBuilder::new(area.width, area.height)
+                    .sub_type(VideoSettingsSubType::H264)
+                    .bitrate(self.quality.bitrate())
+                    .frame_rate(30),
+                AudioSettingsBuilder::default().disabled(true),
+                ContainerSettingsBuilder::default(),
+                &self.path,
+            )?);
+            Ok(area)
+        }
+
+        fn set_paused(&mut self, paused: bool) -> Result<(), RecorderError> {
+            if let Some(Err(e)) = &self.outcome {
+                return Err(e.clone().into());
+            }
+            if paused == self.clock.paused_since.is_some() {
+                return Ok(());
+            }
+            if paused {
+                self.send_last_frame()?;
+            }
+            self.clock.set_paused(paused, Instant::now());
+            if !paused {
+                self.send_last_frame()?;
+            }
+            Ok(())
+        }
+
+        /// Fecha o MP4 (uma vez só; depois repete o resultado). Sem chamar o
+        /// `finish()` do encoder ele até fecha no Drop, mas engole o erro — e a
+        /// tela dizia "Vídeo salvo" pra um arquivo vazio.
+        fn finish(&mut self) -> Result<(), String> {
+            if self.outcome.is_none() {
+                self.outcome = Some(self.close().map_err(|e| e.to_string()));
+            }
+            self.outcome.clone().unwrap_or(Ok(()))
+        }
+
+        fn close(&mut self) -> Result<(), RecorderError> {
+            if self.clock.paused_since.is_none() {
+                self.send_last_frame()?;
+            }
+            self.encoder.take().ok_or("nenhum quadro foi gravado.")?.finish()?;
+            Ok(())
+        }
     }
 
     impl GraphicsCaptureApiHandler for Recorder {
         type Flags = RecorderFlags;
-        type Error = Box<dyn std::error::Error + Send + Sync>;
+        type Error = RecorderError;
 
         fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
             Ok(Self {
                 encoder: None,
-                paused: ctx.flags.paused,
                 path: ctx.flags.path,
                 region: ctx.flags.region,
                 quality: ctx.flags.quality,
-                crop_scratch: Vec::new(),
-                flip_scratch: Vec::new(),
-                was_paused: false,
-                pause_started_at: None,
-                paused_ticks: 0,
+                clock: ActiveClock::new(Instant::now()),
+                area: None,
+                last_frame: Vec::new(),
+                last_ticks: None,
+                outcome: None,
             })
         }
 
@@ -139,79 +256,55 @@ mod windows_impl {
             frame: &mut Frame,
             _capture_control: InternalCaptureControl,
         ) -> Result<(), Self::Error> {
-            let raw_timestamp = frame.timestamp()?.Duration;
-
-            // Pausado: não manda o frame pro encoder — o vídeo final só "pula"
-            // esse trecho, sem congelar num frame repetido. Guarda quando a
-            // pausa começou (em ticks do relógio da captura) pra descontar do
-            // timestamp lá embaixo, ao retomar.
-            if self.paused.load(Ordering::Relaxed) {
-                if !self.was_paused {
-                    self.was_paused = true;
-                    self.pause_started_at = Some(raw_timestamp);
-                }
+            if self.outcome.is_some() {
                 return Ok(());
             }
-            if self.was_paused {
-                if let Some(started_at) = self.pause_started_at.take() {
-                    self.paused_ticks += raw_timestamp - started_at;
+            let (frame_w, frame_h) = (frame.width(), frame.height());
+            let area = match self.area {
+                Some(area) => area,
+                None => {
+                    let area = self.create_encoder(frame_w, frame_h).map_err(|e| self.fail(e.to_string()))?;
+                    *self.area.insert(area)
                 }
-                self.was_paused = false;
-            }
-
-            // Região maior que o frame atual (ex.: janela redimensionada
-            // depois da seleção) — em vez de dar erro, grava sem recortar.
-            let region = self.region.filter(|r| {
-                r.x + r.width <= frame.width() && r.y + r.height <= frame.height() && r.width > 0 && r.height > 0
-            });
-
-            if self.encoder.is_none() {
-                let (width, height) = region.map_or((frame.width(), frame.height()), |r| (r.width, r.height));
-                let video_settings = VideoSettingsBuilder::new(width, height)
-                    .sub_type(VideoSettingsSubType::H264)
-                    .bitrate(self.quality.bitrate())
-                    .frame_rate(30);
-                let encoder = VideoEncoder::new(
-                    video_settings,
-                    AudioSettingsBuilder::default().disabled(true),
-                    ContainerSettingsBuilder::default(),
-                    &self.path,
-                )?;
-                self.encoder = Some(encoder);
-            }
-
-            // Sempre passa pelo buffer (não pelo `send_frame` com a textura
-            // direto da GPU) mesmo sem recorte: é o `send_frame_buffer` que
-            // aceita um timestamp explícito, e só assim dá pra descontar o
-            // tempo pausado (`paused_ticks`) em qualquer modo de gravação —
-            // sem isso, só o caminho com recorte evitava o quadro congelado.
-            let (width, height, buffer) = match region {
-                None => (frame.width(), frame.height(), frame.buffer()?),
-                Some(r) => (r.width, r.height, frame.buffer_crop(r.x, r.y, r.x + r.width, r.y + r.height)?),
             };
-            let timestamp = raw_timestamp - self.paused_ticks;
-            let nopadding = buffer.as_nopadding_buffer(&mut self.crop_scratch);
-            flip_rows_bgra(nopadding, width, height, &mut self.flip_scratch);
-            let encoder = self.encoder.as_mut().unwrap();
-            encoder.send_frame_buffer(&self.flip_scratch, timestamp)?;
-            Ok(())
+
+            // Passa pelo buffer (não pelo `send_frame` com a textura direto da
+            // GPU) porque só o `send_frame_buffer` aceita um timestamp explícito.
+            let out_size = (area.width, area.height);
+            match resolve_region(Some(area), frame_w, frame_h) {
+                Some(visible) => {
+                    let mut buffer = frame.buffer_crop(
+                        visible.x,
+                        visible.y,
+                        visible.x + visible.width,
+                        visible.y + visible.height,
+                    )?;
+                    let row_pitch = buffer.row_pitch() as usize;
+                    let size = (visible.width, visible.height);
+                    copy_flipped(buffer.as_raw_buffer(), row_pitch, size, out_size, &mut self.last_frame);
+                }
+                None => copy_flipped(&[], 0, (0, 0), out_size, &mut self.last_frame),
+            }
+
+            // Pausado: guarda o frame (é o que aparece ao retomar, se a tela
+            // não mudar mais), mas não manda pro vídeo.
+            if self.clock.paused_since.is_some() {
+                return Ok(());
+            }
+            self.send_last_frame()
         }
 
         fn on_closed(&mut self) -> Result<(), Self::Error> {
             // Janela fechou com a gravação ainda em aberto — finaliza o
             // arquivo mesmo assim, senão o MP4 fica corrompido/incompleto.
-            if let Some(encoder) = self.encoder.take() {
-                encoder.finish()?;
-            }
-            Ok(())
+            Ok(self.finish()?)
         }
     }
 
-    type RecorderControl = CaptureControl<Recorder, Box<dyn std::error::Error + Send + Sync>>;
+    type RecorderControl = CaptureControl<Recorder, RecorderError>;
 
     struct RecordingSession {
         control: RecorderControl,
-        paused: Arc<AtomicBool>,
         path: String,
     }
 
@@ -229,6 +322,55 @@ mod windows_impl {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         std::env::temp_dir().join(format!("devflow-rec-{nanos}.mp4")).to_string_lossy().into_owned()
+    }
+
+    /// Começa a captura. As duas opções abaixo dão ERRO (não são ignoradas) em
+    /// versões do Windows sem suporte, então só liga quando tem.
+    fn capture<T: TryInto<GraphicsCaptureItemType> + Send + 'static>(
+        item: T,
+        hide_border: bool,
+        flags: RecorderFlags,
+    ) -> Result<RecorderControl, String> {
+        let border = if hide_border && GraphicsCaptureApi::is_border_settings_supported().unwrap_or(false) {
+            DrawBorderSettings::WithoutBorder
+        } else {
+            DrawBorderSettings::Default
+        };
+        // O vídeo é 30fps: sem limite, um monitor de 144Hz mandava 144 cópias
+        // da tela por segundo pra fila do encoder, que não tem tamanho máximo.
+        // 30ms (não 33) pra não perder o vsync por pouco e cair pra 20fps.
+        let interval = if GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) {
+            MinimumUpdateIntervalSettings::Custom(Duration::from_millis(30))
+        } else {
+            MinimumUpdateIntervalSettings::Default
+        };
+        Recorder::start_free_threaded(Settings::new(
+            item,
+            CursorCaptureSettings::Default,
+            border,
+            SecondaryWindowSettings::Default,
+            interval,
+            DirtyRegionSettings::Default,
+            ColorFormat::Bgra8,
+            flags,
+        ))
+        .map_err(|e| e.to_string())
+    }
+
+    /// Para a captura e fecha o arquivo. Se a captura caiu no meio, ainda
+    /// assim fecha o que já foi gravado.
+    fn finish(control: RecorderControl) -> Result<(), String> {
+        let recorder = control.callback();
+        let stopped = control.stop();
+        let finished = recorder.lock().finish();
+        match (stopped, finished) {
+            (Ok(()), finished) => finished,
+            (Err(e), Ok(())) => {
+                log::warn!("Gravação de tela: a captura caiu antes de parar, o vídeo termina ali: {e}");
+                Ok(())
+            }
+            (Err(e), Err(_)) => Err(e.to_string()),
+        }
     }
 
     pub fn start(
@@ -249,8 +391,7 @@ mod windows_impl {
         // então o destino final só é decidido (e o arquivo movido pra lá) em
         // save_recording, depois do stop.
         let path = temp_file_path();
-        let paused = Arc::new(AtomicBool::new(false));
-        let flags = RecorderFlags { paused: paused.clone(), path: path.clone(), region, quality };
+        let flags = RecorderFlags { path: path.clone(), region, quality };
 
         let control = match mode {
             CaptureMode::Window => {
@@ -261,17 +402,7 @@ mod windows_impl {
                 // windows-capture usa — só não é o MESMO tipo Rust (versões
                 // diferentes), daí passar o ponteiro cru em vez do HWND em si.
                 let capture_window = Window::from_raw_hwnd(hwnd.0 as *mut c_void);
-                let settings = Settings::new(
-                    capture_window,
-                    CursorCaptureSettings::Default,
-                    DrawBorderSettings::WithoutBorder,
-                    SecondaryWindowSettings::Default,
-                    MinimumUpdateIntervalSettings::Default,
-                    DirtyRegionSettings::Default,
-                    ColorFormat::Bgra8,
-                    flags,
-                );
-                Recorder::start_free_threaded(settings).map_err(|e| e.to_string())?
+                capture(capture_window, true, flags)?
             }
             CaptureMode::FullScreen => {
                 // Monitor onde o DevFlow está (não sempre o primário — em
@@ -284,21 +415,11 @@ mod windows_impl {
                 let monitor = Window::from_raw_hwnd(hwnd.0 as *mut c_void)
                     .monitor()
                     .map_or_else(|| Monitor::primary().map_err(|e| e.to_string()), Ok)?;
-                let settings = Settings::new(
-                    monitor,
-                    CursorCaptureSettings::Default,
-                    DrawBorderSettings::Default,
-                    SecondaryWindowSettings::Default,
-                    MinimumUpdateIntervalSettings::Default,
-                    DirtyRegionSettings::Default,
-                    ColorFormat::Bgra8,
-                    flags,
-                );
-                Recorder::start_free_threaded(settings).map_err(|e| e.to_string())?
+                capture(monitor, false, flags)?
             }
         };
 
-        *guard = Some(RecordingSession { control, paused, path: path.clone() });
+        *guard = Some(RecordingSession { control, path: path.clone() });
         Ok(path)
     }
 
@@ -306,16 +427,45 @@ mod windows_impl {
         let state = app.state::<RecorderState>();
         let guard = state.0.lock().map_err(|e| e.to_string())?;
         let session = guard.as_ref().ok_or("Nenhuma gravação em andamento.")?;
-        session.paused.store(paused, Ordering::Relaxed);
-        Ok(())
+        let recorder = session.control.callback();
+        let result = recorder.lock().set_paused(paused);
+        result.map_err(|e| e.to_string())
     }
 
     pub fn stop(app: &tauri::AppHandle) -> Result<String, String> {
         let state = app.state::<RecorderState>();
-        let mut guard = state.0.lock().map_err(|e| e.to_string())?;
-        let session = guard.take().ok_or("Nenhuma gravação em andamento.")?;
-        session.control.stop().map_err(|e| e.to_string())?;
+        let session = state.0.lock().map_err(|e| e.to_string())?.take().ok_or("Nenhuma gravação em andamento.")?;
+        finish(session.control).map_err(|e| format!("{e} (arquivo parcial: {})", session.path))?;
         Ok(session.path)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Grava a tela de verdade: rode à mão com
+        /// `cargo test grava_a_tela -- --ignored --nocapture` e confira o MP4.
+        #[test]
+        #[ignore]
+        fn grava_a_tela_com_area_impar_e_pausa() {
+            let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
+            let path = temp_file_path();
+            let region = Some(RegionArg { x: 11, y: 7, width: 641, height: 361 });
+            let flags = RecorderFlags { path: path.clone(), region, quality: VideoQuality::High };
+            let control = capture(Monitor::primary().unwrap(), false, flags).unwrap();
+            wait(500);
+            control.callback().lock().set_paused(false).unwrap();
+            wait(2000);
+            control.callback().lock().set_paused(true).unwrap();
+            wait(3000);
+            control.callback().lock().set_paused(false).unwrap();
+            wait(2000);
+            let ticks = control.callback().lock().clock.ticks(Instant::now());
+            finish(control).unwrap();
+            println!("{path}");
+            assert!((39_000_000..45_000_000).contains(&ticks), "a pausa entrou no tempo: {ticks}");
+            assert!(std::fs::metadata(&path).unwrap().len() > 0);
+        }
     }
 }
 
@@ -332,7 +482,13 @@ impl Default for RecorderState {
     }
 }
 
-#[tauri::command]
+// `async` em todos os comandos: um comando comum roda na thread da interface, e
+// abrir/fechar o encoder ou copiar o MP4 pra outro disco travava o app inteiro.
+//
+// A captura já começa PAUSADA: abrir o encoder leva alguns segundos (~3s
+// medidos) e congelava o começo de todo vídeo. O frontend chama isto no início
+// da contagem regressiva e grava de verdade com pause_screen_recording(false).
+#[tauri::command(async)]
 pub fn start_screen_recording(
     app: tauri::AppHandle,
     mode: Option<CaptureMode>,
@@ -350,7 +506,7 @@ pub fn start_screen_recording(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pause_screen_recording(app: tauri::AppHandle, paused: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
@@ -363,7 +519,7 @@ pub fn pause_screen_recording(app: tauri::AppHandle, paused: bool) -> Result<(),
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn stop_screen_recording(app: tauri::AppHandle) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
@@ -379,28 +535,63 @@ pub fn stop_screen_recording(app: tauri::AppHandle) -> Result<String, String> {
 /// Move o MP4 temporário pro caminho escolhido no diálogo "Salvar como" (que
 /// só aparece depois de parar de gravar). Caminhos em volumes diferentes não
 /// dá pra "renomear" de verdade — copia e apaga o original nesse caso.
-///
-/// Se parar bem rápido depois de começar (nenhum frame chegou a tempo do
-/// encoder ser criado), o temporário nunca existiu — nesse caso não tem o
-/// que mover, mas também não é erro: não tinha nada mesmo pra gravar.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_recording(temp_path: String, dest_path: String) -> Result<(), String> {
-    if !std::path::Path::new(&temp_path).exists() {
-        return Ok(());
-    }
     if std::fs::rename(&temp_path, &dest_path).is_err() {
         std::fs::copy(&temp_path, &dest_path).map_err(|e| e.to_string())?;
-        std::fs::remove_file(&temp_path).map_err(|e| e.to_string())?;
+        // O vídeo já está no destino: sobrar o temporário não é falha.
+        let _ = std::fs::remove_file(&temp_path);
     }
     Ok(())
 }
 
 /// Usuário cancelou o diálogo "Salvar como" — descarta o MP4 temporário (ou
-/// não faz nada se ele nunca chegou a existir, ver save_recording acima).
-#[tauri::command]
+/// não faz nada se ele não existe mais).
+#[tauri::command(async)]
 pub fn discard_recording(temp_path: String) -> Result<(), String> {
     if !std::path::Path::new(&temp_path).exists() {
         return Ok(());
     }
     std::fs::remove_file(&temp_path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn region(x: u32, y: u32, width: u32, height: u32) -> RegionArg {
+        RegionArg { x, y, width, height }
+    }
+
+    #[test]
+    fn pausa_nao_conta_no_tempo_do_video() {
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        let mut clock = ActiveClock::new(t0 - Duration::from_secs(3)); // nasce pausado
+        clock.set_paused(false, t0);
+        clock.set_paused(true, at(2));
+        assert_eq!(clock.ticks(at(10)), 20_000_000);
+        clock.set_paused(true, at(5)); // pausar de novo não reinicia a pausa
+        clock.set_paused(false, at(10));
+        assert_eq!(clock.ticks(at(11)), 30_000_000);
+    }
+
+    #[test]
+    fn area_que_passa_da_borda_e_cortada_e_fica_par() {
+        assert_eq!(resolve_region(Some(region(900, 0, 101, 500)), 1000, 500), Some(region(900, 0, 100, 500)));
+        assert_eq!(resolve_region(Some(region(3, 5, 101, 51)), 1000, 500), Some(region(3, 5, 100, 50)));
+        assert_eq!(resolve_region(None, 1001, 501), Some(region(0, 0, 1000, 500)));
+        assert_eq!(resolve_region(Some(region(2000, 0, 100, 100)), 1000, 500), None);
+    }
+
+    #[test]
+    fn copia_inverte_linhas_tira_padding_e_completa_com_preto() {
+        // 1x2 px, com 4 bytes de padding por linha.
+        let src = [1, 1, 1, 1, 9, 9, 9, 9, 2, 2, 2, 2, 9, 9, 9, 9];
+        let mut out = vec![7; 3];
+        copy_flipped(&src, 8, (1, 2), (1, 2), &mut out);
+        assert_eq!(out, [2, 2, 2, 2, 1, 1, 1, 1]);
+        copy_flipped(&src, 8, (1, 1), (2, 2), &mut out);
+        assert_eq!(out, [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0]);
+    }
 }

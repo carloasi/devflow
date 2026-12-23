@@ -5,8 +5,8 @@ import { createRoot, type Root } from 'react-dom/client';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const fakeCanvas = { width: 100, height: 100, toDataURL: () => 'data:image/png;base64,' } as unknown as HTMLCanvasElement;
-vi.mock('html2canvas-pro', () => ({ default: vi.fn(async () => fakeCanvas) }));
+const toDataURL = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL');
+vi.mock('html2canvas-pro', () => ({ default: vi.fn(async () => document.createElement('canvas')) }));
 vi.mock('@tauri-apps/api/image', () => ({ Image: { fromBytes: vi.fn() } }));
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeImage: vi.fn(), writeText: vi.fn() }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ save: vi.fn() }));
@@ -17,7 +17,7 @@ vi.mock('@/lib/scrimShortcuts', () => ({
   matchesCombo: (e: KeyboardEvent, combo: string) => e.key === combo,
 }));
 
-import { ScreenshotScrim } from './ScreenshotScrim';
+import { drawShapes, ScreenshotScrim } from './ScreenshotScrim';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -301,6 +301,74 @@ describe('ScreenshotScrim: desfazer, atalhos, borrão e seleção múltipla', ()
     await settle();
     const canvas = scrim.querySelector('canvas') as HTMLCanvasElement;
     expect(canvas, 'prévia da anotação não foi encontrada').toBeTruthy();
+  });
+
+  const drag = (el: Element, from: [number, number], to: [number, number]) => {
+    act(() => { el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: from[0], clientY: from[1] })); });
+    act(() => { el.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: to[0], clientY: to[1] })); });
+    act(() => { el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+  };
+
+  it('a foto entra como canvas: arrastar não gera PNG a cada movimento', async () => {
+    toDataURL.mockClear();
+    const scrim = await openAndSelectArea();
+    expect(scrim.querySelectorAll('canvas').length, 'foto + prévia das formas').toBe(2);
+    expect(toDataURL).not.toHaveBeenCalled();
+  });
+
+  it('tarja sólida (X): desenha com alças de redimensionar, sem cor/espessura', async () => {
+    const area = annotArea(await openAndSelectArea());
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true })); });
+    await settle();
+    expect(toolBtn('Tarja').className).toContain('bg-pm-row-active');
+    expect(toolBtn('#ef4444'), 'tarja é sempre preta').toBeUndefined();
+    drag(area, [30, 30], [90, 70]);
+    await settle();
+    expect(shapeHandleCount()).toBe(4);
+    expect(container.querySelector('button[title^="Espessura"]')).toBeNull();
+  });
+
+  it('tarja sólida cobre até a borda do pixel, e um borrão por cima não revela o que ela esconde', () => {
+    const calls: unknown[][] = [];
+    const ctx = {
+      fillStyle: '',
+      fillRect(this: { fillStyle: string }, ...a: number[]) { calls.push([this.fillStyle, ...a]); },
+      drawImage() { calls.push(['borrão']); },
+    } as unknown as CanvasRenderingContext2D;
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage() {} } as never);
+    drawShapes(
+      ctx,
+      [{ type: 'blur', x: 1, y: 1, w: 10, h: 10, solid: true }, { type: 'blur', x: 0, y: 0, w: 50, h: 50 }],
+      1.25, 1.25,
+      { canvas: document.createElement('canvas'), originX: 0, originY: 0, scale: 1.25 },
+    );
+    getContext.mockRestore();
+    expect(calls).toEqual([['#000000', 1, 1, 13, 13], ['borrão'], ['#000000', 1, 1, 13, 13]]);
+  });
+
+  it('com uma ferramenta de desenho ativa, dá pra desenhar dentro de uma forma existente', async () => {
+    const area = annotArea(await openAndSelectArea());
+    act(() => { toolBtn('Retângulo').click(); });
+    drag(area, [10, 10], [150, 150]);
+    act(() => { toolBtn('Texto').click(); });
+    act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 50, clientY: 50 })); });
+    await settle();
+    expect(container.querySelector('input[placeholder="Texto..."]')).toBeTruthy();
+  });
+
+  it('Ctrl+Z depois de mover o canto da área devolve a forma no mesmo ponto da foto', async () => {
+    const area = annotArea(await openAndSelectArea());
+    act(() => { toolBtn('Retângulo').click(); });
+    drag(area, [100, 100], [150, 150]);
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })); });
+    // Canto de cima/esquerda da área: de (0,0) pra (40,30).
+    drag([...container.querySelectorAll('div')].find(d => d.className.includes('h-3 w-3'))!, [0, 0], [40, 30]);
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true })); });
+    await settle();
+    // Coordenada local = ponto da foto - origem nova (happy-dom: bounds em 0,0).
+    act(() => { area.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 62, clientY: 72 })); });
+    await settle();
+    expect(shapeHandleCount()).toBe(4);
   });
 
   it('atalho de teclado N troca pro marcador numerado', async () => {

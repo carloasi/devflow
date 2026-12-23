@@ -49,6 +49,12 @@ export function comboFromEvent(e: KeyboardEvent): string {
   return parts.join('+');
 }
 
+/** Dá pra registrar no sistema todo? Um atalho global some pros outros
+ *  programas, então Enter, setas, Esc etc. sozinhos ficam só dentro do DevFlow. */
+export function isGlobalCombo(combo: string): boolean {
+  return /^(Shift\+)?F\d+$|(Ctrl|Alt|Meta)\+/.test(combo);
+}
+
 export function matchesCombo(e: KeyboardEvent, combo: string): boolean {
   return !!combo && comboFromEvent(e) === combo;
 }

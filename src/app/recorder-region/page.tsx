@@ -12,9 +12,9 @@
 // principal, que é quem decide tudo (abre/fecha essa janela, começa a
 // gravação) — essa página não fecha a si mesma.
 
-import { useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { normalizeRect } from '@/components/ScreenshotScrim';
+import { clampPoint, MIN_VIDEO_SIZE, normalizeRect } from '@/components/ScreenshotScrim';
 
 interface Point { x: number; y: number; }
 
@@ -30,11 +30,11 @@ export default function RecorderRegionPage() {
 
   const handleMouseMove = (e: ReactMouseEvent) => {
     if (!start) return;
-    setCurrent({ x: e.clientX, y: e.clientY });
+    setCurrent(clampPoint({ x: e.clientX, y: e.clientY }, window.innerWidth, window.innerHeight));
   };
 
   const handleMouseUp = async () => {
-    if (!rect || rect.w < 8 || rect.h < 8) {
+    if (!rect || rect.w < MIN_VIDEO_SIZE || rect.h < MIN_VIDEO_SIZE) {
       setStart(null);
       setCurrent(null);
       return;
@@ -53,22 +53,26 @@ export default function RecorderRegionPage() {
     });
   };
 
-  const handleKeyDown = (e: ReactKeyboardEvent) => {
-    if (e.key === 'Escape') void getCurrentWindow().emit('recorder-region:cancel');
-  };
+  // Na window, não num onKeyDown da div: ela não nasce com foco (o React ignora
+  // autoFocus em div), e o Esc só funcionava depois do primeiro clique.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') void getCurrentWindow().emit('recorder-region:cancel');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   return (
     <>
       <style>{'html,body,.bg-background{background:transparent!important}'}</style>
       <div
-        tabIndex={-1}
-        autoFocus
-        className="fixed inset-0 select-none outline-none"
+        className="fixed inset-0 select-none"
         style={{ cursor: 'crosshair' }}
+        onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={() => void handleMouseUp()}
-        onKeyDown={handleKeyDown}
       >
         <div
           className="absolute border border-pm-accent"

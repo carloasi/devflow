@@ -21,9 +21,9 @@ const QUALITY_OPTIONS: Array<{ value: VideoQuality; label: string }> = [
 
 const ROWS: Array<{ key: keyof ScrimShortcuts; label: string; hint: string }> = [
   { key: 'screenshot', label: 'Tirar print', hint: 'Abre o Print Scrim pra selecionar uma área e copiar.' },
-  { key: 'startRecording', label: 'Iniciar gravação', hint: 'Abre a gravação de tela (seleciona a área e grava em MP4).' },
-  { key: 'pause', label: 'Pausar / retomar', hint: 'Só funciona com a gravação em andamento.' },
-  { key: 'cancel', label: 'Cancelar', hint: 'Fecha o print ou a gravação em andamento sem salvar.' },
+  { key: 'startRecording', label: 'Iniciar / parar gravação', hint: 'Abre a gravação de tela; durante ela, para e salva — mesmo com outro programa em foco.' },
+  { key: 'pause', label: 'Pausar / retomar', hint: 'Durante a gravação, mesmo com outro programa em foco (que não recebe essa tecla até ela terminar).' },
+  { key: 'cancel', label: 'Cancelar', hint: 'Fecha o print ou a escolha da área. Com a gravação em andamento, para e salva (só com o DevFlow em foco).' },
 ];
 
 export function ShortcutsSettingsSection() {

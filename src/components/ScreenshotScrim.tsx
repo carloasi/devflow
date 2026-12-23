@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 // html2canvas-pro (não o html2canvas puro): a versão original não entende
 // funções de cor modernas (oklch/oklab, usadas pelo Tailwind v4) e falhava
 // ao capturar a tela com "unsupported color function oklab".
@@ -9,7 +9,7 @@ import { Image as TauriImage } from '@tauri-apps/api/image';
 import { writeImage, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile } from '@tauri-apps/plugin-fs';
-import { ArrowRight, Circle, EyeOff, Highlighter, ListOrdered, MousePointer2, Square, Type, Undo2 } from 'lucide-react';
+import { ArrowRight, Circle, EyeOff, Highlighter, ListOrdered, MousePointer2, RectangleHorizontal, Square, Type, Undo2 } from 'lucide-react';
 import { DEFAULT_SCRIM_SHORTCUTS, loadScrimShortcuts, matchesCombo } from '@/lib/scrimShortcuts';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -47,9 +47,10 @@ export type Shape =
   // Pixeliza a área por baixo (redigir token/senha visível no print) — sem
   // cor nem espessura, não é um desenho por cima, é a própria imagem embaixo
   // tornada ilegível.
-  | { type: 'blur'; x: number; y: number; w: number; h: number };
+  // `solid`: tarja preta opaca em vez do quadriculado.
+  | { type: 'blur'; x: number; y: number; w: number; h: number; solid?: boolean };
 
-type Tool = 'select' | 'rect' | 'ellipse' | 'arrow' | 'text' | 'highlight' | 'marker' | 'blur';
+type Tool = 'select' | 'rect' | 'ellipse' | 'arrow' | 'text' | 'highlight' | 'marker' | 'blur' | 'redact';
 
 type DragState =
   | { mode: 'move'; index: number; start: Point; orig: Shape }
@@ -60,6 +61,9 @@ type DragState =
 // clicar de novo pra apagar (hit test de retângulo exige acerto exato quando
 // w/h é 0) — mesmo limiar já usado pra criar a seleção/formas novas.
 const MIN_SHAPE_SIZE = 8;
+// Menor lado de uma área de gravação de tela: com 16px o encoder H.264 do
+// Windows já recusa o tamanho.
+export const MIN_VIDEO_SIZE = 32;
 // Raio do marcador numerado — tamanho fixo (não redimensiona), grande o
 // bastante pra ler o número dentro mesmo com 2 dígitos.
 const MARKER_RADIUS = 14;
@@ -70,8 +74,8 @@ const COLORS = ['#ef4444', '#f59e0b', '#22c55e', '#3b82f6', '#a855f7', '#ec4899'
 const STROKE_WIDTHS = [2, 4, 6];
 const FONT_SIZES = [12, 14, 18, 24];
 const DEFAULT_FONT_SIZE = 14;
-// Tamanho do "quadriculado" do borrão, em px de destino — grande o bastante
-// pra não dar pra ler o que tinha embaixo.
+// Tamanho do "quadriculado" do borrão, em px de CSS (escala junto com a tela) —
+// grande o bastante pra não dar pra ler o que tinha embaixo.
 const BLUR_BLOCK = 10;
 // No máximo esse tanto de passos pra desfazer (Ctrl+Z) — não precisa de mais,
 // e evita a pilha crescer sem limite numa edição longa.
@@ -85,6 +89,17 @@ export function normalizeRect(start: Point, current: Point): Rect {
     w: Math.abs(current.x - start.x),
     h: Math.abs(current.y - start.y),
   };
+}
+
+/** Prende o ponto dentro de `w`x`h`: arrastando até fora da janela, o mouse
+ *  continua mandando coordenadas (negativas, inclusive). */
+export function clampPoint(p: Point, w: number, h: number): Point {
+  return { x: Math.min(Math.max(p.x, 0), w), y: Math.min(Math.max(p.y, 0), h) };
+}
+
+/** "2026-01-31-14-05-09" na hora local (toISOString daria UTC). */
+export function timestampForFileName(): string {
+  return new Date().toLocaleString('sv').replace(/[: ]/g, '-');
 }
 
 /** Retângulo em px de CSS → px do canvas capturado (html2canvas escala por devicePixelRatio). */
@@ -154,6 +169,13 @@ interface BlurSource {
 }
 
 function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, scaleX: number, scaleY: number, blurSource?: BlurSource) {
+  if (shape.type === 'blur' && shape.solid) {
+    // Arredonda pra fora: borda em px quebrado sairia semitransparente.
+    const x = Math.floor(shape.x * scaleX), y = Math.floor(shape.y * scaleY);
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(x, y, Math.ceil((shape.x + shape.w) * scaleX) - x, Math.ceil((shape.y + shape.h) * scaleY) - y);
+    return;
+  }
   if (shape.type === 'blur') {
     // Sem a "foto" de origem (não deveria acontecer — só os dois lugares que
     // chamam drawShapes sempre a fornecem) não tem o que pixelizar.
@@ -167,8 +189,8 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, scaleX: number, 
     // Reduz a região pra um canvas minúsculo (mistura os pixels) e desenha
     // de volta ampliado sem suavizar — isso é o "quadriculado" do pixelizado.
     const tiny = document.createElement('canvas');
-    tiny.width = Math.max(1, Math.round(destW / BLUR_BLOCK));
-    tiny.height = Math.max(1, Math.round(destH / BLUR_BLOCK));
+    tiny.width = Math.max(1, Math.round(destW / (BLUR_BLOCK * scaleX)));
+    tiny.height = Math.max(1, Math.round(destH / (BLUR_BLOCK * scaleY)));
     const tctx = tiny.getContext('2d');
     if (!tctx) return;
     tctx.drawImage(blurSource.canvas, srcX, srcY, srcW, srcH, 0, 0, tiny.width, tiny.height);
@@ -242,7 +264,20 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, scaleX: number, 
 }
 
 export function drawShapes(ctx: CanvasRenderingContext2D, shapes: Shape[], scaleX = 1, scaleY = 1, blurSource?: BlurSource) {
-  shapes.forEach(s => drawShape(ctx, s, scaleX, scaleY, blurSource));
+  shapes.forEach((s, i) => {
+    drawShape(ctx, s, scaleX, scaleY, blurSource);
+    // O borrão lê a foto original: por cima de uma tarja, traria de volta
+    // (quadriculado) o que ela esconde. Repõe as tarjas anteriores.
+    if (s.type === 'blur' && !s.solid) {
+      shapes.slice(0, i).forEach(t => { if (t.type === 'blur' && t.solid) drawShape(ctx, t, scaleX, scaleY); });
+    }
+  });
+}
+
+function toPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) =>
+    canvas.toBlob(b => (b ? resolve(b) : reject(new Error('toBlob falhou'))), 'image/png')
+  );
 }
 
 /** Quando a área de seleção se move/redimensiona pelo canto de cima ou da
@@ -291,7 +326,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
   const [phase, setPhase] = useState<'selecting' | 'editing'>('selecting');
   const [start, setStart] = useState<Point | null>(null);
   const [current, setCurrent] = useState<Point | null>(null);
-  const rect = start && current ? normalizeRect(start, current) : null;
+  const rect = useMemo(() => (start && current ? normalizeRect(start, current) : null), [start, current]);
   // Só pra mostrar "420×180" enquanto uma alça da SELEÇÃO (não de uma forma)
   // está sendo arrastada — ver rectHandleDown.
   const [resizingSelection, setResizingSelection] = useState(false);
@@ -379,6 +414,12 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
   }, [selected, shapes]);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  // A "foto" entra na tela como o próprio canvas, no tamanho em que foi tirada:
+  // virar PNG (toDataURL) a cada render travava o arraste.
+  const snapshotHostRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (snapshot) snapshotHostRef.current?.replaceChildren(snapshot);
+  }, [snapshot]);
 
   // Captura assim que monta — ignora a própria raiz (data-screenshot-scrim),
   // senão a tela escura/instruções/barra de ferramentas apareceriam na
@@ -416,9 +457,9 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
   // De onde o borrão lê os pixels de verdade — ver BlurSource. `undefined`
   // antes da foto estar pronta (a prévia simplesmente não desenha o borrão
   // até lá; drawShape já trata isso).
-  const blurSource: BlurSource | undefined = snapshot && rect
+  const blurSource = useMemo<BlurSource | undefined>(() => snapshot && rect
     ? { canvas: snapshot, originX: rect.x, originY: rect.y, scale: snapshot.width / captureViewportRef.current.width }
-    : undefined;
+    : undefined, [snapshot, rect]);
 
   // Redesenha a prévia (formas prontas + a que está sendo arrastada agora)
   // toda vez que alguma delas muda.
@@ -426,12 +467,14 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
     if (phase !== 'editing' || !rect) return;
     const canvas = annotCanvasRef.current;
     if (!canvas) return;
-    canvas.width = rect.w;
-    canvas.height = rect.h;
+    // Mesma escala da imagem final: em tela HiDPI a prévia saía borrada.
+    const scale = blurSource?.scale || 1;
+    canvas.width = Math.round(rect.w * scale);
+    canvas.height = Math.round(rect.h * scale);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    drawShapes(ctx, draft ? [...shapes, draft] : shapes, 1, 1, blurSource);
+    drawShapes(ctx, draft ? [...shapes, draft] : shapes, scale, scale, blurSource);
   }, [phase, rect, shapes, draft, blurSource]);
 
   // Mover/redimensionar uma forma selecionada — em nível de window, não só
@@ -441,7 +484,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
     const onMove = (e: MouseEvent) => {
       const rd = rectDragRef.current;
       if (rd) {
-        const mouse = { x: e.clientX, y: e.clientY };
+        const mouse = clampPoint({ x: e.clientX, y: e.clientY }, window.innerWidth, window.innerHeight);
         const newRect = normalizeRect(rd.anchor, mouse);
         // Sem isso dava pra arrastar uma alça até colapsar a seleção (w ou h
         // perto de 0) — as alças continuam ali, minúsculas e quase
@@ -453,6 +496,8 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
         setCurrent(mouse);
         if (dx !== 0 || dy !== 0) {
           setShapes(prev => prev.map(s => shiftShape(s, -dx, -dy)));
+          // O histórico também: senão o Ctrl+Z devolvia as formas no lugar errado.
+          historyRef.current = historyRef.current.map(step => step.map(s => shiftShape(s, -dx, -dy)));
         }
         rectDragRef.current = { ...rd, oldRect: newRect };
         return;
@@ -538,15 +583,13 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
     setError(null);
     const crop = buildCroppedCanvas();
     if (!crop) { onCloseRef.current(); return; }
-    const ctx = crop.getContext('2d');
-    if (!ctx) { onCloseRef.current(); return; }
-    const sw = crop.width, sh = crop.height;
 
+    // Clipboard do navegador primeiro: vai como PNG, direto. O plugin do Tauri
+    // recebe cada byte RGBA como um número em JSON (dezenas de MB numa tela
+    // cheia), então fica só de reserva.
     let lastError: unknown = null;
     try {
-      const rgba = ctx.getImageData(0, 0, sw, sh).data;
-      const image = await TauriImage.new(new Uint8Array(rgba), sw, sh);
-      await writeImage(image);
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': toPngBlob(crop) })]);
       setCopied(true);
       setTimeout(() => onCloseRef.current(), 500);
       return;
@@ -554,14 +597,12 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
       lastError = e;
     }
 
-    // Plugin do Tauri falhou (permissão, plataforma, etc.) — tenta a API de
-    // Clipboard padrão do navegador antes de desistir; alguns WebViews aceitam
-    // ClipboardItem com PNG direto, sem passar pelo plugin.
     try {
-      const blob: Blob = await new Promise((resolve, reject) =>
-        crop.toBlob(b => (b ? resolve(b) : reject(new Error('toBlob falhou'))), 'image/png')
-      );
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      const ctx = crop.getContext('2d');
+      if (!ctx) throw new Error('canvas sem contexto 2d');
+      const rgba = ctx.getImageData(0, 0, crop.width, crop.height).data;
+      const image = await TauriImage.new(new Uint8Array(rgba), crop.width, crop.height);
+      try { await writeImage(image); } finally { void image.close().catch(() => {}); }
       setCopied(true);
       setTimeout(() => onCloseRef.current(), 500);
     } catch (e) {
@@ -585,13 +626,11 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
     setError(null);
     const crop = buildCroppedCanvas();
     if (!crop) return;
-    const fileName = `devflow-print-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`;
+    const fileName = `devflow-print-${timestampForFileName()}.png`;
     try {
       const destPath = await save({ defaultPath: fileName, filters: [{ name: 'PNG', extensions: ['png'] }] });
       if (!destPath) return; // cancelou o diálogo
-      const blob: Blob = await new Promise((resolve, reject) =>
-        crop.toBlob(b => (b ? resolve(b) : reject(new Error('toBlob falhou'))), 'image/png')
-      );
+      const blob = await toPngBlob(crop);
       await writeFile(destPath, new Uint8Array(await blob.arrayBuffer()));
       setSaved(true);
       setTimeout(() => onCloseRef.current(), 800);
@@ -651,7 +690,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
       // E (elipse) e N (marcador numerado) seguem o mesmo esquema.
       if (!textInput && phase === 'editing' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const toolForKey: Record<string, Tool> = {
-          v: 'select', r: 'rect', e: 'ellipse', a: 'arrow', t: 'text', h: 'highlight', n: 'marker', b: 'blur',
+          v: 'select', r: 'rect', e: 'ellipse', a: 'arrow', t: 'text', h: 'highlight', n: 'marker', b: 'blur', x: 'redact',
         };
         const next = toolForKey[e.key.toLowerCase()];
         if (next) {
@@ -674,7 +713,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
 
   const handleMouseMove = (e: ReactMouseEvent) => {
     if (!start || phase !== 'selecting') return;
-    setCurrent({ x: e.clientX, y: e.clientY });
+    setCurrent(clampPoint({ x: e.clientX, y: e.clientY }, window.innerWidth, window.innerHeight));
   };
 
   const handleMouseUp = () => {
@@ -692,11 +731,10 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
     const bounds = e.currentTarget.getBoundingClientRect();
     const p = { x: e.clientX - bounds.left, y: e.clientY - bounds.top };
 
-    // Clicar em cima de uma forma já desenhada sempre seleciona ela (cor,
-    // espessura, mover/redimensionar), não só com a ferramenta "Selecionar"
-    // ativa — senão editar uma seta recém-desenhada exigia trocar de
-    // ferramenta e clicar nela de novo.
-    for (let i = shapes.length - 1; i >= 0; i--) {
+    // Só com "Selecionar" (pra onde a ferramenta volta sozinha depois de cada
+    // forma) ou Shift: com uma ferramenta de desenho escolhida, o clique
+    // desenha — senão não dava pra pôr texto ou seta dentro de um retângulo.
+    for (let i = shapes.length - 1; (tool === 'select' || e.shiftKey) && i >= 0; i--) {
       if (hitTestShape(shapes[i], p)) {
         if (e.shiftKey) {
           // Shift+clique só soma/tira da seleção múltipla (cor/espessura/
@@ -752,15 +790,15 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
         ? { type: 'arrow', x1: p.x, y1: p.y, x2: p.x, y2: p.y, color, strokeWidth }
         : tool === 'highlight'
         ? { type: 'highlight', x: p.x, y: p.y, w: 0, h: 0, color }
-        : { type: 'blur', x: p.x, y: p.y, w: 0, h: 0 }
+        : { type: 'blur', x: p.x, y: p.y, w: 0, h: 0, solid: tool === 'redact' }
     );
   };
 
   const handleAnnotMouseMove = (e: ReactMouseEvent<HTMLDivElement>) => {
     const origin = annotStartRef.current;
-    if (!origin || !draft) return;
+    if (!origin || !draft || !rect) return;
     const bounds = e.currentTarget.getBoundingClientRect();
-    const p = { x: e.clientX - bounds.left, y: e.clientY - bounds.top };
+    const p = clampPoint({ x: e.clientX - bounds.left, y: e.clientY - bounds.top }, rect.w, rect.h);
     setDraft(
       draft.type === 'rect' || draft.type === 'blur' || draft.type === 'ellipse' || draft.type === 'highlight'
         ? { ...draft, ...normalizeRect(origin, p) }
@@ -818,7 +856,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
   // Espessura de linha e cor não existem pro borrão; fonte só existe pro
   // texto — some da barra conforme a ferramenta ativa, ou a forma
   // selecionada, for de um tipo ou outro.
-  const selectedShapeKind = selected !== null ? shapes[selected]?.type : tool;
+  const selectedShapeKind = selected !== null ? shapes[selected]?.type : tool === 'redact' ? 'blur' : tool;
   // Índices que recebem mudança de cor/espessura/fonte e Delete em lote: a
   // seleção principal (que também move/redimensiona) + o que foi somado via
   // Shift+clique.
@@ -835,13 +873,13 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
       data-blocking-overlay
       className="fixed inset-0 select-none"
       style={{ zIndex: 20000, cursor: !snapshot ? 'wait' : phase === 'selecting' ? 'crosshair' : 'default' }}
+      // Captura o ponteiro: soltar o botão fora da janela também termina a seleção.
+      onPointerDown={e => { if (phase === 'selecting') e.currentTarget.setPointerCapture(e.pointerId); }}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
     >
-      {snapshot && (
-        <img src={snapshot.toDataURL()} alt="" className="absolute inset-0 h-full w-full" draggable={false} />
-      )}
+      <div ref={snapshotHostRef} className="absolute inset-0 overflow-hidden" />
 
       {/* Área fora da seleção escurecida; dentro dela, a "foto" aparece normal
           (o box-shadow gigante faz as vezes de um recorte sem clip-path). */}
@@ -901,11 +939,14 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
             height: rect.h,
             cursor: tool === 'select' ? 'default' : tool === 'text' ? 'text' : 'crosshair',
           }}
+          // Mesma captura da seleção: sem ela, soltar fora da área deixava a
+          // forma presa no cursor.
+          onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
           onMouseDown={handleAnnotMouseDown}
           onMouseMove={handleAnnotMouseMove}
           onMouseUp={handleAnnotMouseUp}
         >
-          <canvas ref={annotCanvasRef} className="absolute inset-0" style={{ width: rect.w, height: rect.h }} />
+          <canvas ref={annotCanvasRef} className="absolute left-0 top-0" style={{ width: rect.w, height: rect.h }} />
           {tool === 'select' && selected !== null && shapes[selected] && (
             <>
               <SelectionOutline shape={shapes[selected]} />
@@ -932,8 +973,13 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
               className="absolute min-w-[80px] rounded border border-pm-accent bg-pm-surface px-1 py-0.5 font-semibold text-pm-text outline-none"
               style={{ left: textInput.x, top: textInput.y - 2, fontSize }}
               onBlur={e => commitText(e.currentTarget.value)}
+              // Clicar no próprio campo é posicionar o cursor, não abrir outro texto ali.
+              onPointerDown={e => e.stopPropagation()}
+              onMouseDown={e => e.stopPropagation()}
               onKeyDown={e => {
-                if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
+                // stopPropagation: este Enter só confirma o texto; no listener da
+                // janela ele também copiaria e fecharia o print.
+                if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); e.currentTarget.blur(); }
               }}
             />
           )}
@@ -942,7 +988,7 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
 
       {showToolbar && (
         <div
-          className="absolute left-1/2 top-4 flex -translate-x-1/2 items-center gap-1 rounded-md border border-pm-border bg-pm-surface px-1.5 py-1 shadow-lg"
+          className="absolute left-1/2 top-4 flex w-max max-w-[calc(100vw-1rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-md border border-pm-border bg-pm-surface px-1.5 py-1 shadow-lg"
           onMouseDown={e => e.stopPropagation()}
         >
           <ToolButton active={false} disabled={historyLength === 0} onClick={undo} title="Desfazer (Ctrl+Z)">
@@ -1000,6 +1046,13 @@ export function ScreenshotScrim({ onClose, onError }: ScreenshotScrimProps) {
             title="Borrar (B) — oculta token/senha visível no print"
           >
             <EyeOff size={14} />
+          </ToolButton>
+          <ToolButton
+            active={tool === 'redact'}
+            onClick={() => { setSelected(null); setExtraSelected(new Set()); setTool('redact'); }}
+            title="Tarja sólida (X) — cobre de preto, sem como recuperar (melhor que borrar pra token/senha)"
+          >
+            <RectangleHorizontal size={14} fill="currentColor" />
           </ToolButton>
           {selectedShapeKind !== 'blur' && (
             <>

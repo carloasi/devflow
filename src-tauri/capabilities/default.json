@@ -30,6 +30,8 @@
     "clipboard-manager:allow-read-text",
     "clipboard-manager:allow-write-image",
     "core:image:allow-new",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister",
     {
       "identifier": "opener:allow-open-url",
       "allow": [
