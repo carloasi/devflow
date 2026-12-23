@@ -77,6 +77,8 @@ export function ExampleResponseEditor({ tabId, draft, onChange, onTry, responseL
               key={t}
               type="button"
               onClick={() => setTab(t)}
+              data-panel-tab
+              aria-pressed={tab === t}
               className={`h-7 cursor-pointer rounded-md px-2.5 text-[11px] font-medium capitalize transition-colors ${
                 tab === t ? 'bg-pm-hover text-pm-text' : 'text-pm-text-muted hover:bg-pm-hover/40 hover:text-pm-text'
               }`}

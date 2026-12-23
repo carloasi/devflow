@@ -201,6 +201,64 @@ html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
   background-color: rgb(240 90 90 / 0.2);
 }
 
+/* ── Abas ──────────────────────────────────────────────────────────────
+   Requests abertas: placas de canto cortado; a ativa acende em coral, com o
+   fio na base (no topo ele passaria do corte). O <html> no seletor é pra
+   ganhar da aba do tema Gamer. */
+html[data-skin='cyberpunk'] #tab-bar [data-tab-id] {
+  padding: 4px 0 0 4px;
+  border-right: 0;
+}
+html[data-skin='cyberpunk'] #tab-bar [data-tab-id] > div {
+  border: 1px solid var(--cp-line);
+  border-bottom: 0;
+  border-radius: 0 10px 0 0;
+  corner-shape: bevel;
+  background: color-mix(in srgb, var(--color-pm-surface) 70%, transparent);
+}
+html[data-skin='cyberpunk'] #tab-bar [data-tab-id]:hover > div {
+  border-color: var(--cp-neon);
+  background: rgb(240 90 90 / 0.14);
+}
+html[data-skin='cyberpunk'] #tab-bar [data-tab-id]:has(> span.bg-\[\#047ae7\]) > div {
+  border-color: var(--cp-neon);
+  background: linear-gradient(to top, rgb(240 90 90 / 0.36), rgb(240 90 90 / 0.08));
+  text-shadow: 0 0 8px rgb(240 90 90 / 0.7);
+}
+html[data-skin='cyberpunk'] #tab-bar [data-tab-id] > span.bg-\[\#047ae7\] {
+  top: auto;
+  bottom: 0;
+  left: 4px;
+  background: var(--cp-neon);
+  box-shadow: 0 0 10px 1px rgb(240 90 90 / 0.8);
+}
+/* Fechar é só o X: a caixa dos botões não cabe em 14px. */
+html[data-skin='cyberpunk'] #tab-bar [data-tab-id] button:is(:not(.rounded-full), :hover) {
+  border-color: transparent;
+  background-color: transparent;
+  box-shadow: none !important;
+}
+html[data-skin='cyberpunk'] #tab-bar [data-tab-id] button:hover {
+  color: var(--cp-neon);
+}
+/* Abas de dentro da request e da resposta (Body, Headers, Tests…). */
+[data-skin='cyberpunk'] button:is([data-slot='tabs-trigger'], [data-panel-tab]) {
+  padding-inline: 10px;
+  border-color: transparent;
+  background-color: transparent;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+[data-skin='cyberpunk'] [data-slot='tabs-list']:has(> [data-slot='tabs-trigger']) {
+  gap: 6px;
+}
+[data-skin='cyberpunk'] button:is([data-slot='tabs-trigger'][aria-selected='true'], [data-panel-tab][aria-pressed='true']) {
+  border-color: var(--cp-neon);
+  background-color: rgb(240 90 90 / 0.2);
+  box-shadow: inset 0 -2px 0 var(--cp-neon), 0 0 12px rgb(240 90 90 / 0.35) !important;
+  text-shadow: 0 0 8px rgb(240 90 90 / 0.7);
+}
+
 /* !important no env-selector: a cor do ambiente vem de style inline. */
 [data-skin='cyberpunk'] :is(#url-bar, #save-split-button, #env-selector) {
   border-color: var(--cp-line) !important;

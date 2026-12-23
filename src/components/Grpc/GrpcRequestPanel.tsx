@@ -402,6 +402,8 @@ export function GrpcRequestPanel({
             <button
               type="button"
               onClick={() => docs.onOpenChange(true)}
+              data-panel-tab
+              aria-pressed={docs.open}
               className={`flex h-6 cursor-pointer items-center gap-1.5 rounded-sm px-1.5 text-[12px] font-medium transition-colors ${
                 docs.open ? 'bg-pm-hover text-pm-text' : 'text-pm-text-muted hover:text-pm-text-secondary'
               }`}
@@ -419,6 +421,8 @@ export function GrpcRequestPanel({
                 setSubTab(tab);
                 if (docs?.open) docs.onOpenChange(false);
               }}
+              data-panel-tab
+              aria-pressed={subTab === tab && !docs?.open}
               className={`h-6 cursor-pointer rounded-sm px-1.5 text-[12px] font-medium capitalize transition-colors ${
                 subTab === tab && !docs?.open ? 'bg-pm-hover text-pm-text' : 'text-pm-text-muted hover:text-pm-text-secondary'
               }`}

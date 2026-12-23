@@ -7645,6 +7645,8 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
             <button
               key={tab}
               onClick={() => setResponseTab(tab)}
+              data-panel-tab
+              aria-pressed={responseTab === tab}
               className={`flex items-center gap-1.5 shrink-0 whitespace-nowrap text-[11px] font-medium px-2.5 h-7 rounded-md cursor-pointer transition-colors duration-150 capitalize
                 ${responseTab === tab
                   ? 'bg-pm-hover text-pm-text'
