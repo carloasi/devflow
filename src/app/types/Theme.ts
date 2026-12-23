@@ -709,6 +709,22 @@ export const THEMES: ThemeDefinition[] = [
       accentSecondary: '#3dffa2',
     },
   },
+  {
+    id: 'lofi',
+    name: 'Lo-fi',
+    mode: 'dark',
+    implemented: true,
+    motion: 'subtle',
+    preview: {
+      windowBg: '#1d1721',
+      titleBarBg: '#221b27',
+      contentBg: '#1d1721',
+      textBar: '#4d3b4b',
+      inputBorder: '#4d3b4b',
+      accent: '#f2a765',
+      accentSecondary: '#e58fa6',
+    },
+  },
 ];
 
 export const DEFAULT_THEME_ID = 'dark';
