@@ -1,0 +1,508 @@
+// Corta o MP4 gravado e exporta GIF, com o editor de vídeo do próprio Windows
+// (Windows.Media.Editing): nada de ffmpeg junto do instalador. Só existe no
+// Windows, como a gravação (screen_recorder.rs).
+
+use serde::Serialize;
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Serialize, Debug)]
+pub struct ExportedFile {
+    path: String,
+    bytes: u64,
+}
+
+#[cfg(target_os = "windows")]
+mod imp {
+    use std::collections::HashSet;
+    use std::fs::File;
+    use std::io::{BufWriter, Write};
+    use std::path::{Path, PathBuf};
+
+    use color_quant::NeuQuant;
+    use gif::{DisposalMethod, Encoder, Frame, Repeat};
+    use windows::core::{GUID, HSTRING};
+    use windows::Foundation::TimeSpan;
+    use windows::Media::Editing::{MediaClip, MediaComposition, MediaTrimmingPreference, VideoFramePrecision};
+    use windows::Media::MediaProperties::MediaEncodingProfile;
+    use windows::Media::Transcoding::TranscodeFailureReason;
+    use windows::Storage::{StorageFile, Streams::DataReader};
+    use windows::Win32::Media::MediaFoundation::{
+        IMFSample, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Video, MFStartup,
+        MFVideoFormat_RGB32, MFSTARTUP_LITE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+        MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
+        MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION,
+    };
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+
+    use super::ExportedFile;
+
+    type AnyError = Box<dyn std::error::Error + Send + Sync>;
+
+    const TICKS_PER_SEC: f64 = 10_000_000.0;
+    /// Largura máxima do GIF e da prévia: texto ainda legível, arquivo que cabe num bug.
+    const MAX_WIDTH: u32 = 960;
+    /// Duração de cada quadro do GIF, em centésimos de segundo (10 fps).
+    const GIF_DELAY: u16 = 10;
+    /// Diferença de cor ignorada: o ruído da compressão do vídeo mexe em toda a
+    /// tela a cada quadro, e o GIF ficava enorme com a imagem parada.
+    const NOISE: u8 = 8;
+    const TRANSPARENT: u8 = 255;
+
+    fn time(seconds: f64) -> TimeSpan {
+        TimeSpan { Duration: (seconds * TICKS_PER_SEC) as i64 }
+    }
+
+    struct Video {
+        composition: MediaComposition,
+        clip: MediaClip,
+        profile: MediaEncodingProfile,
+        duration: f64,
+        preview_size: (u32, u32),
+    }
+
+    impl Video {
+        fn open(path: &str) -> Result<Self, AnyError> {
+            let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?;
+            let profile = MediaEncodingProfile::CreateFromFileAsync(&file)?.join()?;
+            let clip = MediaClip::CreateFromFileAsync(&file)?.join()?;
+            let composition = MediaComposition::new()?;
+            composition.Clips()?.Append(&clip)?;
+            let (width, height) = (profile.Video()?.Width()?, profile.Video()?.Height()?);
+            let preview_width = width.min(MAX_WIDTH);
+            let preview_height = (u64::from(height) * u64::from(preview_width) / u64::from(width.max(1))).max(1) as u32;
+            Ok(Self {
+                duration: clip.OriginalDuration()?.Duration as f64 / TICKS_PER_SEC,
+                preview_size: (preview_width, preview_height),
+                composition,
+                clip,
+                profile,
+            })
+        }
+
+        /// Deixa só o trecho `start..end` (segundos) e devolve quanto ele dura.
+        fn trim(&self, start: f64, end: f64) -> Result<f64, AnyError> {
+            let (start, end) = (start.max(0.0), end.min(self.duration));
+            if end - start < 0.1 {
+                return Err("o trecho escolhido é curto demais.".into());
+            }
+            self.clip.SetTrimTimeFromStart(time(start))?;
+            self.clip.SetTrimTimeFromEnd(time(self.duration - end))?;
+            Ok(end - start)
+        }
+    }
+
+    /// Cria `<nome><sufixo>` ao lado do vídeo sem nunca sobrescrever: com o nome
+    /// ocupado tenta `-2`, `-3`...
+    fn create_beside(source: &str, suffix: &str, extension: &str) -> std::io::Result<(File, PathBuf)> {
+        let source = Path::new(source);
+        let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+        let mut n = 1;
+        loop {
+            let number = if n == 1 { String::new() } else { format!("-{n}") };
+            let path = source.with_file_name(format!("{stem}{suffix}{number}.{extension}"));
+            match File::create_new(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                result => return result.map(|file| (file, path)),
+            }
+        }
+    }
+
+    /// Roda `write` num arquivo novo; se falhar, não deixa o arquivo pela metade.
+    fn export(
+        source: &str,
+        suffix: &str,
+        extension: &str,
+        write: impl FnOnce(File, &Path) -> Result<(), AnyError>,
+    ) -> Result<ExportedFile, AnyError> {
+        let (file, path) = create_beside(source, suffix, extension)?;
+        if let Err(e) = write(file, &path) {
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+        Ok(ExportedFile { bytes: std::fs::metadata(&path)?.len(), path: path.to_string_lossy().into_owned() })
+    }
+
+    pub fn duration(path: &str) -> Result<f64, AnyError> {
+        Ok(Video::open(path)?.duration)
+    }
+
+    /// Quadro do instante `at` (segundos), em JPEG.
+    pub fn frame(path: &str, at: f64) -> Result<Vec<u8>, AnyError> {
+        let video = Video::open(path)?;
+        let (width, height) = video.preview_size;
+        // No fim exato não existe quadro.
+        let at = time(at.min(video.duration - 0.05).max(0.0));
+        let stream = video
+            .composition
+            .GetThumbnailAsync(at, width as i32, height as i32, VideoFramePrecision::NearestFrame)?
+            .join()?;
+        let size = stream.Size()? as u32;
+        let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
+        reader.LoadAsync(size)?.join()?;
+        let mut bytes = vec![0; size as usize];
+        reader.ReadBytes(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn trim(path: &str, start: f64, end: f64) -> Result<ExportedFile, AnyError> {
+        let video = Video::open(path)?;
+        video.trim(start, end)?;
+        export(path, "-corte", "mp4", |file, dest| {
+            drop(file); // quem escreve é o Windows, pelo caminho
+            let dest = StorageFile::GetFileFromPathAsync(&HSTRING::from(dest))?.join()?;
+            let reason = video
+                .composition
+                .RenderToFileWithProfileAsync(&dest, MediaTrimmingPreference::Precise, &video.profile)?
+                .join()?;
+            if reason != TranscodeFailureReason::None {
+                return Err(format!("o Windows não conseguiu gerar o vídeo (código {}).", reason.0).into());
+            }
+            Ok(())
+        })
+    }
+
+    pub fn gif(path: &str, start: f64, end: f64) -> Result<ExportedFile, AnyError> {
+        let video = Video::open(path)?;
+        let length = video.trim(start, end)?;
+        let (width, height) = video.preview_size;
+        let first = time(start.max(0.0)).Duration;
+        let step = i64::from(GIF_DELAY) * 100_000; // centésimos de segundo em ticks de 100ns
+        let count = time(length).Duration / step;
+        export(path, "", "gif", |file, _| {
+            let mut gif = GifWriter::new(BufWriter::new(file), u16::try_from(width)?, u16::try_from(height)?)?;
+            let mut shown = None;
+            let mut done = 0;
+            // Um quadro vale até chegar o próximo: com a tela parada a gravação não
+            // guarda nenhum, às vezes por vários segundos.
+            read_frames(path, (width, height), first, |frame, at| {
+                let until = ((at - first + step - 1) / step).clamp(done, count);
+                if let (Some(shown), true) = (&shown, until > done) {
+                    gif.push(&rgba(shown)?, until - done)?;
+                    done = until;
+                }
+                shown = Some(frame);
+                Ok(done < count)
+            })?;
+            if done < count {
+                gif.push(&rgba(&shown.ok_or("nenhum quadro no trecho escolhido.")?)?, count - done)?;
+            }
+            gif.finish()
+        })
+    }
+
+    /// Lê os quadros em ordem, a partir do que está na tela em `from` (ticks), já em
+    /// `size`, até `on_frame` devolver `false`. Pedir um por um pelo
+    /// `GetThumbnailAsync` ficava várias vezes mais lento que o próprio vídeo.
+    fn read_frames(
+        path: &str,
+        (width, height): (u32, u32),
+        from: i64,
+        mut on_frame: impl FnMut(VideoFrame, i64) -> Result<bool, AnyError>,
+    ) -> Result<(), AnyError> {
+        const STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        // SAFETY: chamadas COM, com ponteiros locais.
+        unsafe {
+            // Conta por processo; sem MFShutdown porque o gravador usa a mesma.
+            MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
+            let mut attributes = None;
+            MFCreateAttributes(&mut attributes, 1)?;
+            let attributes = attributes.ok_or("Media Foundation indisponível.")?;
+            attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), &attributes)?;
+            let format = MFCreateMediaType()?;
+            format.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            format.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+            format.SetUINT64(&MF_MT_FRAME_SIZE, u64::from(width) << 32 | u64::from(height))?;
+            reader.SetCurrentMediaType(STREAM, None, &format)?;
+            // Para no quadro-chave anterior a `from`.
+            reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(from))?;
+            // Negativo = linhas de baixo pra cima.
+            let stride = reader.GetCurrentMediaType(STREAM)?.GetUINT32(&MF_MT_DEFAULT_STRIDE).unwrap_or(0) as i32;
+
+            loop {
+                let (mut flags, mut at, mut sample) = (0, 0, None);
+                reader.ReadSample(STREAM, 0, None, Some(&mut flags), Some(&mut at), Some(&mut sample))?;
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    return Ok(());
+                }
+                let Some(sample) = sample else { continue };
+                if !on_frame(VideoFrame { sample, row: width as usize * 4, bottom_up: stride < 0 }, at)? {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Quadro ainda no formato do Windows: o vídeo tem 30 por segundo e o GIF usa
+    /// 10, então só converte (ver `rgba`) o que for usar.
+    struct VideoFrame {
+        sample: IMFSample,
+        row: usize,
+        bottom_up: bool,
+    }
+
+    fn rgba(frame: &VideoFrame) -> Result<Vec<u8>, AnyError> {
+        // SAFETY: o buffer só é lido entre Lock e Unlock, no tamanho que o Lock informou.
+        let mut rgba = unsafe {
+            let buffer = frame.sample.ConvertToContiguousBuffer()?;
+            let (mut data, mut length) = (std::ptr::null_mut(), 0);
+            buffer.Lock(&mut data, None, Some(&mut length))?;
+            let copy = std::slice::from_raw_parts(data, length as usize).to_vec();
+            buffer.Unlock()?;
+            copy
+        };
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel.swap(0, 2); // vem em BGR
+        }
+        if frame.bottom_up {
+            rgba = rgba.chunks(frame.row).rev().flatten().copied().collect();
+        }
+        Ok(rgba)
+    }
+
+    type Rgb = [u8; 3];
+
+    /// Maior diferença entre os três canais.
+    fn distance(a: Rgb, b: Rgb) -> u8 {
+        a[0].abs_diff(b[0]).max(a[1].abs_diff(b[1])).max(a[2].abs_diff(b[2]))
+    }
+
+    /// As até 255 cores de um quadro (a 256ª, `TRANSPARENT`, é "não mudou").
+    struct Palette {
+        colors: Vec<Rgb>,
+        /// Cor mais próxima já calculada, por cor arredondada pra 6 bits por canal:
+        /// sem isto, cada pixel comparava com a paleta inteira.
+        cache: Vec<Option<u8>>,
+    }
+
+    impl Palette {
+        fn new(pixels: &[(usize, Rgb)]) -> Self {
+            let mut distinct = HashSet::new();
+            let few = pixels.iter().all(|(_, color)| {
+                distinct.insert(*color);
+                distinct.len() <= usize::from(TRANSPARENT)
+            });
+            let colors = if few {
+                distinct.into_iter().collect()
+            } else {
+                let rgba: Vec<u8> = pixels.iter().flat_map(|(_, [r, g, b])| [*r, *g, *b, 255]).collect();
+                let map = NeuQuant::new(10, usize::from(TRANSPARENT), &rgba).color_map_rgb();
+                map.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect()
+            };
+            Self { colors, cache: vec![None; 1 << 18] }
+        }
+
+        fn nearest(&mut self, color: Rgb) -> u8 {
+            let key = color.iter().fold(0, |key, c| key << 6 | usize::from(c >> 2));
+            *self.cache[key].get_or_insert_with(|| {
+                let best = self.colors.iter().enumerate().min_by_key(|(_, c)| distance(color, **c));
+                best.map_or(0, |(i, _)| i as u8)
+            })
+        }
+    }
+
+    /// GIF que guarda só o que mudou de um quadro pro outro: numa gravação de tela
+    /// quase tudo fica parado, e é isso que deixa o arquivo pequeno pra anexar.
+    struct GifWriter<W: Write> {
+        encoder: Encoder<W>,
+        width: u16,
+        height: u16,
+        /// O que está na tela agora. A comparação é com isto, e não com o quadro
+        /// anterior, senão uma mudança lenta nunca passava do `NOISE`.
+        shown: Vec<Rgb>,
+        /// Espera o próximo quadro: se ele for igual, este só dura mais.
+        pending: Option<Frame<'static>>,
+    }
+
+    impl<W: Write> GifWriter<W> {
+        fn new(out: W, width: u16, height: u16) -> Result<Self, AnyError> {
+            let mut encoder = Encoder::new(out, width, height, &[])?;
+            encoder.set_repeat(Repeat::Infinite)?;
+            Ok(Self { encoder, width, height, shown: Vec::new(), pending: None })
+        }
+
+        /// Mostra `rgba` por `steps` quadros do GIF.
+        fn push(&mut self, rgba: &[u8], steps: i64) -> Result<(), AnyError> {
+            if rgba.len() != usize::from(self.width) * usize::from(self.height) * 4 {
+                return Err("quadro do vídeo com tamanho inesperado.".into());
+            }
+            let delay = u16::try_from(steps * i64::from(GIF_DELAY)).unwrap_or(u16::MAX);
+            match self.changes(rgba) {
+                Some(mut frame) => {
+                    frame.delay = delay;
+                    if let Some(previous) = self.pending.replace(frame) {
+                        self.encoder.write_frame(&previous)?;
+                    }
+                }
+                None => {
+                    if let Some(pending) = &mut self.pending {
+                        pending.delay = pending.delay.saturating_add(delay);
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        /// Quadro só com o retângulo que mudou, e transparente no que está igual.
+        fn changes(&mut self, rgba: &[u8]) -> Option<Frame<'static>> {
+            let first = self.shown.is_empty();
+            if first {
+                self.shown = vec![[0; 3]; rgba.len() / 4];
+            }
+            let changed: Vec<(usize, Rgb)> = rgba
+                .chunks_exact(4)
+                .map(|p| [p[0], p[1], p[2]])
+                .enumerate()
+                .filter(|&(i, new)| first || distance(new, self.shown[i]) > NOISE)
+                .collect();
+
+            let width = usize::from(self.width);
+            let mut palette = Palette::new(&changed);
+            let mut patch = vec![TRANSPARENT; self.shown.len()];
+            let (mut left, mut top, mut right, mut bottom) = (usize::MAX, usize::MAX, 0, 0);
+            for (i, new) in changed {
+                let index = palette.nearest(new);
+                let color = palette.colors[usize::from(index)];
+                // Cada quadro tem a sua paleta: sem isto, a de um quadro com outras
+                // cores estragava pixels que já estavam bons.
+                if !first && distance(new, color) >= distance(new, self.shown[i]) {
+                    continue;
+                }
+                self.shown[i] = color;
+                patch[i] = index;
+                let (x, y) = (i % width, i / width);
+                (left, right) = (left.min(x), right.max(x));
+                (top, bottom) = (top.min(y), bottom.max(y));
+            }
+            if left == usize::MAX {
+                return None;
+            }
+            let area: Vec<u8> =
+                (top..=bottom).flat_map(|y| &patch[y * width + left..=y * width + right]).copied().collect();
+            Some(Frame {
+                left: left as u16,
+                top: top as u16,
+                width: (right - left + 1) as u16,
+                height: (bottom - top + 1) as u16,
+                dispose: DisposalMethod::Keep,
+                transparent: Some(TRANSPARENT),
+                palette: Some(palette.colors.concat()),
+                buffer: area.into(),
+                ..Frame::default()
+            })
+        }
+
+        fn finish(mut self) -> Result<(), AnyError> {
+            if let Some(last) = self.pending.take() {
+                self.encoder.write_frame(&last)?;
+            }
+            self.encoder.into_inner()?.flush()?;
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn gif_junta_quadros_iguais_e_guarda_so_o_que_mudou() {
+            let (w, h) = (4usize, 3usize);
+            let still = [200, 100, 50, 255].repeat(w * h);
+            let mut noisy = still.clone();
+            noisy[0] += NOISE; // ruído: não conta como mudança
+            let mut changed = still.clone();
+            let at = (w + 2) * 4; // x=2, y=1
+            changed[at..at + 4].copy_from_slice(&[0, 0, 255, 255]);
+
+            let mut bytes = Vec::new();
+            let mut gif = GifWriter::new(&mut bytes, w as u16, h as u16).unwrap();
+            for frame in [&still, &noisy, &changed] {
+                gif.push(frame, 1).unwrap();
+            }
+            assert!(gif.push(&still[4..], 1).is_err());
+            gif.finish().unwrap();
+
+            let mut options = gif::DecodeOptions::new();
+            options.set_color_output(gif::ColorOutput::RGBA);
+            let mut decoder = options.read_info(&bytes[..]).unwrap();
+            let first = decoder.read_next_frame().unwrap().unwrap().clone();
+            assert_eq!((first.width, first.height, first.delay), (4, 3, 2 * GIF_DELAY));
+            let second = decoder.read_next_frame().unwrap().unwrap().clone();
+            assert_eq!((second.left, second.top, second.width, second.height), (2, 1, 1, 1));
+            assert_eq!(second.buffer[..], [0, 0, 255, 255]);
+            assert!(decoder.read_next_frame().unwrap().is_none());
+        }
+
+        #[test]
+        fn exportar_nunca_sobrescreve_e_falha_nao_deixa_arquivo() {
+            let dir = std::env::temp_dir().join(format!("devflow-edit-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let source = dir.join("video.mp4").to_string_lossy().into_owned();
+            let name = |e: ExportedFile| Path::new(&e.path).file_name().unwrap().to_string_lossy().into_owned();
+            assert_eq!(name(export(&source, "-corte", "mp4", |_, _| Ok(())).unwrap()), "video-corte.mp4");
+            assert_eq!(name(export(&source, "-corte", "mp4", |_, _| Ok(())).unwrap()), "video-corte-2.mp4");
+            assert!(export(&source, "", "gif", |_, _| Err("falhou".into())).is_err());
+            assert!(!dir.join("video.gif").exists());
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        /// Com um vídeo de verdade: `DEVFLOW_VIDEO=C:\...\video.mp4 cargo test
+        /// corta_e_exporta -- --ignored --nocapture` e confira os arquivos.
+        #[test]
+        #[ignore]
+        fn corta_e_exporta_um_video_real() {
+            let path = std::env::var("DEVFLOW_VIDEO").unwrap();
+            let total = duration(&path).unwrap();
+            assert!(!frame(&path, total).unwrap().is_empty());
+            assert!(trim(&path, 2.0, 2.0).is_err());
+            let started = std::time::Instant::now();
+            let cut = trim(&path, 1.3, 3.3).unwrap();
+            println!("{cut:?} em {:?}", started.elapsed());
+            assert!((duration(&cut.path).unwrap() - 2.0).abs() < 0.1);
+            let started = std::time::Instant::now();
+            println!("{:?} em {:?}", gif(&path, 0.0, 10.0).unwrap(), started.elapsed());
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod imp {
+    use super::ExportedFile;
+
+    const UNSUPPORTED: &str = "Editar vídeo só funciona no Windows.";
+
+    pub fn duration(_: &str) -> Result<f64, &'static str> {
+        Err(UNSUPPORTED)
+    }
+    pub fn frame(_: &str, _: f64) -> Result<Vec<u8>, &'static str> {
+        Err(UNSUPPORTED)
+    }
+    pub fn trim(_: &str, _: f64, _: f64) -> Result<ExportedFile, &'static str> {
+        Err(UNSUPPORTED)
+    }
+    pub fn gif(_: &str, _: f64, _: f64) -> Result<ExportedFile, &'static str> {
+        Err(UNSUPPORTED)
+    }
+}
+
+// `async`: comando comum roda na thread da interface, e exportar leva segundos.
+#[tauri::command(async)]
+pub fn video_duration(path: String) -> Result<f64, String> {
+    imp::duration(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn video_frame(path: String, at: f64) -> Result<tauri::ipc::Response, String> {
+    imp::frame(&path, at).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn trim_video(path: String, start: f64, end: f64) -> Result<ExportedFile, String> {
+    imp::trim(&path, start, end).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn export_gif(path: String, start: f64, end: f64) -> Result<ExportedFile, String> {
+    imp::gif(&path, start, end).map_err(|e| e.to_string())
+}

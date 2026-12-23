@@ -8,6 +8,7 @@ import { currentMonitor, type Monitor } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut';
 import { clampPoint, MIN_VIDEO_SIZE, normalizeRect, scaleRect, timestampForFileName } from './ScreenshotScrim';
+import { RevealButton, VideoEditor } from './VideoEditor';
 import { DEFAULT_SCRIM_SHORTCUTS, isGlobalCombo, loadScrimShortcuts, matchesCombo, type ScrimShortcuts } from '@/lib/scrimShortcuts';
 import { loadDefaultVideoFolder, saveDefaultVideoFolder } from '@/lib/scrimVideoFolder';
 import { loadVideoQuality } from '@/lib/scrimVideoQuality';
@@ -42,7 +43,7 @@ export interface ScreenRecorderProps {
   onError?: (message: string) => void;
 }
 
-type Phase = 'choosing-source' | 'selecting' | 'selecting-region' | 'countdown' | 'starting' | 'recording' | 'paused' | 'stopping' | 'saving' | 'done' | 'error';
+type Phase = 'choosing-source' | 'selecting' | 'selecting-region' | 'countdown' | 'starting' | 'recording' | 'paused' | 'stopping' | 'saving' | 'done' | 'editing' | 'error';
 type CaptureMode = 'window' | 'fullScreen';
 type RegionArg = { x: number; y: number; width: number; height: number };
 type BarWindow = { close: () => Promise<void>; emit: (event: string, payload?: unknown) => Promise<void> };
@@ -348,11 +349,11 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     return () => { unbindPause(); unbindStop(); };
   }, [isLive, shortcuts.pause, shortcuts.startRecording]);
 
-  // Tempo pra ler "Vídeo salvo" e, se quiser, clicar em "Abrir pasta" antes da
-  // barra sumir sozinha.
+  // Tempo pra ler "Vídeo salvo" e, se quiser, escolher "Cortar / GIF" ou "Abrir
+  // pasta" antes da barra sumir sozinha.
   useEffect(() => {
     if (phase !== 'done') return;
-    const id = setTimeout(() => onCloseRef.current(), 4000);
+    const id = setTimeout(() => onCloseRef.current(), 10_000);
     return () => clearTimeout(id);
   }, [phase]);
 
@@ -637,6 +638,10 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     );
   }
 
+  if (phase === 'editing' && savedPath) {
+    return <VideoEditor path={savedPath} onClose={() => onCloseRef.current()} onError={message => onErrorRef.current?.(message)} />;
+  }
+
   if (phase === 'selecting-region' || phase === 'starting') return null;
   if ((phase === 'recording' || phase === 'paused') && !barFailed) {
     // Só os anéis de destaque de clique (se ligado) — o resto da barrinha
@@ -699,21 +704,12 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
         <div className="flex items-center gap-2">
           <p className="text-[12px] text-pm-text-secondary">Vídeo salvo.</p>
           {savedPath && (
-            <button
-              onClick={() => {
-                void (async () => {
-                  const { revealItemInDir } = await import('@tauri-apps/plugin-opener');
-                  try {
-                    await revealItemInDir(savedPath);
-                  } catch (e) {
-                    console.error('Gravação de tela: falha ao abrir a pasta', e);
-                  }
-                })();
-              }}
-              className="rounded px-2 py-1 text-[12px] text-pm-text-secondary hover:bg-pm-hover"
-            >
-              Abrir pasta
-            </button>
+            <>
+              <button onClick={() => setPhase('editing')} className="rounded px-2 py-1 text-[12px] text-pm-text-secondary hover:bg-pm-hover">
+                Cortar / GIF
+              </button>
+              <RevealButton path={savedPath} />
+            </>
           )}
         </div>
       )}

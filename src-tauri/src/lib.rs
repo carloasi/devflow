@@ -17,6 +17,8 @@ use user_photo::get_windows_user_photo;
 
 mod screen_recorder;
 use screen_recorder::{discard_recording, pause_screen_recording, save_recording, start_screen_recording, stop_screen_recording, RecorderState};
+mod video_edit;
+use video_edit::{export_gif, trim_video, video_duration, video_frame};
 
 mod load_test;
 use load_test::{load_test_flow_vus_in_use, start_load_test, stop_load_test, LoadTestRegistry};
@@ -1365,6 +1367,10 @@ pub fn run() {
             pause_screen_recording,
             stop_screen_recording,
             save_recording,
+            video_duration,
+            video_frame,
+            trim_video,
+            export_gif,
             discard_recording,
         ])
         .setup(|app| {

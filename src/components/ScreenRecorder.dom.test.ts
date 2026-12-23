@@ -121,6 +121,34 @@ describe('ScreenRecorder', () => {
     expect(Object.keys(globalKeys)).toEqual([]);
   });
 
+  it('depois de salvar, "Cortar / GIF" abre o editor, que não fecha sozinho e exporta o trecho escolhido', async () => {
+    save.mockResolvedValue('/novo/video.mp4');
+    const recorder = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (cmd: string, args?: { destPath?: string }) => {
+      if (cmd === 'video_duration') return 20;
+      if (cmd === 'video_frame') return new ArrayBuffer(4);
+      if (cmd === 'export_gif') return { path: 'C:\\novo\\video.gif', bytes: 1.5 * 1024 * 1024 };
+      return recorder(cmd, args);
+    });
+    const button = (text: string) => [...container.querySelectorAll('button')].find(b => b.textContent === text)!;
+    await openFullScreen();
+    await wait(4500);
+    await act(async () => { listeners['recorder-bar:stop'](); });
+    await wait(100);
+    await act(async () => { button('Cortar / GIF').click(); });
+    await wait(11_000);
+    const [start, end] = container.querySelectorAll('input');
+    const drag = (input: HTMLInputElement, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await drag(end, '12');
+    await drag(start, '15'); // passa do fim: para meio segundo antes dele
+    await act(async () => { button('Exportar GIF').click(); });
+    expect(calls('export_gif')).toEqual([['export_gif', { path: '/novo/video.mp4', start: 11.5, end: 12 }]]);
+    expect(container.textContent).toContain('video.gif (1,5 MB)');
+  });
+
   it('parar duas vezes para uma só, e pasta padrão que sumiu pergunta onde salvar em vez de perder o vídeo', async () => {
     save.mockResolvedValue('/novo/video.mp4');
     await openFullScreen();

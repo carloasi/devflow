@@ -76,8 +76,35 @@ rfd = { version = "0.16", default-features = false }
 # getDisplayMedia usa por baixo — só que sem o picker, porque é o app pedindo
 # pra capturar a si mesmo, não uma página web pedindo pra capturar outra coisa.
 windows-capture = "2.0.1"
+# Cortar o vídeo e exportar GIF (video_edit.rs). `windows` na mesma versão que o
+# windows-capture já traz.
+gif = "0.14"
+color_quant = "1.1"
+windows = { version = "0.62", features = [
+  "Foundation_Collections",
+  "Graphics_Imaging",
+  "Media_Core",
+  "Media_Editing",
+  "Media_Effects",
+  "Media_MediaProperties",
+  "Media_Transcoding",
+  "Storage_FileProperties",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_Media_MediaFoundation",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+] }
 
 # Só pros testes: certificado autoassinado pro servidor gRPC local do teste
 # de "ignorar certificado inválido" (grpc.rs).
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+
+# Sem otimização, exportar um GIF de 10 s levava mais de um minuto no `tauri dev`.
+[profile.dev.package.color_quant]
+opt-level = 3
+[profile.dev.package.gif]
+opt-level = 3
+[profile.dev.package.weezl]
+opt-level = 3
