@@ -45,6 +45,7 @@ import {
   GitHubConflictError,
   GitHubRateLimitError,
   GitHubStorageClient,
+  forgetSupersededWrites,
   RECENT_WRITE_MS,
   recentWrites,
   type CommitInfo,
@@ -227,7 +228,7 @@ export interface GitHubSyncHandle {
   ) => Promise<{ commits: CommitInfo[]; read: (sha: string) => Promise<unknown | null> } | null>;
 }
 
-/** O que uma revisão cobriu: o workspace inteiro, ou só algumas collections. */
+/** O que uma revisão cobriu: o workspace inteiro, ou só algumas collections (ou environments), pelo id. */
 export type ReviewScope = 'collections' | 'environments' | { rootIds: string[] };
 
 interface GitHubSyncProps {
@@ -536,7 +537,9 @@ function isEnvironmentPath(wsRemotePath: string, path: string): boolean {
 function isTrackedPath(wsRemotePath: string, path: string): boolean {
   if (!path.startsWith(`${wsRemotePath}/`)) return false;
   if (isEnvironmentPath(wsRemotePath, path)) return /\.json$/i.test(path);
-  return /(\.postman_collection\.json|collection.*\.json)$/i.test(path);
+  // Só o NOME do arquivo: num workspace "Collections QA" o caminho inteiro
+  // casava, e o catálogo de marcadores contava como collection.
+  return /^[^/]*collection[^/]*\.json$/i.test(path.slice(wsRemotePath.length + 1));
 }
 
 /**
@@ -547,12 +550,11 @@ function isTrackedPath(wsRemotePath: string, path: string): boolean {
 async function recordPulledWorkspace(
   storage: GitHubStorageClient,
   wsRemotePath: string,
-  shas: FileShas,
-  options: { remoteToo?: boolean } = {}
+  shas: FileShas
 ) {
   const synced = await loadSyncedShas(storage.repoKey);
   const changes = workspaceShaChanges(shas, synced, (p) => isTrackedPath(wsRemotePath, p));
-  await recordSyncedShas(storage.repoKey, changes, options);
+  await recordSyncedShas(storage.repoKey, changes);
 }
 
 /**
@@ -705,7 +707,8 @@ async function fetchRemoteWorkspace(
 ): Promise<RemoteWorkspaceData> {
   const peek = opts?.peek === true;
   const wsRemotePath = `${WORKSPACES_ROOT}/${workspaceName}`;
-  const listed = await storage.resolveWorkspaceFilePaths(wsRemotePath, ref);
+  const listed = await storage.workspaceListing(wsRemotePath, ref);
+  if (!ref && peek) forgetSupersededWrites(storage.repoKey, listed.shas);
   // Antes de baixar: o catálogo de marcadores não é listado, e a leitura dele
   // (abaixo) volta a marcá-lo como visto.
   if (!ref && !peek) storage.forgetUnlisted(wsRemotePath, [...listed.collectionPaths, ...listed.envPaths]);
@@ -790,7 +793,6 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
     branch: "main",
   });
   const [configDraft, setConfigDraft] = useState<GitHubConfig>(config);
-  const configDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isOpen, setIsOpen] = useState(false);
   // Lido no showStatus, que roda no fim de um push começado num render
   // anterior: o isOpen daquele render pode já não valer (abriu ou fechou o
@@ -1457,8 +1459,7 @@ useEffect(() => {
         if (!isTrackedPath(wsRemotePath, path)) return false;
         const env = isEnvironmentPath(wsRemotePath, path);
         if (scope === "environments") return env;
-        if (env) return false;
-        if (scope === "collections") return true;
+        if (scope === "collections") return !env;
         return (idsByPath[path] ?? []).some((id) => scope.rootIds.includes(id));
       };
       const seen = Object.fromEntries(Object.entries(shas).filter(([path]) => inScope(path)));
@@ -1795,7 +1796,7 @@ useEffect(() => {
         return;
       }
 
-      const { collections, environments, failedPaths, shas } =
+      const { collections, environments, failedPaths } =
         await downloadWorkspaceFilesData(storage, cPaths, ePaths, sha);
 
       // Workspace aberto: revisão em vez de substituir tudo. Nada é marcado
@@ -1823,10 +1824,9 @@ useEffect(() => {
       }
 
       await onPullWorkspaceData?.(workspaceName, collections, environments, { fromCommit: true });
-      // Local agora = a versão daquele commit. O que o GitHub tem hoje
-      // continua outra coisa (remoteToo: false), e se for diferente o
-      // contador mostra — que é exatamente a situação.
-      await recordPulledWorkspace(storage, wsRemotePath, shas, { remoteToo: false });
+      // Nada é marcado como sincronizado (como no workspace aberto, acima): o
+      // que não existia naquele commit saía do registro, e o push seguinte já
+      // não sabia que tinha sido apagado aqui — ficava no GitHub e voltava.
 
       // O painel de sync guarda os paths do estado ATUAL da branch — os
       // paths daquele commit podem nem existir mais hoje, então só atualiza
@@ -1952,17 +1952,18 @@ useEffect(() => {
       ];
       if (collisions.length > 0) return { status: "collision", message: collisionMessage(collisions) };
 
-      // Uma collection só: o arquivo de mesmo nome lá é de OUTRA collection
-      // (alguém criou uma com esse nome) — gravar por cima apagaria a dela.
-      if ((scope.kind === "collection" || scope.kind === "item") && input.collections[0]) {
-        const root = input.collections[0];
-        const targetPath = collectionFilePath(wsRemotePath, root);
+      // Uma collection (ou um environment) só: o arquivo de mesmo nome lá é de
+      // OUTRO (alguém criou um com esse nome) — gravar por cima o apagaria.
+      const isEnvironment = scope.kind === "environment";
+      const root = isEnvironment ? input.environments[0] : input.collections[0];
+      if (scope.kind !== "workspace" && root) {
+        const targetPath = isEnvironment ? environmentFilePath(wsRemotePath, root) : collectionFilePath(wsRemotePath, root);
         const idsThere = lastFetched.get(`${storage.repoKey}|${input.workspaceName}`)?.idsByPath[targetPath] ?? [];
         const knownHere = (await removedHere(storage, [targetPath])).length > 0;
         if (idsThere.length > 0 && !idsThere.includes(root.id) && !knownHere) {
           return {
             status: "collision",
-            message: `Push cancelled: GitHub already has a different collection named "${collectionNameOf(root)}" (someone else created it). Pull it first, or rename yours.`,
+            message: `Push cancelled: GitHub already has a different ${isEnvironment ? "environment" : "collection"} named "${collectionNameOf(root)}" (someone else created it). Pull it first, or rename yours.`,
           };
         }
       }
@@ -2116,23 +2117,32 @@ useEffect(() => {
     setConfigDraft(config);
   }, [config.token, config.owner, config.repo, config.branch]);
 
-  useEffect(() => {
-    return () => {
-      if (configDebounceRef.current) clearTimeout(configDebounceRef.current);
-    };
-  }, []);
+  const handleConfigFieldChange = (field: keyof GitHubConfig, value: string) =>
+    setConfigDraft(prev => ({ ...prev, [field]: value }));
 
-  const handleConfigFieldChange = (field: keyof GitHubConfig, value: string) => {
-    setConfigDraft(prev => {
-      const next = { ...prev, [field]: value };
-      if (configDebounceRef.current) clearTimeout(configDebounceRef.current);
-      configDebounceRef.current = setTimeout(() => {
-        saveConfig(next);
-      }, 500);
-      return next;
-    });
+  // Só ao terminar (sair do campo, Enter ou fechar o painel): gravando a cada
+  // pausa na digitação, o app consultava o GitHub com o nome pela metade.
+  const commitConfigDraft = () => {
+    if ((Object.keys(configDraft) as (keyof GitHubConfig)[]).some(k => configDraft[k] !== config[k])) void saveConfig(configDraft);
   };
-  
+  const configFieldEvents = {
+    "data-sync-config": true,
+    // Indo pra outro destes campos, ainda não terminou: gravaria o owner novo
+    // com o repositório antigo.
+    onBlur: (e: React.FocusEvent) => {
+      if (!(e.relatedTarget as Element | null)?.hasAttribute("data-sync-config")) commitConfigDraft();
+    },
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (e.key === "Enter") commitConfigDraft();
+    },
+  };
+  // Esc fecha o painel sem o campo perder o foco antes.
+  useEffect(() => {
+    if (!isOpen) commitConfigDraft();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+  // Os botões do painel: clicar neles sai do campo, o que grava o rascunho.
+  const isDraftValid = Boolean(configDraft.token && configDraft.owner && configDraft.repo && configDraft.branch);
 
   useEffect(() => {
   onSyncStatusChange?.(collectionPaths.length > 0 || envPaths.length > 0);
@@ -2375,7 +2385,9 @@ useImperativeHandle(ref, () => ({
   const aheadDeletions = pendingPushSummary?.requiresFullPush ?? false;
   const hasAhead = pendingPushSummary ? aheadCount > 0 || aheadDeletions : !!hasPendingPush;
 
-  const isBlocking = loading || resolvingFiles;
+  // Com o painel aberto, a leitura aparece nele: a tela cheia cobria o botão
+  // que se clicava ao sair de um campo da configuração, e o clique se perdia.
+  const isBlocking = loading || (resolvingFiles && !isOpen);
   const knownConflicts = useKnownConflicts(workspace);
   // Sincronizado de fato: nada lá (com referência), nada aqui, sem conflito.
   const inSync = behindCount === 0 && aheadCount === 0 && !aheadDeletions && !knownConflicts;
@@ -2861,6 +2873,7 @@ useImperativeHandle(ref, () => ({
                     placeholder="github_pat_... or ghp_..."
                     value={configDraft.token}
                     onChange={(e) => handleConfigFieldChange('token', e.target.value)}
+                    {...configFieldEvents}
                   />
                   <button
                     type="button"
@@ -2917,6 +2930,7 @@ useImperativeHandle(ref, () => ({
                     placeholder="your-org"
                     value={configDraft.owner}
                     onChange={(e) => handleConfigFieldChange('owner', e.target.value)}
+                    {...configFieldEvents}
                   />
                 </div>
                 <div className="flex flex-col gap-1">
@@ -2928,6 +2942,7 @@ useImperativeHandle(ref, () => ({
                     placeholder="your-repo"
                     value={configDraft.repo}
                     onChange={(e) => handleConfigFieldChange('repo', e.target.value)}
+                    {...configFieldEvents}
                   />
                 </div>
               </div>
@@ -2945,6 +2960,7 @@ useImperativeHandle(ref, () => ({
                     placeholder="main"
                     value={configDraft.branch}
                     onChange={(e) => handleConfigFieldChange('branch', e.target.value)}
+                    {...configFieldEvents}
                   />
                 </div>
               </div>
@@ -2958,7 +2974,7 @@ useImperativeHandle(ref, () => ({
                 <button
                   type="button"
                   onClick={() => void handleCheckSetup()}
-                  disabled={!isConfigValid || checkingSetup}
+                  disabled={!isDraftValid || checkingSetup}
                   data-testid="check-setup"
                   className="text-[11px] text-[#3794ff] hover:underline cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:no-underline"
                 >
@@ -2991,7 +3007,7 @@ useImperativeHandle(ref, () => ({
                 <button
                   type="button"
                   onClick={handleListRemoteWorkspaces}
-                  disabled={!isConfigValid || loadingRemoteWorkspaces}
+                  disabled={!isDraftValid || loadingRemoteWorkspaces}
                   className="text-[11px] text-[#3794ff] hover:underline cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:no-underline"
                 >
                   {loadingRemoteWorkspaces ? "Loading..." : "List"}

@@ -254,3 +254,14 @@ describe('descartar dentro de pasta apagada aqui', () => {
     expect(root.insideRequests).toBe(3);
   });
 });
+
+describe('discardLocalChange and stars', () => {
+  it('the item that comes back from GitHub keeps the star it had here, also inside a folder', () => {
+    const local = [folder('A', [{ ...req('a1', '/mine'), starred: true }, req('a2')])];
+    const remote = [folder('A', [req('a1'), req('a2')])];
+    for (const id of ['a1', 'A']) {
+      const a1 = discardLocalChange(local, remote, id).tree[0].item![0];
+      expect(a1).toMatchObject({ starred: true, request: { url: '/x' } });
+    }
+  });
+});

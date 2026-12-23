@@ -451,9 +451,12 @@ export function markerBaseAfterPush(
   return out;
 }
 
+// O 3º item separa da base antiga, que guardava o nome em minúsculas.
 function markerPrint(m: Marker): string {
-  return JSON.stringify([normalizeName(m.name).toLowerCase(), m.color]);
+  return JSON.stringify([normalizeName(m.name), m.color, 'exact']);
 }
+/** Como a base gravada antes disso: nela, a caixa do nome não diz nada. */
+const oldMarkerPrint = (m: Marker) => JSON.stringify([normalizeName(m.name).toLowerCase(), m.color]);
 
 type MarkerBase = Record<string, string> | null | undefined;
 
@@ -461,7 +464,10 @@ const baseOf = (base: MarkerBase, id: string) => base?.[`${MARKER_BASE_PREFIX}${
 /** A base conhece o catálogo? (sem nenhuma chave de marcador: primeira sincronização) */
 const hasMarkerBase = (base: MarkerBase) => !!base && Object.keys(base).some(k => k.startsWith(MARKER_BASE_PREFIX));
 /** O marcador mudou desde a base? (não existia nela = sim) */
-const changedSince = (base: MarkerBase, m: Marker) => baseOf(base, m.id) !== markerPrint(m);
+const changedSince = (base: MarkerBase, m: Marker) => {
+  const before = baseOf(base, m.id);
+  return before !== markerPrint(m) && before !== oldMarkerPrint(m);
+};
 
 /** Mesmo id dos dois lados: vale quem mudou; os dois → o seu. */
 function pickSameId(mine: Marker, theirs: Marker, base: MarkerBase): Marker {

@@ -26,6 +26,9 @@ export function enabledByKey(values: EnvironmentValue[] | undefined): Map<string
   return map;
 }
 
+/** Secret ou não: os outros nomes de tipo valem o mesmo. */
+export const variableType = (v: EnvironmentValue) => (v.type === 'secret' ? 'secret' : 'default');
+
 function fieldsOf(local: EnvironmentValue, remote: EnvironmentValue): FieldDiff[] {
   const out: FieldDiff[] = [];
   if (String(local.value ?? '') !== String(remote.value ?? '')) {
@@ -33,6 +36,9 @@ function fieldsOf(local: EnvironmentValue, remote: EnvironmentValue): FieldDiff[
   }
   if ((local.description ?? '') !== (remote.description ?? '')) {
     out.push({ field: 'description', local: local.description, remote: remote.description });
+  }
+  if (variableType(local) !== variableType(remote)) {
+    out.push({ field: 'type', local: variableType(local), remote: variableType(remote) });
   }
   return out;
 }

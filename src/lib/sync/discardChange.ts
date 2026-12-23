@@ -107,7 +107,7 @@ function replaceWithRemote(
   // Só existe aqui: criado aqui, descartar é apagar.
   if (!theirs) return { tree: removeIds(local, new Set([id])), action: 'deleted' };
 
-  const clone = structuredClone(theirs);
+  const clone = withLocalStars(local)(structuredClone(theirs));
   // Tudo que a versão de lá traz sai de onde estiver aqui (o próprio item, e
   // filhos que aqui foram movidos pra fora dele).
   const base = removeIds(local, idsOf(clone));
@@ -192,18 +192,11 @@ export function discardEnvironmentChange(local: Environment[], remote: Environme
   return applyEnvironmentChanges(local, theirs, new Set([node.id]));
 }
 
-/**
- * "Descartar tudo": o workspace daqui fica igual ao do GitHub. O que é só
- * desta máquina continua: favoritos, ordem das collections e dos
- * environments, cor e token de sessão.
- */
-export function discardEverything(
-  local: { collections: CollectionItem[]; environments: Environment[] },
-  remote: { collections: CollectionItem[]; environments: Environment[] }
-): { collections: CollectionItem[]; environments: Environment[] } {
+/** Favorito é só desta máquina: o item que volta do GitHub mantém o daqui. */
+function withLocalStars(local: CollectionItem[]): (item: CollectionItem) => CollectionItem {
   const mine = new Map<string, CollectionItem>();
   const index = (items: CollectionItem[]) => items.forEach(i => { mine.set(i.id, i); index(i.item ?? []); });
-  index(local.collections);
+  index(local);
   const withStars = (item: CollectionItem): CollectionItem => {
     const here = mine.get(item.id);
     return {
@@ -213,13 +206,25 @@ export function discardEverything(
       ...(item.item ? { item: item.item.map(withStars) } : {}),
     };
   };
+  return withStars;
+}
+
+/**
+ * "Descartar tudo": o workspace daqui fica igual ao do GitHub. O que é só
+ * desta máquina continua: favoritos, ordem das collections e dos
+ * environments, cor e token de sessão.
+ */
+export function discardEverything(
+  local: { collections: CollectionItem[]; environments: Environment[] },
+  remote: { collections: CollectionItem[]; environments: Environment[] }
+): { collections: CollectionItem[]; environments: Environment[] } {
   // Na ordem daqui; o que só existe lá vai pro fim.
   const likeHere = <T extends { id: string }>(items: T[], order: { id: string }[]) => {
     const at = new Map(order.map((x, i) => [x.id, i]));
     return [...items].sort((a, b) => (at.get(a.id) ?? order.length) - (at.get(b.id) ?? order.length));
   };
   return {
-    collections: likeHere(structuredClone(remote.collections).map(withStars), local.collections),
+    collections: likeHere(structuredClone(remote.collections).map(withLocalStars(local.collections)), local.collections),
     environments: likeHere(
       withLocalOnlyValues(withoutSessionTokens(structuredClone(remote.environments)), local.environments),
       local.environments

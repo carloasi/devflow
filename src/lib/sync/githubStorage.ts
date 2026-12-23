@@ -1046,19 +1046,30 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
     }));
   }
 
+  /** Um commit com TODOS os arquivos que mudou: o GitHub os devolve em páginas. */
+  private async commitWithFiles(sha: string): Promise<any> {
+    const url = `${this.baseUrl}/repos/${this.config.owner}/${this.config.repo}/commits/${encodeURIComponent(sha)}`;
+    let commit: any;
+    const files: any[] = [];
+    for (let page = 1; ; page++) {
+      const res = await githubRequest(page === 1 ? url : `${url}?page=${page}`, { method: "GET", headers: this.headers() });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({} as any));
+        throw new Error(`HTTP ${res.status}${errBody?.message ? `: ${errBody.message}` : ""}`);
+      }
+      const data = (await res.json()) as any;
+      commit ??= data;
+      if (Array.isArray(data?.files)) files.push(...data.files);
+      if (!/rel="next"/.test(res.headers.get("Link") ?? "")) return { ...commit, files };
+    }
+  }
+
   // O que um commit mudou dentro da pasta de um workspace. O patch do GitHub
   // não serve (o conteúdo é cifrado), então baixa a versão de cada arquivo
   // no commit e no pai dele, descriptografa as duas e compara a estrutura
   // (ver lib/commitDiff).
   async getCommitChanges(sha: string, workspacePath: string): Promise<FileChange[]> {
-    const url = `${this.baseUrl}/repos/${this.config.owner}/${this.config.repo}/commits/${encodeURIComponent(sha)}`;
-    const res = await githubRequest(url, { method: "GET", headers: this.headers() });
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => ({} as any));
-      throw new Error(`HTTP ${res.status}${errBody?.message ? `: ${errBody.message}` : ""}`);
-    }
-
-    const data = (await res.json()) as any;
+    const data = await this.commitWithFiles(sha);
     const parentSha: string | undefined = data?.parents?.[0]?.sha;
     const prefix = `${workspacePath.replace(/\/+$/, "")}/`;
     const files = (Array.isArray(data?.files) ? data.files : []).filter(
@@ -1130,14 +1141,10 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
     sha: string,
     workspacePath: string
   ): Promise<{ ok: true; written: FileShas } | { ok: false; conflicts: string[] }> {
-    const url = `${this.baseUrl}/repos/${this.config.owner}/${this.config.repo}/commits/${encodeURIComponent(sha)}`;
-    const res = await githubRequest(url, { method: "GET", headers: this.headers() });
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => ({} as any));
-      throw new Error(`HTTP ${res.status}${errBody?.message ? `: ${errBody.message}` : ""}`);
+    const data = await this.commitWithFiles(sha);
+    if (data.files.length >= COMMIT_FILES_MAX) {
+      throw new Error(`This commit changed ${COMMIT_FILES_MAX} files or more, and GitHub does not list the rest. Nothing was reverted.`);
     }
-
-    const data = (await res.json()) as any;
     const parentSha: string | undefined = data?.parents?.[0]?.sha;
     if (!parentSha) throw new Error("This is the first commit — there is nothing before it to revert to.");
 
@@ -1405,7 +1412,7 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
           recorded[w.path] = sha;
           this.rememberSha(w.path, sha);
           rememberContent(sha, w.content);
-          if (!unchanged.has(w.path)) rememberRecentWrite(this.repoKey, w.path, sha);
+          if (!unchanged.has(w.path)) rememberRecentWrite(this.repoKey, w.path, sha, current[w.path]);
         }
         if (!options.remoteOnly) await recordSyncedShas(this.repoKey, recorded);
         return { ok: true as const, written };
@@ -1427,7 +1434,7 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
         for (const d of deletes) {
           gone[d.path] = null;
           this.rememberSha(d.path, undefined);
-          rememberRecentWrite(this.repoKey, d.path, null);
+          rememberRecentWrite(this.repoKey, d.path, null, current[d.path]);
         }
         return finish(gone);
       }
@@ -1480,7 +1487,7 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
         this.rememberSha(m.path, seenShas.get(this.seenKey(m.old)));
         this.rememberSha(m.old, undefined);
         rememberRecentWrite(this.repoKey, m.path, m.sha);
-        rememberRecentWrite(this.repoKey, m.old, null);
+        rememberRecentWrite(this.repoKey, m.old, null, m.sha);
         if (synced[m.old]) changes[m.path] = synced[m.old];
         changes[m.old] = null;
       }
@@ -1632,6 +1639,8 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
 // 2 minutos: bem mais que o atraso da API, e curto o bastante pra não
 // esconder por muito tempo a mudança de um colega que viesse logo depois.
 export const RECENT_WRITE_MS = 120_000;
+// A API do GitHub não lista mais que isto num commit.
+const COMMIT_FILES_MAX = 3000;
 // sha = gravado; null = apagado.
 // ─── Conteúdo de cada versão de arquivo (pelo sha do blob) ──────────────
 //
@@ -1677,9 +1686,24 @@ export function clearContentCache() {
   contentBySha.clear();
 }
 
-export const recentWrites = new Map<string, { sha: string | null; at: number }>();
-export function rememberRecentWrite(repoKey: string, path: string, sha: string | null) {
-  recentWrites.set(`${repoKey}|${path}`, { sha, at: Date.now() });
+// before = as versões de antes dela, que uma leitura atrasada ainda pode trazer.
+export const recentWrites = new Map<string, { sha: string | null; at: number; before: (string | null)[] }>();
+export function rememberRecentWrite(repoKey: string, path: string, sha: string | null, replaced?: string) {
+  const key = `${repoKey}|${path}`;
+  const last = recentWrites.get(key);
+  const recent = last && Date.now() - last.at < RECENT_WRITE_MS ? [...last.before, last.sha] : [];
+  recentWrites.set(key, { sha, at: Date.now(), before: [...recent, replaced ?? null] });
+}
+/**
+ * A listagem traz uma versão que não é a gravada daqui nem uma de antes dela:
+ * um colega enviou depois. A prévia volta a ler o que está lá — antes, a
+ * mudança dele ficava escondida por 2 minutos.
+ */
+export function forgetSupersededWrites(repoKey: string, listed: FileShas) {
+  for (const [path, sha] of Object.entries(listed)) {
+    const entry = recentWrites.get(`${repoKey}|${path}`);
+    if (entry && entry.sha !== sha && !entry.before.includes(sha)) recentWrites.delete(`${repoKey}|${path}`);
+  }
 }
 export function recentWriteOf(repoKey: string, path: string): string | null | undefined {
   const entry = recentWrites.get(`${repoKey}|${path}`);

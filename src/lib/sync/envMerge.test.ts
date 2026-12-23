@@ -188,3 +188,33 @@ describe('nome e variáveis desabilitadas', () => {
     expect(oldOf(rebaseEnvironments(withOff(null), withOff('1'), b).merged)).toEqual([]);
   });
 });
+
+describe('secret or not', () => {
+  const v = (value: string, type: string): Environment[] => [
+    { id: 'e1', name: 'tst', values: [{ key: 'KEY', value, type, enabled: true }] },
+  ];
+  const merge = (local: Environment[], remote: Environment[], from: Environment[] | null) => {
+    const result = rebaseEnvironments(local, remote, from && environmentHashes(from));
+    const { value, type } = result.merged[0].values[0];
+    return { value, type, incoming: result.incomingNames, outgoing: result.outgoingNames };
+  };
+
+  it('marked only on GitHub comes in; marked only here stays and is listed to send', () => {
+    expect(merge(v('1', 'default'), v('1', 'secret'), v('1', 'default'))).toEqual({ value: '1', type: 'secret', incoming: ['tst › KEY'], outgoing: [] });
+    expect(merge(v('1', 'secret'), v('1', 'default'), v('1', 'default'))).toEqual({ value: '1', type: 'secret', incoming: [], outgoing: ['tst › KEY'] });
+    expect(merge(v('1', 'secret'), v('1', 'default'), v('1', 'secret'))).toMatchObject({ type: 'default' });
+  });
+
+  it('is decided apart from the value: each side can have changed one of them', () => {
+    expect(merge(v('1', 'secret'), v('2', 'default'), v('1', 'default'))).toMatchObject({ value: '2', type: 'secret' });
+    // Recebido, senão não era gravado aqui e o push seguinte desfazia o secret.
+    expect(merge(v('2', 'default'), v('1', 'secret'), v('1', 'default'))).toMatchObject({ value: '2', type: 'secret', incoming: ['tst › KEY'] });
+  });
+
+  it('with a base from before the type was recorded: secret wins, and the value merge still works', () => {
+    const old = Object.fromEntries(Object.entries(environmentHashes(v('1', 'secret'))).filter(([k]) => !k.includes('::type:')));
+    const result = rebaseEnvironments(v('1', 'default'), v('2', 'secret'), old);
+    expect(result.merged[0].values[0]).toMatchObject({ value: '2', type: 'secret' });
+    expect(result.keptMine).toBe(0);
+  });
+});

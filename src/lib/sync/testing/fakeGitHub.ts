@@ -60,6 +60,9 @@ export class FakeGitHub {
   /** Simula a árvore grande demais (o GitHub a devolve cortada). */
   truncateTrees = false;
 
+  /** Arquivos por página em /commits/:sha (300 no GitHub de verdade). */
+  commitFilesPerPage = 300;
+
   tokenValid = true;
   canPush = true;
   rateRemaining = 4999;
@@ -76,6 +79,10 @@ export class FakeGitHub {
       if (!this.head) return res(409, { message: 'Git Repository is empty.' });
       if (path !== `/git/ref/heads/${this.branchOf()}`) return res(404, { message: 'Not Found' });
       return res(200, { object: { sha: this.head } });
+    }
+    if (path.startsWith('/git/blobs/') && method === 'GET') {
+      const content = this.blobs.get(path.slice('/git/blobs/'.length));
+      return content === undefined ? res(404, {}) : res(200, { encoding: 'base64', content: btoa(content) });
     }
     if (path === '/git/blobs' && method === 'POST') return res(201, { sha: this.blob(body.content) });
     if (path.startsWith('/git/commits/') && method === 'GET') {
@@ -127,6 +134,7 @@ export class FakeGitHub {
     // sem "/git", diferente do endpoint de dados git acima.
     if (path.startsWith('/commits/') && method === 'GET') {
       const sha = path.slice('/commits/'.length);
+      const page = Number(u.searchParams.get('page') ?? 1);
       const c = this.commits.get(sha);
       if (!c) return res(404, {});
       const parentTree: Tree = c.parent ? this.commits.get(c.parent)!.tree : new Map();
@@ -144,8 +152,8 @@ export class FakeGitHub {
         sha,
         commit: { message: this.messages.get(sha) ?? '', author: { date: '' }, committer: { date: '' } },
         parents: c.parent ? [{ sha: c.parent }] : [],
-        files,
-      });
+        files: files.slice((page - 1) * this.commitFilesPerPage, page * this.commitFilesPerPage),
+      }, files.length > page * this.commitFilesPerPage ? { Link: `<${url}>; rel="next"` } : {});
     }
     if (path.startsWith('/contents/') && method === 'GET') {
       const target = path.slice('/contents/'.length);

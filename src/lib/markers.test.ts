@@ -541,3 +541,21 @@ describe('markerChangesFromRemote', () => {
     expect(markerChangesFromRemote([m('a', 'flaky')], [m('b', 'Flaky')], undefined).changed).toEqual(['Flaky']);
   });
 });
+
+describe('renaming only the letter case', () => {
+  const Flaky = { ...flaky, name: 'Flaky' };
+
+  it('is sent, and comes in from GitHub', () => {
+    const base = markerBaseHashes([flaky]);
+    expect(catalogForPush([Flaky], [flaky], base)).toEqual([Flaky]);
+    expect(mergeCatalogs([Flaky], [flaky], base).catalog).toEqual([Flaky]);
+    expect(mergeCatalogs([flaky], [Flaky], base).catalog).toEqual([Flaky]);
+    expect(markerChangesFromRemote([flaky], [Flaky], base).changed).toEqual(['Flaky']);
+  });
+
+  it('a base saved before (lowercase names) does not bring back a deleted marker', () => {
+    const old = { 'marker:~catalog': '1', 'marker:m1': JSON.stringify(['flaky', flaky.color]) };
+    expect(mergeCatalogs([], [Flaky], old).catalog).toEqual([]);
+    expect(mergeCatalogs([Flaky], [], old).catalog).toEqual([]);
+  });
+});

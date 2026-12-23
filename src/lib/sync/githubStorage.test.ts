@@ -307,6 +307,16 @@ describe('moveFolder', () => {
 });
 
 describe('revertCommit', () => {
+  it('a commit with more files than one page of the API: undoes all of them, and the history shows them all', async () => {
+    gh.commitFilesPerPage = 2;
+    const names = ['a', 'b', 'c', 'd', 'e'].map(n => `Postman/W/${n}.json`);
+    gh.commit(Object.fromEntries(names.map(n => [n, '"old"'])));
+    const sha = gh.commit(Object.fromEntries(names.map(n => [n, '"new"'])));
+    expect(await client().getCommitChanges(sha, 'Postman/W')).toHaveLength(5);
+    await client().revertCommit(sha, 'Postman/W');
+    expect(names.map(n => gh.fileAtHead(n))).toEqual(names.map(() => 'old'));
+  });
+
   it('does not count as synced: the change is on GitHub, not here yet', async () => {
     gh.commit({ 'Postman/W/a.json': '"a0"' });
     const c = client();

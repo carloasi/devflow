@@ -3,6 +3,9 @@ import type { Environment } from '@/app/types/Environment';
 import { diffEnvironments } from '@/lib/environmentDiff';
 import { withoutSessionTokens } from '@/lib/jwt';
 import { compareWorkspaces } from '@/lib/remoteComparison';
+import type { NodeHashes } from '@/lib/syncBase';
+import { rebaseEnvironments } from './envMerge';
+import { rebaseCollections } from './rebase';
 
 // ─────────────────────────────────────────────────────────────────────────
 // As decisões do estado de sync de um workspace que antes moravam dentro do
@@ -136,6 +139,49 @@ export function pendingAfterDiscard(
   }
   if (!mine && !theirs) return 'clear';
   return 'keep';
+}
+
+/**
+ * Depois de Descartar um item: o GitHub ainda tem, nesta collection, algo a
+ * receber ou em conflito? Com isso, o arquivo dela NÃO conta como visto — o
+ * "mudou no GitHub" sumia, e a revisão usava a versão do colega como base e
+ * ficava com a daqui sem perguntar.
+ */
+export function collectionStillIncoming(
+  tree: CollectionItem[],
+  remoteTree: CollectionItem[],
+  base: NodeHashes | null,
+  pending: ReadonlySet<string>,
+  rootId: string
+): boolean {
+  const result = rebaseCollections(tree, remoteTree, base, pending);
+  if (result.incoming + result.fieldMerged + result.conflicts.length === 0) return false;
+  const inRoot = new Set<string>();
+  const collect = (item: CollectionItem) => {
+    inRoot.add(item.id);
+    item.item?.forEach(collect);
+  };
+  [...tree, ...remoteTree].filter(root => root.id === rootId).forEach(collect);
+  return [...result.incomingDetails.map(d => d.id), ...result.conflicts].some(id => inRoot.has(id));
+}
+
+/**
+ * O mesmo pros environments, na forma do que marcar como visto: nada mais a
+ * receber em nenhum = todos (é o que esquece também o arquivo que o colega
+ * apagou lá); senão só o `name` (daqui), se nele não sobrou nada.
+ */
+export function environmentsSeenAfterDiscard(
+  local: Environment[],
+  remote: Environment[],
+  base: NodeHashes | null,
+  name: string
+): 'environments' | { rootIds: string[] } | null {
+  const { incomingNames, keptMineNames } = rebaseEnvironments(local, remote, base);
+  const waiting = [...incomingNames, ...keptMineNames];
+  if (waiting.length === 0) return 'environments';
+  const theirs = remote.find(e => e.name === name);
+  if (!theirs || waiting.some(label => label === name || label.startsWith(`${name} › `))) return null;
+  return { rootIds: [theirs.id] };
 }
 
 /**

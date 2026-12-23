@@ -48,9 +48,11 @@ vi.mock('sonner', () => ({
   toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn(), custom: vi.fn(), dismiss: vi.fn() }),
 }));
 
-import { FakeGitHub } from '@/lib/sync/testing/fakeGitHub';
-import { clearRequestCache, noteRateLimit, resetRateLimitInfo } from '@/lib/sync/githubStorage';
-import GitHubSync from './GitHubStorageClient';
+import { FakeGitHub, res } from '@/lib/sync/testing/fakeGitHub';
+import { clearRequestCache, noteRateLimit, recentWrites, resetRateLimitInfo } from '@/lib/sync/githubStorage';
+import { loadSyncedShas, recordSyncedShas } from '@/lib/remoteVersions';
+import type { Environment } from '@/app/types/Environment';
+import GitHubSync, { type GitHubSyncHandle } from './GitHubStorageClient';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -58,6 +60,8 @@ let container: HTMLDivElement;
 let root: Root;
 let gh: FakeGitHub;
 const onRemoteWorkspaceDeleted = vi.fn();
+const onPullWorkspaceData = vi.fn();
+const sync = React.createRef<GitHubSyncHandle>();
 
 async function flush(times = 10) {
   await act(async () => {
@@ -69,6 +73,7 @@ async function mount() {
   await act(async () => {
     root.render(
       React.createElement(GitHubSync, {
+        ref: sync,
         workspace: 'W',
         currentCollections: [],
         currentEnvironments: [],
@@ -76,6 +81,7 @@ async function mount() {
         onPullEnvironments: () => undefined,
         onImportWorkspace: () => undefined,
         onRemoteWorkspaceDeleted,
+        onPullWorkspaceData,
       })
     );
   });
@@ -103,6 +109,7 @@ beforeEach(() => {
   kv.set('gh_sync_config', { owner: 'o', repo: 'r', branch: 'main' });
   workspaces.list = [{ path: 'W' }];
   clearRequestCache();
+  recentWrites.clear();
   resetRateLimitInfo();
   onRemoteWorkspaceDeleted.mockClear();
   gh = new FakeGitHub(() => 'main');
@@ -165,6 +172,124 @@ describe('GitHub panel — folders only on GitHub', () => {
     expect(onRemoteWorkspaceDeleted).toHaveBeenCalledWith('Old');
     // E sai da lista.
     expect(document.querySelector('button[aria-label=\'Delete "Old" from GitHub\']')).toBeNull();
+  });
+});
+
+describe('GitHub panel — nothing of the team is lost', () => {
+  const env = (id: string, name: string): Environment => ({ id, name, values: [] });
+
+  it('one environment renamed to a name someone else already used there does not replace theirs', async () => {
+    const theirs = 'Postman/W/environments/prod.postman_environment.json';
+    gh.commit({ [theirs]: JSON.stringify(env('theirs', 'Prod')) });
+    await mount();
+    await act(async () => void (await sync.current!.fetchWorkspace('W')));
+    const push = (e: Environment) =>
+      sync.current!.commitPush({ workspaceName: 'W', scope: { kind: 'environment', envId: e.id }, collections: [], environments: [e], markers: null });
+    let result: Awaited<ReturnType<typeof push>> | undefined;
+    await act(async () => void (result = await push(env('mine', 'Prod'))));
+    expect(result).toMatchObject({ status: 'collision', message: expect.stringContaining('different environment named "Prod"') });
+    expect(gh.fileAtHead(theirs)).toMatchObject({ id: 'theirs' });
+
+    // O próprio environment continua subindo.
+    await act(async () => void (result = await push(env('theirs', 'Prod'))));
+    expect(result).toMatchObject({ status: 'pushed' });
+  });
+
+  it('restoring an old commit of a closed workspace keeps knowing what was synced (the push can ask to delete it)', async () => {
+    const file = (id: string) => `Postman/Closed/${id}.postman_collection.json`;
+    const old = gh.commit({ [file('c1')]: '{"id":"c1"}' });
+    gh.commit({ [file('c2')]: '{"id":"c2"}' });
+    await recordSyncedShas('o/r@main', { [file('c1')]: 's1', [file('c2')]: 's2' });
+    http.fetch.mockImplementation(async (url: string, init: { method?: string; body?: string }) =>
+      url.includes('/commits?') ? res(200, [{ sha: old, commit: { message: 'first version' } }]) : gh.handle(url, init)
+    );
+    await mount();
+    await act(async () => sync.current!.openCommitHistory('Closed'));
+    await flush();
+    await click(button(/first version/)!);
+    await click(button('Download this version')!);
+    await click(button('Restore')!);
+
+    expect(onPullWorkspaceData).toHaveBeenCalledWith('Closed', [{ id: 'c1' }], [], { fromCommit: true });
+    expect(Object.keys(await loadSyncedShas('o/r@main'))).toEqual(expect.arrayContaining([file('c1'), file('c2')]));
+  });
+});
+
+describe('GitHub panel — preview right after a push of yours', () => {
+  const push = (workspaceName: string, id: string) =>
+    sync.current!.commitPush({
+      workspaceName,
+      scope: { kind: 'workspace' },
+      collections: [{ id, name: id, type: 'folder', item: [] }],
+      environments: [],
+      markers: [{ id: 'm', name: 'flaky', color: '#111' }],
+    });
+  const peek = async (workspace: string) => {
+    let data: Awaited<ReturnType<GitHubSyncHandle['fetchWorkspace']>> | undefined;
+    await act(async () => void (data = await sync.current!.fetchWorkspace(workspace, undefined, undefined, { peek: true })));
+    return data!;
+  };
+
+  it('a workspace with "collection" in its name does not read the marker catalog as a collection', async () => {
+    await mount();
+    gh.commit({ 'README.md': '"x"' });
+    await act(async () => void (await push('Collections QA', 'c1')));
+    expect((await peek('Collections QA')).collectionPaths).toEqual(['Postman/Collections QA/c1.postman_collection.json']);
+  });
+
+  it('shows what someone else pushed after it; a late listing still shows yours', async () => {
+    await mount();
+    const path = 'Postman/W/c1.postman_collection.json';
+    const before = gh.commit({ [path]: '{"id":"c1","v":"before"}' });
+    await act(async () => void (await sync.current!.fetchWorkspace('W')));
+    await act(async () => void (await push('W', 'c1')));
+    const mine = gh.head!;
+    gh.head = before;
+    clearRequestCache();
+    expect((await peek('W')).collections[0]).not.toHaveProperty('v');
+
+    gh.head = mine;
+    gh.commit({ [path]: '{"id":"c1","v":"theirs"}' });
+    clearRequestCache();
+    expect((await peek('W')).collections[0]).toMatchObject({ v: 'theirs' });
+  });
+});
+
+describe('GitHub panel — settings', () => {
+  const type = async (value: string) => {
+    const input = document.querySelector<HTMLInputElement>('input[placeholder="your-repo"]')!;
+    await act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => void (await new Promise(r => setTimeout(r, 600))));
+    return input;
+  };
+  const savedRepo = () => (kv.get('gh_sync_config') as { repo: string }).repo;
+
+  it('nothing is saved while typing; leaving the field or closing the panel saves', async () => {
+    http.fetch.mockImplementation(async (url: string, init: { method?: string; body?: string }) =>
+      url.includes('/repos/o/r/') ? gh.handle(url, init) : new Promise<never>(() => undefined)
+    );
+    await mount();
+    http.fetch.mockClear();
+    const input = await type('new');
+    expect(savedRepo()).toBe('r');
+    expect(http.fetch).not.toHaveBeenCalled();
+    const leave = (relatedTarget: Element | null) => act(async () => void input.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget })));
+    await leave(document.querySelector('input[placeholder="your-org"]'));
+    expect(savedRepo()).toBe('r');
+    await leave(null);
+    expect(savedRepo()).toBe('new');
+    // Lendo o repositório novo, sem cobrir o botão que se está clicando.
+    expect(document.body.textContent).not.toContain('Syncing workspace');
+
+    await type('new-repo');
+    expect(savedRepo()).toBe('new');
+    await act(async () => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    expect(document.querySelector('input[placeholder="your-repo"]')).toBeNull();
+    expect(savedRepo()).toBe('new-repo');
   });
 });
 

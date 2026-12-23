@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import type { Environment } from '@/app/types/Environment';
+import { nodeHashes } from '@/lib/syncBase';
+import { environmentHashes } from './envMerge';
 import {
   baseIsFromRemote,
+  collectionStillIncoming,
+  environmentsSeenAfterDiscard,
   envPendingAfterDiscard,
   pendingAfterDiscard,
   pendingIdsToKeepLocal,
@@ -137,5 +141,38 @@ describe('pending after Discard (AA)', () => {
     expect(envPendingAfterDiscard(env({ url: 'u' }), env({ url: 'u' }))).toBe('clear');
     expect(envPendingAfterDiscard(env({ url: 'mine' }), env({ url: 'u' }))).toBe('mark');
     expect(envPendingAfterDiscard(env({ url: 'u' }), undefined)).toBe('mark');
+  });
+});
+
+describe('after discarding one item: is there more to receive?', () => {
+  const none = new Set<string>();
+
+  it('collection: a conflict or a change of theirs left keeps it unseen; other collections do not count', () => {
+    const base = nodeHashes([col('c1', [req('a', '0'), req('b', '0')]), col('c2', [req('z', '0')])]);
+    const remote = [col('c1', [req('a', '0'), req('b', 'theirs')]), col('c2', [req('z', 'theirs')])];
+    const here = (b: string) => [col('c1', [req('a', '0'), req('b', b)]), col('c2', [req('z', '0')])];
+    expect(collectionStillIncoming(here('mine'), remote, base, none, 'c1')).toBe(true);
+    expect(collectionStillIncoming(here('0'), remote, base, none, 'c1')).toBe(true);
+    expect(collectionStillIncoming(here('theirs'), remote, base, none, 'c1')).toBe(false);
+  });
+
+  it('collection: only your own changes left is nothing to receive', () => {
+    const synced = [col('c1', [req('a', '0'), req('b', '0')])];
+    expect(collectionStillIncoming([col('c1', [req('a', '0'), req('b', 'mine')])], synced, nodeHashes(synced), none, 'c1')).toBe(false);
+  });
+
+  it('environment: seen only when nothing of theirs is left in it', () => {
+    const base = environmentHashes([env({ A: '0', B: '0' }), env({ X: '0' }, 'e2')]);
+    const remote = [env({ A: '0', B: 'theirs' }), env({ X: 'theirs' }, 'e2')];
+    const here = (B: string) => [env({ A: '0', B }), env({ X: '0' }, 'e2')];
+    expect(environmentsSeenAfterDiscard(here('mine'), remote, base, 'e1')).toBeNull();
+    expect(environmentsSeenAfterDiscard(here('0'), remote, base, 'e1')).toBeNull();
+    // O e2 ainda tem mudança deles: só o e1 conta como visto.
+    expect(environmentsSeenAfterDiscard(here('theirs'), remote, base, 'e1')).toEqual({ rootIds: ['e1'] });
+  });
+
+  it('environment they deleted on GitHub, discarded here: all of them count as seen (its file is forgotten)', () => {
+    const e2 = env({ X: '0' }, 'e2');
+    expect(environmentsSeenAfterDiscard([e2], [e2], environmentHashes([e2]), 'e1')).toBe('environments');
   });
 });

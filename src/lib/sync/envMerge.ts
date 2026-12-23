@@ -5,6 +5,7 @@ import {
   diffEnvironments,
   enabledByKey,
   matchEnvironments,
+  variableType,
 } from '@/lib/environmentDiff';
 import type { NodeHashes } from '@/lib/syncBase';
 import { isSessionToken, withoutSessionTokens } from '@/lib/jwt';
@@ -29,6 +30,7 @@ import { isSessionToken, withoutSessionTokens } from '@/lib/jwt';
 // As chaves na base (mesmo registro das collections, ver syncBase):
 //   env:<envId>         → o environment existia;
 //   env:<envId>:<key>   → hash de valor + descrição da variável;
+//   env:<envId>::type:<key> → 'secret' ou 'default';
 //   env:<envId>::name   → hash do nome;
 //   env:<envId>::off:<key> → hash das entradas DESABILITADAS dessa key.
 // ─────────────────────────────────────────────────────────────────────────
@@ -38,6 +40,9 @@ export const ENV_BASE_PREFIX = 'env:';
 const envKey = (envId: string) => `${ENV_BASE_PREFIX}${envId}`;
 const varKey = (envId: string, key: string) => `${ENV_BASE_PREFIX}${envId}:${key}`;
 const nameKey = (envId: string) => varKey(envId, ':name');
+// À parte do hash do valor: junto, a base de antes desta chave deixaria de
+// valer pras variáveis secret, e a mudança do colega nelas seria sobrescrita.
+const typeKey = (envId: string, key: string) => varKey(envId, `:type:${key}`);
 const offKey = (envId: string, key: string) => varKey(envId, `:off:${key}`);
 
 /**
@@ -64,6 +69,13 @@ function disabledByKey(values: EnvironmentValue[] | undefined): Map<string, Envi
 const offHash = (values: EnvironmentValue[] | undefined) =>
   values?.length ? hashContent(values.map(varHash)) : undefined;
 
+/** O tipo (secret ou não) difere: vale o do GitHub? Só lá mudou; sem base pra dizer, secret ganha. */
+function takesRemoteType(base: NodeHashes | null, baseId: string, key: string, mine: EnvironmentValue, theirs: EnvironmentValue): boolean {
+  if (variableType(mine) === variableType(theirs)) return false;
+  const recorded = base?.[typeKey(baseId, key)];
+  return recorded === undefined ? variableType(theirs) === 'secret' : variableType(mine) === recorded;
+}
+
 type EnvPair = { local?: Environment; remote?: Environment };
 
 /**
@@ -86,7 +98,10 @@ export function environmentHashes(environments: Environment[] | null | undefined
     out[envKey(env.id)] = '1';
     out[nameKey(env.id)] = hashContent(env.name ?? '');
     for (const [key, values] of disabledByKey(env.values)) out[offKey(env.id, key)] = offHash(values)!;
-    for (const [key, value] of enabledByKey(env.values)) out[varKey(env.id, key)] = varHash(value);
+    for (const [key, value] of enabledByKey(env.values)) {
+      out[varKey(env.id, key)] = varHash(value);
+      out[typeKey(env.id, key)] = variableType(value);
+    }
   }
   return out;
 }
@@ -173,7 +188,11 @@ export function envKeepMineIds(
     if (node.change === 'modified') {
       const pair = pairs.get(envId);
       const localValue = pair?.local ? enabledByKey(pair.local.values).get(key) : undefined;
-      if (recorded === undefined || !localValue || varHash(localValue) !== recorded) out.add(node.id);
+      const remoteValue = pair?.remote ? enabledByKey(pair.remote.values).get(key) : undefined;
+      // Só o tipo mudou: a base do valor não diz de quem foi.
+      if (localValue && remoteValue && varHash(localValue) === varHash(remoteValue)) {
+        if (!takesRemoteType(base, baseId, key, localValue, remoteValue)) out.add(node.id);
+      } else if (recorded === undefined || !localValue || varHash(localValue) !== recorded) out.add(node.id);
     }
   }
   return out;
@@ -272,6 +291,13 @@ export function rebaseEnvironments(
   base: NodeHashes | null
 ): EnvRebaseResult {
   const result = mergeVariables(local, remote, base);
+  // Conta como recebido: sem isto só o GitHub ficava com o tipo de lá, e o
+  // push seguinte o desfazia com o daqui.
+  result.merged = withTypes(result.merged, local ?? [], remote ?? [], base, label => {
+    if (result.incomingNames.includes(label)) return;
+    result.incoming++;
+    result.incomingNames.push(label);
+  });
   result.merged = withNamesAndDisabled(result.merged, local ?? [], remote ?? [], base, (label, before, after) => {
     if (result.incomingNames.includes(label)) return;
     result.incoming++;
@@ -279,6 +305,36 @@ export function rebaseEnvironments(
     result.values[label] = { local: before, remote: after };
   });
   return result;
+}
+
+/** O tipo é decidido à parte do valor: cada um pode ter mudado de um lado. */
+function withTypes(
+  merged: Environment[],
+  local: Environment[],
+  remote: Environment[],
+  base: NodeHashes | null,
+  came: (label: string) => void
+): Environment[] {
+  const pairs = new Map(matchEnvironments(local, remote).flatMap(p => (p.local && p.remote ? [[p.local.id, p] as const] : [])));
+  return merged.map(env => {
+    const pair = pairs.get(env.id);
+    if (!pair) return env;
+    const mine = enabledByKey(pair.local!.values);
+    const theirs = enabledByKey(pair.remote!.values);
+    let changed = false;
+    const values = env.values.map(v => {
+      const here = v.enabled ? mine.get(v.key) : undefined;
+      const there = theirs.get(v.key);
+      if (!here || !there) return v;
+      const theirsWins = takesRemoteType(base, baseIdOf(base, pair, env.id), v.key, here, there);
+      if (theirsWins) came(`${pair.local!.name} › ${v.key}`);
+      const type = theirsWins ? variableType(there) : here.type;
+      if (type === v.type) return v;
+      changed = true;
+      return { ...v, type };
+    });
+    return changed ? { ...env, values } : env;
+  });
 }
 
 function mergeVariables(
@@ -375,6 +431,15 @@ function mergeVariables(
     if (node.change === 'removed') {
       // Só aqui: apagada lá e intocada aqui → sai; senão fica.
       if (recorded !== undefined && localValue && varHash(localValue) === recorded) {
+        accepted.add(node.id);
+        incoming++;
+      }
+      continue;
+    }
+
+    // Só o tipo (secret ou não) mudou.
+    if (localValue && remoteValue && varHash(localValue) === varHash(remoteValue)) {
+      if (takesRemoteType(base, baseId, key, localValue, remoteValue)) {
         accepted.add(node.id);
         incoming++;
       }

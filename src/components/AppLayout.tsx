@@ -190,7 +190,7 @@ import { withLocalOnlyValues } from '@/lib/sync/pulledEnvironments';
 import { buildSyncOverview, namePathTo, withContentPreviews, type SyncOverview } from '@/lib/sync/syncOverview';
 import { discardEnvironmentChange, discardEverything, discardLocalChange } from '@/lib/sync/discardChange';
 import { GitHubRateLimitError, requestTiming } from '@/lib/sync/githubStorage';
-import { envPendingAfterDiscard, pendingAfterDiscard, baseIsFromRemote, pendingIdsToKeepLocal, pushVoidsUndo, remoteRenameFailure, undoDecision } from '@/lib/sync/workspaceSyncState';
+import { collectionStillIncoming, environmentsSeenAfterDiscard, envPendingAfterDiscard, pendingAfterDiscard, baseIsFromRemote, pendingIdsToKeepLocal, pushVoidsUndo, remoteRenameFailure, undoDecision } from '@/lib/sync/workspaceSyncState';
 import { asCancelled, SyncCancelledError, isSyncCancelRequested, requestSyncCancel, resetSyncCancel, SYNC_CANCELLED_MESSAGE, throwIfSyncCancelled, captureSyncStatus, withoutActions, markResumeAfterReview, openSyncCenter, reportSyncStatus, setKnownConflicts, setSyncCenterBusy, takeResumeAfterReview, type SyncAction, type SyncActionResult, type SyncActionScope, type SyncCenterTab } from '@/lib/sync/syncCenterStore';
 import { SyncCenter } from '@/components/SyncCenter/SyncCenter';
 import { isInSubtree, movedAcrossCollections, withSubtreeFrom } from '@/lib/sync/subtreePush';
@@ -1369,7 +1369,8 @@ export default function AppLayout() {
   const runPushRef = useRef<((request: PushRequest) => Promise<'pushed' | 'review' | 'nothing' | 'failed'>) | null>(null);
   // Push parado pelo limite de requisições da HORA (espera longa demais pra
   // ficar esperando dentro do envio): agendado pra quando o GitHub liberar.
-  const rateLimitRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Um por envio (workspace + alcance): o segundo cancelava o primeiro sem avisar.
+  const rateLimitRetryRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   // Mesma razão do tabsRef: os callbacks de sync têm deps vazias e leriam
   // uma árvore congelada na primeira renderização.
   const collectionsRef = useRef<CollectionItem[]>(collections);
@@ -5192,8 +5193,11 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     const lock = acquireSyncLock('discard');
     if (!lock) return failed(SYNC_BUSY_MESSAGE);
     try {
+      // Antes de gravar a base abaixo: a de outro repositório não pode passar por deste.
+      await forgetBaseOfOtherRemote(workspace, { collectionPaths: Object.keys(peek.shas), envPaths: [] });
       await takeUndoSnapshot(workspace);
       const undo = { label: syncText.undo, run: () => void undoLastPull(true) };
+      const fetched = { wsRemotePath: peek.wsRemotePath, shas: peek.shas, idsByPath: peek.idsByPath };
 
       if (target.envName) {
         const next = discardEnvironmentChange(environmentsRef.current, peek.remoteEnvs, target.envName);
@@ -5213,12 +5217,13 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
           }
           setPendingPush(readPendingPush(workspace));
         }
-        // Daqui igual ao do GitHub que a Central acabou de ler: o "↓N mudou
-        // no GitHub" (e o aviso dela) não pode continuar achando que este
-        // environment ainda está por ver.
-        await githubSyncRef.current?.markDiscardedSynced('environments', {
-          wsRemotePath: peek.wsRemotePath, shas: peek.shas, idsByPath: peek.idsByPath,
-        });
+        // O que ficou igual ao GitHub vira base: com a antiga, o valor de lá
+        // parecia mudança SUA, e a próxima do colega era desfeita no push.
+        await recordAdoptedBase(workspace, adoptedRemoteEnvBase(next, peek.remoteEnvs, await loadSyncBase(workspace)));
+        // Sem nada mais a receber, o arquivo conta como visto, e o "↓N mudou
+        // no GitHub" (e o aviso) deixa de contá-lo.
+        const seen = environmentsSeenAfterDiscard(next, peek.remoteEnvs, await loadSyncBase(workspace), envName);
+        if (seen) await githubSyncRef.current?.markDiscardedSynced(seen, fetched);
         return { result: 'done', messages: [{ type: 'success', message: syncText.scDiscarded(target.label), action: undo }] };
       }
 
@@ -5232,17 +5237,18 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       collectionsRef.current = tree;
       setCollections(tree);
       await saveWorkspaceCollections(workspace, tree);
+      // O que ficou igual ao GitHub vira base (mesma razão do environment acima).
+      await recordAdoptedBase(workspace, adoptedRemoteBase(tree, peek.remoteTree, await loadSyncBase(workspace)));
       // Pendência da collection: continua só se ainda sobrar diferença nela.
       if (rootId) {
         const pending = pendingAfterDiscard(tree, peek.remoteTree, rootId);
         if (pending === 'mark') markCollectionsPendingPush(workspace, [rootId]);
         else if (pending === 'clear') clearCollectionsPendingPush(workspace, [rootId]);
         setPendingPush(readPendingPush(workspace));
-        // Mesma ideia do ramo de environment acima: esta collection ficou
-        // igual ao que a Central leu, então conta como vista.
-        await githubSyncRef.current?.markDiscardedSynced({ rootIds: [rootId] }, {
-          wsRemotePath: peek.wsRemotePath, shas: peek.shas, idsByPath: peek.idsByPath,
-        });
+        const waiting = new Set(readPendingPush(workspace).collections);
+        if (!collectionStillIncoming(tree, peek.remoteTree, await loadSyncBase(workspace), waiting, rootId)) {
+          await githubSyncRef.current?.markDiscardedSynced({ rootIds: [rootId] }, fetched);
+        }
       }
       return { result: 'done', messages: [{ type: 'success', message: syncText.scDiscarded(target.label), action: undo }] };
     } finally {
@@ -6515,16 +6521,18 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       // Só o envio de primeiro nível: um que roda dentro de outra operação
       // (o Aplicar da revisão) volta pra ela.
       if (e instanceof GitHubRateLimitError && e.retryAfterMs && !inherited) {
-        if (rateLimitRetryRef.current) clearTimeout(rateLimitRetryRef.current);
+        const retries = rateLimitRetryRef.current;
+        const retryKey = JSON.stringify([request.workspace, request.scope]);
+        clearTimeout(retries.get(retryKey));
         const at = new Date(Date.now() + e.retryAfterMs + 5_000);
         const when = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        rateLimitRetryRef.current = setTimeout(() => {
-          rateLimitRetryRef.current = null;
+        retries.set(retryKey, setTimeout(() => {
+          retries.delete(retryKey);
           void runPushRef.current?.({ workspace: request.workspace, scope: request.scope, mode: request.mode });
-        }, at.getTime() - Date.now());
+        }, at.getTime() - Date.now()));
         const cancel = () => {
-          if (rateLimitRetryRef.current) clearTimeout(rateLimitRetryRef.current);
-          rateLimitRetryRef.current = null;
+          clearTimeout(retries.get(retryKey));
+          retries.delete(retryKey);
           toast.info('Automatic push cancelled.');
         };
         const message = `${e.message} "${label}" will be pushed again automatically at ${when}.`;
@@ -6629,20 +6637,30 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     };
     const envDiffers = (env: Environment) => {
       const now = nowEnvs.find(e => e.id === env.id);
-      return !!now && JSON.stringify(withoutSessionTokens([now])[0].values) !== JSON.stringify(withoutSessionTokens([env])[0].values);
+      return !!now && (
+        now.name !== env.name ||
+        JSON.stringify(withoutSessionTokens([now])[0].values) !== JSON.stringify(withoutSessionTokens([env])[0].values)
+      );
     };
+    const missingFrom = (list: { id: string }[], from: { id: string }[]) => list.filter(x => !from.some(y => y.id === x.id)).map(x => x.id);
     switch (scope.kind) {
       case 'workspace': {
         clearWorkspacePendingPush(workspace);
         const still = compareWorkspaces(nowCollections, sent.collections);
         const stillIds = [...still.modified, ...still.onlyLocal];
         if (stillIds.length > 0) markCollectionsPendingPush(workspace, stillIds);
-        const changedEnvs = sent.environments.filter(envDiffers).map(e => e.id);
+        // Criados (e, abaixo, apagados) enquanto o envio rodava: esperam o próximo.
+        const changedEnvs = [
+          ...sent.environments.filter(envDiffers).map(e => e.id),
+          ...missingFrom(nowEnvs, input.sentLocal.environments),
+        ];
         if (changedEnvs.length > 0) markEnvironmentsPendingPush(workspace, changedEnvs);
         for (const env of sent.environments) if (!changedEnvs.includes(env.id)) markEnvironmentSynced(env.id);
+        const deletedMeanwhile =
+          missingFrom(input.sentLocal.collections, nowCollections).length + missingFrom(input.sentLocal.environments, nowEnvs).length > 0;
         // Arquivos apagados aqui que a pessoa manteve no GitHub: a exclusão
         // continua esperando um push.
-        if (keptStale) markFullPushRequired(workspace);
+        if (keptStale || deletedMeanwhile) markFullPushRequired(workspace);
         break;
       }
       case 'collection':

@@ -146,7 +146,7 @@ describe('adoptedRemoteEnvBase', () => {
   it('drops a variable deleted on both sides, only in environments present on both', () => {
     const base = environmentHashes([env({ baseUrl: 'https://tst', old: '1' }), env({ k: 'v' }, 'e2')]);
     const { dropKeys } = adoptedRemoteEnvBase([env({ baseUrl: 'https://tst' })], [env({ baseUrl: 'https://tst' })], base);
-    expect(dropKeys).toEqual(['env:e1:old']);
+    expect(dropKeys).toEqual(['env:e1:old', 'env:e1::type:old']);
   });
 
   // O mesmo "tst" criado aqui (e1) e no GitHub (gh-1): casados pelo nome. A
@@ -171,12 +171,12 @@ describe('adoptedRemoteEnvBase', () => {
   it("deleted on both sides is dropped also for an environment matched by name", () => {
     const base = environmentHashes([env({ baseUrl: 'https://tst', old: '1' }, 'gh-1')]);
     const { dropKeys } = adoptedRemoteEnvBase([env({ baseUrl: 'https://tst' }, 'e1')], [env({ baseUrl: 'https://tst' }, 'gh-1')], base);
-    expect(dropKeys).toEqual(['env:gh-1:old']);
+    expect(dropKeys).toEqual(['env:gh-1:old', 'env:gh-1::type:old']);
   });
 
   it("with no base for either id, the keys go under the local id (the one pushed)", () => {
     const { hashes } = adoptedRemoteEnvBase([env({ a: '1' }, 'e1')], [env({ a: '1' }, 'gh-1')], {});
-    expect(Object.keys(hashes).sort()).toEqual(['env:e1', 'env:e1::name', 'env:e1:a']);
+    expect(Object.keys(hashes).sort()).toEqual(['env:e1', 'env:e1::name', 'env:e1::type:a', 'env:e1:a']);
   });
 });
 
