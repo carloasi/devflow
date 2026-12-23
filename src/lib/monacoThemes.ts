@@ -152,6 +152,30 @@ const PALETTES: Record<string, MonacoThemePalette> = {
     mode: 'dark', bg: '#030805', sidebar: '#050c07', border: '#14401f',
     accent: '#39ff6a', text: '#d3f9da', textMuted: '#6b9c76', hover: '#0a1810', surface: '#07110a',
   },
+  hologram: {
+    mode: 'dark', bg: '#0b0d18', sidebar: '#0e111e', border: '#3a3560',
+    accent: '#ff9ff3', text: '#f3f0ff', textMuted: '#8b8fb0', hover: '#151829', surface: '#10131f',
+  },
+  orbital: {
+    mode: 'light', bg: '#f6f7f9', sidebar: '#eceef2', border: '#cdd2db',
+    accent: '#c9400a', text: '#1b2230', textMuted: '#5c6577', hover: '#e9ecf0', surface: '#eef0f4',
+  },
+  warp: {
+    mode: 'dark', bg: '#04050a', sidebar: '#070910', border: '#23283d',
+    accent: '#c9d8ff', text: '#f0f3ff', textMuted: '#8289a3', hover: '#0f121d', surface: '#0a0c15',
+  },
+  radar: {
+    mode: 'dark', bg: '#0d0a04', sidebar: '#120e06', border: '#4a3812',
+    accent: '#ffb02e', text: '#ffeccc', textMuted: '#a68f63', hover: '#1c160a', surface: '#151007',
+  },
+  'neon-rain': {
+    mode: 'dark', bg: '#08111a', sidebar: '#0b1620', border: '#24465a',
+    accent: '#ff8a3d', text: '#f3ece4', textMuted: '#8499a5', hover: '#11202c', surface: '#0d1a25',
+  },
+  reactor: {
+    mode: 'dark', bg: '#040b14', sidebar: '#061019', border: '#173a5e',
+    accent: '#38b6ff', text: '#e6f4ff', textMuted: '#7494b0', hover: '#0a1a2b', surface: '#07131f',
+  },
 };
 
 const DEFAULT_PALETTE_ID = 'dark';

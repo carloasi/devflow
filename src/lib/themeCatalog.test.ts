@@ -35,4 +35,9 @@ describe('catálogo de temas', () => {
       'editorWidget.border': palette.border,
     });
   });
+
+  it.each(THEMES.filter(t => t.motion).map(t => t.id))('%s está na lista que desenha o fundo animado', id => {
+    const list = css.match(/^html:not\(\[data-skin\]\):is\((.*)\) \{$/m)?.[1];
+    expect(list).toContain(`[data-theme='${id}']`);
+  });
 });
