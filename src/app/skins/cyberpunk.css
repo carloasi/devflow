@@ -88,3 +88,59 @@ html[data-skin='cyberpunk'] #app-root {
 html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
   background-color: transparent;
 }
+
+/* Fase 4: toques decorativos (código de barras + marcas de régua) via
+   ::after — nenhum DOM novo, só um pseudo-elemento por cima do painel já
+   existente. position:relative é necessário pra ancorar esses
+   pseudo-elementos (nem o Tailwind nem o react-resizable-panels já
+   setam isso nesses painéis, então não compete com nada). pointer-events:
+   none garante que são só visuais, nunca atrapalham clique/scroll. */
+:is(
+  [data-skin='cyberpunk'] #sidebar-panel,
+  [data-skin='cyberpunk'] #tab-bar
+) {
+  position: relative;
+}
+
+/* Código de barras: etiqueta de identificação no canto superior direito
+   da sidebar, tipo cyberdeck — barras de larguras irregulares via
+   repeating-linear-gradient, sem imagem externa. */
+[data-skin='cyberpunk'] #sidebar-panel::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  width: 46px;
+  height: 10px;
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(240, 90, 90, 0.55) 0px, rgba(240, 90, 90, 0.55) 1px,
+    transparent 1px, transparent 2px,
+    rgba(240, 90, 90, 0.55) 2px, rgba(240, 90, 90, 0.55) 4px,
+    transparent 4px, transparent 5px,
+    rgba(240, 90, 90, 0.55) 5px, rgba(240, 90, 90, 0.55) 6px,
+    transparent 6px, transparent 8px
+  );
+  background-size: 8px 10px;
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+/* Marcas de régua: tira fina de traços na borda de baixo da barra de
+   abas, tipo escala métrica — reforça o visual de instrumento técnico.
+   A régua é naturalmente cortada no canto chanfrado inferior esquerdo
+   (Fase 2), como num painel de verdade. */
+[data-skin='cyberpunk'] #tab-bar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 4px;
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(240, 90, 90, 0.4) 0px, rgba(240, 90, 90, 0.4) 1px,
+    transparent 1px, transparent 10px
+  );
+  pointer-events: none;
+}
