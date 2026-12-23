@@ -45,6 +45,7 @@ import { isSessionToken, withoutSessionTokens } from '@/lib/jwt';
 import { errorCodesOf, expectedBehaviorTests, expectedResponseTests, replaceExpectedBehavior, withExpectedBehavior, withExpectedResponse } from '@/lib/exampleExpectations';
 import { useClaudeChat } from '@/claude/useClaudeChat';
 import { ClaudeChatPanel } from '@/claude/ClaudeChatPanel';
+import { CyberpunkHud } from '@/components/skins/CyberpunkHud';
 import { useExtensionHost } from '@/extensions/useExtensionHost';
 import { ExtensionSlot } from '@/extensions/ExtensionSlot';
 import { ScreenshotScrim } from './ScreenshotScrim';
@@ -8801,6 +8802,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
         </div>
       )}
 
+      <CyberpunkHud />
     </div>
   );
 }
