@@ -9,34 +9,90 @@ html[data-skin='gamer'] {
 }
 
 /* Arte do tema Gamer, que é também a do skin quando o tema de cor não tem uma
-   (o :where() e a ordem estão explicados em globals.css). */
+   (o :where() e a ordem estão explicados em globals.css): só a faixa RGB. O
+   fundo é liso; a luta e o rodapé vêm logo abaixo. */
 :where(html[data-skin='gamer']),
 [data-theme='gamer'] {
   --theme-rgb: linear-gradient(to right, #ff2d55, #b02dff, #2d6bff, #2de2ff, #2dff88, #ffd92d, #ff2d55);
-  --theme-veil: 76%;
+  --theme-veil: 40%;
   --theme-header: linear-gradient(transparent 4px, color-mix(in srgb, var(--color-pm-bg) 62%, transparent) 4px);
   --theme-art:
     var(--theme-rgb) 0 0 / 480px 4px repeat-x,
-    var(--theme-rgb) 0 100% / 480px 4px repeat-x,
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='960' height='28' shape-rendering='crispEdges'%3E%3Cpath transform='translate(120 3) scale(3)' fill='%232de2ff' d='M0 0h2v1h-2zM0 1h4v1h-4zM1 2h6v1h-6zM0 3h6v1h-6zM7 3h2v1h-2zM1 4h6v1h-6zM0 5h4v1h-4zM0 6h2v1h-2z'/%3E%3Cpath fill='%23ffd92d' d='M168 12h12v3h-12zM216 12h12v3h-12z'/%3E%3Cpath transform='translate(300 2) scale(3)' fill='%23ff2bd6' d='M0 0h1v1h-1zM3 0h3v1h-3zM8 0h1v1h-1zM1 1h7v1h-7zM0 2h2v1h-2zM3 2h3v1h-3zM7 2h2v1h-2zM0 3h9v1h-9zM0 4h1v1h-1zM2 4h5v1h-5zM8 4h1v1h-1zM0 5h1v1h-1zM2 5h1v1h-1zM6 5h1v1h-1zM8 5h1v1h-1zM2 6h1v1h-1zM6 6h1v1h-1zM1 7h2v1h-2zM6 7h2v1h-2z'/%3E%3Cpath transform='translate(348 2) scale(3)' fill='%23b05cff' d='M0 0h1v1h-1zM3 0h3v1h-3zM8 0h1v1h-1zM1 1h7v1h-7zM0 2h2v1h-2zM3 2h3v1h-3zM7 2h2v1h-2zM0 3h9v1h-9zM0 4h1v1h-1zM2 4h5v1h-5zM8 4h1v1h-1zM0 5h1v1h-1zM2 5h1v1h-1zM6 5h1v1h-1zM8 5h1v1h-1zM2 6h1v1h-1zM6 6h1v1h-1zM1 7h2v1h-2zM6 7h2v1h-2z'/%3E%3Cpath transform='translate(396 2) scale(3)' fill='%232dff88' d='M0 0h1v1h-1zM3 0h3v1h-3zM8 0h1v1h-1zM1 1h7v1h-7zM0 2h2v1h-2zM3 2h3v1h-3zM7 2h2v1h-2zM0 3h9v1h-9zM0 4h1v1h-1zM2 4h5v1h-5zM8 4h1v1h-1zM0 5h1v1h-1zM2 5h1v1h-1zM6 5h1v1h-1zM8 5h1v1h-1zM2 6h1v1h-1zM6 6h1v1h-1zM1 7h2v1h-2zM6 7h2v1h-2z'/%3E%3C/svg%3E") 0 calc(100% - 34px) repeat-x;
+    var(--theme-rgb) 0 100% / 480px 4px repeat-x;
   --theme-art-inset: 0 0 0 -960px;
   --theme-art-anim: theme-run 32s steps(320) infinite;
-  --theme-fx: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='720' height='560' shape-rendering='crispEdges'%3E%3Cg opacity='.6'%3E%3Cpath transform='translate(90 90) scale(4)' fill='%23ab7bff' d='M2 0h3v1h-3zM8 0h3v1h-3zM1 1h11v1h-11zM0 2h2v1h-2zM3 2h6v1h-6zM10 2h3v1h-3zM0 3h1v1h-1zM4 3h4v1h-4zM9 3h1v1h-1zM11 3h2v1h-2zM0 4h2v1h-2zM3 4h6v1h-6zM10 4h3v1h-3zM0 5h13v1h-13zM0 6h4v1h-4zM9 6h4v1h-4zM0 7h3v1h-3zM10 7h3v1h-3zM1 8h1v1h-1zM11 8h1v1h-1z'/%3E%3Cpath transform='translate(430 60) scale(3)' fill='%23ffd23d' d='M2 0h4v1h-4zM1 1h6v1h-6zM0 2h3v1h-3zM5 2h3v1h-3zM0 3h3v1h-3zM4 3h4v1h-4zM0 4h3v1h-3zM4 4h4v1h-4zM0 5h3v1h-3zM5 5h3v1h-3zM1 6h6v1h-6zM2 7h4v1h-4z'/%3E%3Cpath transform='translate(600 240) scale(3)' fill='%23ff4d7d' d='M1 0h2v1h-2zM6 0h2v1h-2zM0 1h4v1h-4zM5 1h4v1h-4zM0 2h1v1h-1zM2 2h7v1h-7zM0 3h9v1h-9zM1 4h7v1h-7zM2 5h5v1h-5zM3 6h3v1h-3zM4 7h1v1h-1z'/%3E%3Cpath transform='translate(250 300) scale(3)' fill='%234dc9ff' d='M7 0h2v1h-2zM6 1h3v1h-3zM5 2h3v1h-3zM4 3h3v1h-3zM0 4h1v1h-1zM3 4h3v1h-3zM0 5h5v1h-5zM1 6h3v1h-3zM0 7h2v1h-2zM3 7h2v1h-2zM0 8h2v1h-2zM4 8h1v1h-1z'/%3E%3Cpath transform='translate(480 430) scale(3)' fill='%233dffa2' d='M2 0h3v1h-3zM3 1h1v1h-1zM2 2h1v1h-1zM4 2h1v1h-1zM1 3h1v1h-1zM5 3h1v1h-1zM0 4h1v1h-1zM6 4h1v1h-1zM0 5h7v1h-7zM0 6h7v1h-7zM1 7h5v1h-5z'/%3E%3Cpath transform='translate(60 460) scale(3)' fill='%23ffd23d' d='M4 0h1v1h-1zM4 1h1v1h-1zM3 2h3v1h-3zM0 3h9v1h-9zM1 4h7v1h-7zM2 5h5v1h-5zM2 6h5v1h-5zM1 7h3v1h-3zM5 7h3v1h-3zM1 8h1v1h-1zM7 8h1v1h-1z'/%3E%3C/g%3E%3C/svg%3E");
-  --theme-fx-inset: -4px 0 0;
-  --theme-fx-origin: center;
-  --theme-fx-mask: none;
-  --theme-fx-anim: theme-idle 2.4s step-end infinite;
 }
-/* No skin, uma luz ambiente no lugar dos ícones soltos: eles passavam atrás
-   dos nomes na árvore. */
-:where(html[data-skin='gamer']),
-html[data-skin='gamer'][data-theme='gamer'] {
-  --theme-veil: 66%;
-  --theme-fx:
-    radial-gradient(ellipse 55% 60% at 0% 0%, rgb(162 75 255 / 0.5), transparent 70%),
-    radial-gradient(ellipse 55% 60% at 100% 100%, rgb(45 226 255 / 0.34), transparent 70%);
-  --theme-fx-inset: 0;
-  --theme-fx-anim: theme-breathe 8s steps(60) infinite alternate;
+
+/* ── Detalhes neon, do tema e do skin ──────────────────────────────────*/
+/* Aba ativa: fio laranja que some nas pontas, com brilho. */
+:is([data-theme='gamer'], [data-skin='gamer']) #tab-bar [data-tab-id] > span.bg-\[\#047ae7\] {
+  background: linear-gradient(to right, transparent, #ff7a1a 22%, #ffc27a 50%, #ff7a1a 78%, transparent);
+  box-shadow: 0 1px 10px 1px rgb(255 122 26 / 0.7);
+}
+:is([data-theme='gamer'], [data-skin='gamer']) #tab-bar [data-tab-id]:has(> span.bg-\[\#047ae7\]) > div {
+  border: 1px solid color-mix(in srgb, var(--color-pm-text) 20%, transparent);
+  border-bottom: 0;
+  border-radius: 9px 9px 0 0;
+  background: linear-gradient(rgb(255 122 26 / 0.16), transparent 70%), var(--color-pm-bg);
+}
+/* Rodapé: linha com quebras na diagonal e o gatinho jogando embaixo dela. */
+:is([data-theme='gamer'], [data-skin='gamer']) #status-bar {
+  position: relative;
+  border-top-color: transparent;
+  background: color-mix(in srgb, var(--color-pm-bg) 78%, transparent);
+}
+:is([data-theme='gamer'], [data-skin='gamer']) #status-bar::before,
+:is([data-theme='gamer'], [data-skin='gamer']) #status-bar::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+  animation: gm-glow 2.4s steps(24) infinite alternate;
+}
+@keyframes gm-glow {
+  from { opacity: 0.75; }
+}
+:is([data-theme='gamer'], [data-skin='gamer']) #status-bar::before {
+  inset: -25px 0 auto;
+  height: 36px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1100' height='36'%3E%3Cdefs%3E%3Cfilter id='b' filterUnits='userSpaceOnUse' x='0' y='0' width='1100' height='36'%3E%3CfeGaussianBlur stdDeviation='3'/%3E%3C/filter%3E%3ClinearGradient id='v' gradientUnits='userSpaceOnUse' x1='0' x2='398'%3E%3Cstop offset='0' stop-color='%238a3dff' stop-opacity='0'/%3E%3Cstop offset='0.75' stop-color='%238a3dff'/%3E%3Cstop offset='1' stop-color='%23b48bff'/%3E%3C/linearGradient%3E%3ClinearGradient id='a' gradientUnits='userSpaceOnUse' x1='392' x2='718'%3E%3Cstop offset='0' stop-color='%232d7bff' stop-opacity='0.15'/%3E%3Cstop offset='0.45' stop-color='%232d8bff'/%3E%3Cstop offset='1' stop-color='%235cc8ff'/%3E%3C/linearGradient%3E%3ClinearGradient id='c' gradientUnits='userSpaceOnUse' x1='712' x2='1100'%3E%3Cstop offset='0' stop-color='%232de2ff'/%3E%3Cstop offset='1' stop-color='%232de2ff' stop-opacity='0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cg fill='none' stroke-linejoin='round'%3E%3Cg stroke-width='5' filter='url(%23b)'%3E%3Cpath stroke='url(%23v)' d='M0 24H380l18-18'/%3E%3Cpath stroke='url(%23a)' d='M392 24H700l18-18'/%3E%3Cpath stroke='url(%23c)' d='M712 24h388'/%3E%3C/g%3E%3Cg stroke-width='1.8'%3E%3Cpath stroke='url(%23v)' d='M0 24H380l18-18'/%3E%3Cpath stroke='url(%23a)' d='M392 24H700l18-18'/%3E%3Cpath stroke='url(%23c)' d='M712 24h388'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E") 50% 0 no-repeat;
+}
+:is([data-theme='gamer'], [data-skin='gamer']) #status-bar::after {
+  left: calc(50% - 18px);
+  bottom: 4px;
+  width: 36px;
+  height: 30px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='288' height='30' viewBox='0 0 144 15' shape-rendering='crispEdges'%3E%3Cpath fill='%23ff2bd6' d='M4 0h10v1h-10zM4 1h1v1h-1zM13 1h1v1h-1zM1 5h2v1h-2zM15 5h2v1h-2zM1 6h2v1h-2zM15 6h2v1h-2zM1 7h2v1h-2zM15 7h2v1h-2z'/%3E%3Cpath fill='%23d6caff' d='M2 1h1v1h-1zM15 1h1v1h-1zM2 2h2v1h-2zM14 2h2v1h-2zM2 3h1v1h-1zM4 3h10v1h-10zM15 3h1v1h-1zM2 4h14v1h-14zM3 5h2v1h-2zM7 5h4v1h-4zM13 5h2v1h-2zM3 6h2v1h-2zM7 6h4v1h-4zM13 6h2v1h-2zM3 7h5v1h-5zM10 7h5v1h-5zM3 8h4v1h-4zM11 8h4v1h-4zM5 9h3v1h-3zM10 9h3v1h-3zM13 11h3v1h-3zM2 12h3v1h-3zM13 12h3v1h-3zM2 13h3v1h-3z'/%3E%3Cpath fill='%23a596e0' d='M4 2h1v1h-1zM13 2h1v1h-1zM4 9h1v1h-1zM13 9h1v1h-1z'/%3E%3Cpath fill='%23ff8fc4' d='M3 3h1v1h-1zM14 3h1v1h-1zM8 7h2v1h-2z'/%3E%3Cpath fill='%23171029' d='M5 5h1v1h-1zM11 5h1v1h-1zM5 6h2v1h-2zM11 6h2v1h-2zM8 8h2v1h-2z'/%3E%3Cpath fill='%232de2ff' d='M6 5h1v1h-1zM12 5h1v1h-1zM6 12h6v1h-6z'/%3E%3Cpath fill='%23f4eeff' d='M7 8h1v1h-1zM10 8h1v1h-1zM8 9h2v1h-2z'/%3E%3Cpath fill='%232d7bff' d='M2 10h14v1h-14zM1 11h12v1h-12zM16 11h1v1h-1zM1 12h1v1h-1zM5 12h1v1h-1zM12 12h1v1h-1zM16 12h1v1h-1zM1 13h1v1h-1zM5 13h9v1h-9zM15 13h2v1h-2zM2 14h3v1h-3zM11 14h4v1h-4z'/%3E%3Cpath fill='%23ffd92d' d='M14 13h1v1h-1z'/%3E%3Cpath fill='%231c4fb8' d='M1 14h1v1h-1zM15 14h1v1h-1z'/%3E%3Cpath fill='%23ff2bd6' d='M22 0h10v1h-10zM22 1h1v1h-1zM31 1h1v1h-1zM19 5h2v1h-2zM33 5h2v1h-2zM19 6h2v1h-2zM33 6h2v1h-2zM19 7h2v1h-2zM33 7h2v1h-2z'/%3E%3Cpath fill='%23d6caff' d='M20 1h1v1h-1zM33 1h1v1h-1zM20 2h2v1h-2zM32 2h2v1h-2zM20 3h1v1h-1zM22 3h10v1h-10zM33 3h1v1h-1zM20 4h14v1h-14zM21 5h2v1h-2zM25 5h4v1h-4zM31 5h2v1h-2zM21 6h2v1h-2zM25 6h4v1h-4zM31 6h2v1h-2zM21 7h5v1h-5zM28 7h5v1h-5zM21 8h4v1h-4zM29 8h4v1h-4zM23 9h3v1h-3zM28 9h3v1h-3zM20 11h3v1h-3zM20 12h3v1h-3zM31 12h3v1h-3zM31 13h3v1h-3z'/%3E%3Cpath fill='%23a596e0' d='M22 2h1v1h-1zM31 2h1v1h-1zM22 9h1v1h-1zM31 9h1v1h-1z'/%3E%3Cpath fill='%23ff8fc4' d='M21 3h1v1h-1zM32 3h1v1h-1zM26 7h2v1h-2z'/%3E%3Cpath fill='%23171029' d='M23 5h1v1h-1zM29 5h1v1h-1zM23 6h2v1h-2zM29 6h2v1h-2zM26 8h2v1h-2zM21 13h1v1h-1z'/%3E%3Cpath fill='%232de2ff' d='M24 5h1v1h-1zM30 5h1v1h-1zM24 12h6v1h-6z'/%3E%3Cpath fill='%23f4eeff' d='M25 8h1v1h-1zM28 8h1v1h-1zM26 9h2v1h-2z'/%3E%3Cpath fill='%232d7bff' d='M20 10h14v1h-14zM19 11h1v1h-1zM23 11h12v1h-12zM19 12h1v1h-1zM23 12h1v1h-1zM30 12h1v1h-1zM34 12h1v1h-1zM19 13h2v1h-2zM22 13h9v1h-9zM34 13h1v1h-1zM20 14h3v1h-3zM29 14h4v1h-4z'/%3E%3Cpath fill='%231c4fb8' d='M19 14h1v1h-1zM33 14h1v1h-1z'/%3E%3Cpath fill='%23ff2bd6' d='M40 0h10v1h-10zM40 1h1v1h-1zM49 1h1v1h-1zM37 5h2v1h-2zM51 5h2v1h-2zM37 6h2v1h-2zM51 6h2v1h-2zM37 7h2v1h-2zM51 7h2v1h-2z'/%3E%3Cpath fill='%23d6caff' d='M38 1h1v1h-1zM51 1h1v1h-1zM38 2h2v1h-2zM50 2h2v1h-2zM38 3h1v1h-1zM40 3h10v1h-10zM51 3h1v1h-1zM38 4h14v1h-14zM39 5h2v1h-2zM43 5h4v1h-4zM49 5h2v1h-2zM39 6h2v1h-2zM43 6h4v1h-4zM49 6h2v1h-2zM39 7h5v1h-5zM46 7h5v1h-5zM39 8h4v1h-4zM47 8h4v1h-4zM41 9h3v1h-3zM46 9h3v1h-3zM38 11h3v1h-3zM49 11h3v1h-3zM38 12h3v1h-3zM49 12h3v1h-3z'/%3E%3Cpath fill='%23a596e0' d='M40 2h1v1h-1zM49 2h1v1h-1zM40 9h1v1h-1zM49 9h1v1h-1z'/%3E%3Cpath fill='%23ff8fc4' d='M39 3h1v1h-1zM50 3h1v1h-1zM44 7h2v1h-2z'/%3E%3Cpath fill='%23171029' d='M41 5h1v1h-1zM47 5h1v1h-1zM41 6h2v1h-2zM47 6h2v1h-2zM44 8h2v1h-2zM39 13h1v1h-1z'/%3E%3Cpath fill='%232de2ff' d='M42 5h1v1h-1zM48 5h1v1h-1zM42 12h6v1h-6z'/%3E%3Cpath fill='%23f4eeff' d='M43 8h1v1h-1zM46 8h1v1h-1zM44 9h2v1h-2z'/%3E%3Cpath fill='%232d7bff' d='M38 10h14v1h-14zM37 11h1v1h-1zM41 11h8v1h-8zM52 11h1v1h-1zM37 12h1v1h-1zM41 12h1v1h-1zM48 12h1v1h-1zM52 12h1v1h-1zM37 13h2v1h-2zM40 13h10v1h-10zM51 13h2v1h-2zM38 14h3v1h-3zM47 14h4v1h-4z'/%3E%3Cpath fill='%23ffd92d' d='M50 13h1v1h-1z'/%3E%3Cpath fill='%231c4fb8' d='M37 14h1v1h-1zM51 14h1v1h-1z'/%3E%3Cpath fill='%23ff2bd6' d='M58 0h10v1h-10zM58 1h1v1h-1zM67 1h1v1h-1zM55 5h2v1h-2zM69 5h2v1h-2zM55 6h2v1h-2zM69 6h2v1h-2zM55 7h2v1h-2zM69 7h2v1h-2z'/%3E%3Cpath fill='%23d6caff' d='M56 1h1v1h-1zM69 1h1v1h-1zM56 2h2v1h-2zM68 2h2v1h-2zM56 3h1v1h-1zM58 3h10v1h-10zM69 3h1v1h-1zM56 4h14v1h-14zM57 5h2v1h-2zM61 5h4v1h-4zM67 5h2v1h-2zM57 6h2v1h-2zM61 6h4v1h-4zM67 6h2v1h-2zM57 7h5v1h-5zM64 7h5v1h-5zM57 8h4v1h-4zM65 8h4v1h-4zM59 9h3v1h-3zM64 9h3v1h-3zM56 11h3v1h-3zM56 12h3v1h-3zM67 12h3v1h-3zM67 13h3v1h-3z'/%3E%3Cpath fill='%23a596e0' d='M58 2h1v1h-1zM67 2h1v1h-1zM58 9h1v1h-1zM67 9h1v1h-1z'/%3E%3Cpath fill='%23ff8fc4' d='M57 3h1v1h-1zM68 3h1v1h-1zM62 7h2v1h-2z'/%3E%3Cpath fill='%23171029' d='M59 5h1v1h-1zM65 5h1v1h-1zM59 6h2v1h-2zM65 6h2v1h-2zM62 8h2v1h-2zM57 13h1v1h-1z'/%3E%3Cpath fill='%232de2ff' d='M60 5h1v1h-1zM66 5h1v1h-1zM60 12h6v1h-6z'/%3E%3Cpath fill='%23f4eeff' d='M61 8h1v1h-1zM64 8h1v1h-1zM62 9h2v1h-2z'/%3E%3Cpath fill='%232d7bff' d='M56 10h14v1h-14zM55 11h1v1h-1zM59 11h12v1h-12zM55 12h1v1h-1zM59 12h1v1h-1zM66 12h1v1h-1zM70 12h1v1h-1zM55 13h2v1h-2zM58 13h9v1h-9zM70 13h1v1h-1zM56 14h3v1h-3zM65 14h4v1h-4z'/%3E%3Cpath fill='%231c4fb8' d='M55 14h1v1h-1zM69 14h1v1h-1z'/%3E%3Cpath fill='%23ff2bd6' d='M76 0h10v1h-10zM76 1h1v1h-1zM85 1h1v1h-1zM73 5h2v1h-2zM87 5h2v1h-2zM73 6h2v1h-2zM87 6h2v1h-2zM73 7h2v1h-2zM87 7h2v1h-2z'/%3E%3Cpath fill='%23d6caff' d='M74 1h1v1h-1zM87 1h1v1h-1zM74 2h2v1h-2zM86 2h2v1h-2zM74 3h1v1h-1zM76 3h10v1h-10zM87 3h1v1h-1zM74 4h14v1h-14zM75 5h2v1h-2zM79 5h4v1h-4zM85 5h2v1h-2zM75 6h2v1h-2zM79 6h4v1h-4zM85 6h2v1h-2zM75 7h5v1h-5zM82 7h5v1h-5zM75 8h4v1h-4zM83 8h4v1h-4zM77 9h3v1h-3zM82 9h3v1h-3zM85 11h3v1h-3zM74 12h3v1h-3zM85 12h3v1h-3zM74 13h3v1h-3z'/%3E%3Cpath fill='%23a596e0' d='M76 2h1v1h-1zM85 2h1v1h-1zM76 9h1v1h-1zM85 9h1v1h-1z'/%3E%3Cpath fill='%23ff8fc4' d='M75 3h1v1h-1zM86 3h1v1h-1zM80 7h2v1h-2z'/%3E%3Cpath fill='%23171029' d='M77 5h1v1h-1zM83 5h1v1h-1zM77 6h2v1h-2zM83 6h2v1h-2zM80 8h2v1h-2z'/%3E%3Cpath fill='%232de2ff' d='M78 5h1v1h-1zM84 5h1v1h-1zM78 12h6v1h-6z'/%3E%3Cpath fill='%23f4eeff' d='M79 8h1v1h-1zM82 8h1v1h-1zM80 9h2v1h-2z'/%3E%3Cpath fill='%232d7bff' d='M74 10h14v1h-14zM73 11h12v1h-12zM88 11h1v1h-1zM73 12h1v1h-1zM77 12h1v1h-1zM84 12h1v1h-1zM88 12h1v1h-1zM73 13h1v1h-1zM77 13h9v1h-9zM87 13h2v1h-2zM74 14h3v1h-3zM83 14h4v1h-4z'/%3E%3Cpath fill='%23ffd92d' d='M86 13h1v1h-1z'/%3E%3Cpath fill='%231c4fb8' d='M73 14h1v1h-1zM87 14h1v1h-1z'/%3E%3Cpath fill='%23ff2bd6' d='M94 0h10v1h-10zM94 1h1v1h-1zM103 1h1v1h-1zM91 5h2v1h-2zM105 5h2v1h-2zM91 6h2v1h-2zM105 6h2v1h-2zM91 7h2v1h-2zM105 7h2v1h-2z'/%3E%3Cpath fill='%23d6caff' d='M92 1h1v1h-1zM105 1h1v1h-1zM92 2h2v1h-2zM104 2h2v1h-2zM92 3h1v1h-1zM94 3h10v1h-10zM105 3h1v1h-1zM92 4h14v1h-14zM93 5h12v1h-12zM93 6h2v1h-2zM97 6h4v1h-4zM103 6h2v1h-2zM93 7h5v1h-5zM100 7h5v1h-5zM93 8h4v1h-4zM101 8h4v1h-4zM95 9h3v1h-3zM100 9h3v1h-3zM92 11h3v1h-3zM103 11h3v1h-3zM92 12h3v1h-3zM103 12h3v1h-3z'/%3E%3Cpath fill='%23a596e0' d='M94 2h1v1h-1zM103 2h1v1h-1zM94 9h1v1h-1zM103 9h1v1h-1z'/%3E%3Cpath fill='%23ff8fc4' d='M93 3h1v1h-1zM104 3h1v1h-1zM98 7h2v1h-2z'/%3E%3Cpath fill='%23171029' d='M95 6h2v1h-2zM101 6h2v1h-2zM98 8h2v1h-2zM93 13h1v1h-1z'/%3E%3Cpath fill='%23f4eeff' d='M97 8h1v1h-1zM100 8h1v1h-1zM98 9h2v1h-2z'/%3E%3Cpath fill='%232d7bff' d='M92 10h14v1h-14zM91 11h1v1h-1zM95 11h8v1h-8zM106 11h1v1h-1zM91 12h1v1h-1zM95 12h1v1h-1zM102 12h1v1h-1zM106 12h1v1h-1zM91 13h2v1h-2zM94 13h10v1h-10zM105 13h2v1h-2zM92 14h3v1h-3zM101 14h4v1h-4z'/%3E%3Cpath fill='%232de2ff' d='M96 12h6v1h-6z'/%3E%3Cpath fill='%23ffd92d' d='M104 13h1v1h-1z'/%3E%3Cpath fill='%231c4fb8' d='M91 14h1v1h-1zM105 14h1v1h-1z'/%3E%3Cpath fill='%23ff2bd6' d='M112 0h10v1h-10zM112 1h1v1h-1zM121 1h1v1h-1zM109 5h2v1h-2zM123 5h2v1h-2zM109 6h2v1h-2zM123 6h2v1h-2zM109 7h2v1h-2zM123 7h2v1h-2z'/%3E%3Cpath fill='%23d6caff' d='M110 1h1v1h-1zM123 1h1v1h-1zM110 2h2v1h-2zM122 2h2v1h-2zM110 3h1v1h-1zM112 3h10v1h-10zM123 3h1v1h-1zM110 4h14v1h-14zM111 5h2v1h-2zM115 5h4v1h-4zM121 5h2v1h-2zM111 6h2v1h-2zM115 6h4v1h-4zM121 6h2v1h-2zM111 7h5v1h-5zM118 7h5v1h-5zM111 8h4v1h-4zM119 8h4v1h-4zM113 9h3v1h-3zM118 9h3v1h-3zM121 11h3v1h-3zM110 12h3v1h-3zM121 12h3v1h-3zM110 13h3v1h-3z'/%3E%3Cpath fill='%23a596e0' d='M112 2h1v1h-1zM121 2h1v1h-1zM112 9h1v1h-1zM121 9h1v1h-1z'/%3E%3Cpath fill='%23ff8fc4' d='M111 3h1v1h-1zM122 3h1v1h-1zM116 7h2v1h-2z'/%3E%3Cpath fill='%23171029' d='M113 5h1v1h-1zM119 5h1v1h-1zM113 6h2v1h-2zM119 6h2v1h-2zM116 8h2v1h-2z'/%3E%3Cpath fill='%232de2ff' d='M114 5h1v1h-1zM120 5h1v1h-1zM114 12h6v1h-6z'/%3E%3Cpath fill='%23f4eeff' d='M115 8h1v1h-1zM118 8h1v1h-1zM116 9h2v1h-2z'/%3E%3Cpath fill='%232d7bff' d='M110 10h14v1h-14zM109 11h12v1h-12zM124 11h1v1h-1zM109 12h1v1h-1zM113 12h1v1h-1zM120 12h1v1h-1zM124 12h1v1h-1zM109 13h1v1h-1zM113 13h9v1h-9zM123 13h2v1h-2zM110 14h3v1h-3zM119 14h4v1h-4z'/%3E%3Cpath fill='%23ffd92d' d='M122 13h1v1h-1z'/%3E%3Cpath fill='%231c4fb8' d='M109 14h1v1h-1zM123 14h1v1h-1z'/%3E%3Cpath fill='%23ff2bd6' d='M130 0h10v1h-10zM130 1h1v1h-1zM139 1h1v1h-1zM127 5h2v1h-2zM141 5h2v1h-2zM127 6h2v1h-2zM141 6h2v1h-2zM127 7h2v1h-2zM141 7h2v1h-2z'/%3E%3Cpath fill='%23d6caff' d='M128 1h1v1h-1zM141 1h1v1h-1zM128 2h2v1h-2zM140 2h2v1h-2zM128 3h1v1h-1zM130 3h10v1h-10zM141 3h1v1h-1zM128 4h14v1h-14zM129 5h2v1h-2zM133 5h4v1h-4zM139 5h2v1h-2zM129 6h2v1h-2zM133 6h4v1h-4zM139 6h2v1h-2zM129 7h5v1h-5zM136 7h5v1h-5zM129 8h4v1h-4zM137 8h4v1h-4zM131 9h3v1h-3zM136 9h3v1h-3zM128 11h3v1h-3zM128 12h3v1h-3zM139 12h3v1h-3zM139 13h3v1h-3z'/%3E%3Cpath fill='%23a596e0' d='M130 2h1v1h-1zM139 2h1v1h-1zM130 9h1v1h-1zM139 9h1v1h-1z'/%3E%3Cpath fill='%23ff8fc4' d='M129 3h1v1h-1zM140 3h1v1h-1zM134 7h2v1h-2z'/%3E%3Cpath fill='%23171029' d='M131 5h1v1h-1zM137 5h1v1h-1zM131 6h2v1h-2zM137 6h2v1h-2zM134 8h2v1h-2zM129 13h1v1h-1z'/%3E%3Cpath fill='%232de2ff' d='M132 5h1v1h-1zM138 5h1v1h-1zM132 12h6v1h-6z'/%3E%3Cpath fill='%23f4eeff' d='M133 8h1v1h-1zM136 8h1v1h-1zM134 9h2v1h-2z'/%3E%3Cpath fill='%232d7bff' d='M128 10h14v1h-14zM127 11h1v1h-1zM131 11h12v1h-12zM127 12h1v1h-1zM131 12h1v1h-1zM138 12h1v1h-1zM142 12h1v1h-1zM127 13h2v1h-2zM130 13h9v1h-9zM142 13h1v1h-1zM128 14h3v1h-3zM137 14h4v1h-4z'/%3E%3Cpath fill='%231c4fb8' d='M127 14h1v1h-1zM141 14h1v1h-1z'/%3E%3C/svg%3E");
+  animation: gm-cat 2s steps(8) infinite;
+}
+@keyframes gm-cat {
+  to { background-position-x: -288px; }
+}
+html[data-still] #status-bar::before,
+html[data-still] #status-bar::after {
+  animation: none !important;
+}
+/* Luta em pixel atrás dos painéis: cada linha do SVG é um golpe de 16 quadros.
+   GamerFight.tsx sorteia a linha (--move) e o lugar. */
+#gamer-fight { display: none; }
+html:not([data-still]):is([data-theme='gamer'], [data-skin='gamer']) #gamer-fight {
+  display: block;
+  position: fixed;
+  z-index: -1;
+  left: calc(50% - 144px);
+  top: calc(100% - 172px);
+  width: 288px;
+  height: 138px;
+  pointer-events: none;
+  background: url('/themes/gamer-fight.svg') 0 calc(var(--move, 0) * -138px);
+  animation: gm-fight 2s steps(16) infinite;
+}
+@keyframes gm-fight {
+  to { background-position-x: -4608px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #status-bar::before,
+  #status-bar::after { animation: none !important; }
+  html:is([data-theme='gamer'], [data-skin='gamer']) #gamer-fight { display: none !important; }
 }
 
 /* Faixa RGB do skin, que fica com qualquer tema. */

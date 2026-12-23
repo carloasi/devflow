@@ -48,6 +48,7 @@ import { useClaudeChat } from '@/claude/useClaudeChat';
 import { ClaudeChatPanel } from '@/claude/ClaudeChatPanel';
 import { CyberpunkHud } from '@/components/skins/CyberpunkHud';
 import { ImageBackdrop } from '@/components/skins/ImageBackdrop';
+import { GamerFight } from '@/components/skins/GamerFight';
 import { recordNetlog } from '@/lib/netlogStore';
 import { useExtensionHost } from '@/extensions/useExtensionHost';
 import { ExtensionSlot } from '@/extensions/ExtensionSlot';
@@ -8344,7 +8345,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
         />
 </div>
 
-      <div className="h-6 flex items-center justify-between px-1 bg-pm-hover/40 text-pm-text-secondary text-[11px] font-medium select-none flex-shrink-0 border-t border-pm-border">
+      <div id="status-bar" className="h-6 flex items-center justify-between px-1 bg-pm-hover/40 text-pm-text-secondary text-[11px] font-medium select-none flex-shrink-0 border-t border-pm-border">
         <div className="flex items-center h-full">
           <button
             onClick={toggleSidebar}
@@ -8920,6 +8921,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
 
       <CyberpunkHud onOpenRequest={handleOpenFromNetlog} />
       <ImageBackdrop />
+      <GamerFight />
     </div>
   );
 }

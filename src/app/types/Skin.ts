@@ -25,7 +25,7 @@ export const SKINS: SkinDefinition[] = [
   {
     id: 'gamer',
     name: 'Gamer',
-    description: 'Painéis de vidro escuro, neon no painel em uso, faixa RGB e nave em pixel.',
+    description: 'Painéis de vidro escuro, neon no painel em uso, faixa RGB e luta em pixel.',
   },
   {
     id: 'lofi',

@@ -649,7 +649,7 @@
   --color-pm-surface: #1e100e;
 }
 
-/* Gamer — ícones em pixel art, nave e invasores no rodapé, faixa RGB em cima e embaixo. */
+/* Gamer — faixa RGB, luta em pixel pela tela e gatinho no rodapé. A arte está em skins/gamer.css. */
 [data-theme='gamer'] {
   --color-pm-on-accent: var(--color-pm-bg);
   --color-pm-bg: #0b0a13;
@@ -991,9 +991,6 @@ html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'],
 }
 @keyframes theme-run {
   to { transform: translateX(960px); }
-}
-@keyframes theme-idle {
-  50% { transform: translateY(4px); }
 }
 @keyframes theme-rain {
   to { transform: translate(-300px, 600px); }
