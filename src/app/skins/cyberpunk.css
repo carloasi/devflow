@@ -266,3 +266,35 @@ html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
   writing-mode: vertical-rl;
   transform: rotate(180deg);
 }
+
+/* Fase 7: estilo "Edgerunner" (mockup de referência) pros botões e pra
+   árvore da sidebar. Cor continua coral (não o amarelo/ciano do mockup
+   novo) — só o FORMATO (cantos cortados, brilho no hover) vem de lá. */
+
+/* Botões: o app não tem um componente de botão único, são ~53 <button>
+   soltos (toolbar, modais, dropdowns, ícones). Em vez de border (que
+   mudaria o tamanho/visual de botões que hoje não têm nenhuma), uso
+   clip-path (corta canto, não ocupa espaço) + box-shadow no hover (brilho,
+   não desloca layout) — funciona igual em botão grande ou ícone pequeno,
+   sem quebrar nada que já existe. */
+[data-skin='cyberpunk'] button {
+  clip-path: polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 4px 100%, 0 calc(100% - 4px));
+  transition: box-shadow 0.15s ease, filter 0.15s ease;
+}
+[data-skin='cyberpunk'] button:hover:not(:disabled) {
+  box-shadow: 0 0 0 1px rgba(240, 90, 90, 0.45), 0 0 10px rgba(240, 90, 90, 0.3);
+}
+
+/* Árvore (sidebar): a linha (role=treeitem) pinta fundo/outline via style
+   inline em React (cor azul, padrão do app) — !important é necessário
+   pelo mesmo motivo da borda dos painéis na Fase 2: inline sempre vence
+   CSS comum. Linha selecionada/ativa (aria-selected) e o hover (classe
+   normal, sem inline na linha não-selecionada) ganham o tom coral do
+   skin em vez do azul padrão. */
+[data-skin='cyberpunk'] [role='treeitem']:hover {
+  background-color: rgba(240, 90, 90, 0.08) !important;
+}
+[data-skin='cyberpunk'] [role='treeitem'][aria-selected='true'] {
+  background-color: rgba(240, 90, 90, 0.16) !important;
+  outline: 1px solid rgba(240, 90, 90, 0.5) !important;
+}
