@@ -196,6 +196,10 @@ const PALETTES: Record<string, MonacoThemePalette> = {
     mode: 'dark', bg: '#160b0b', sidebar: '#1c0f0e', border: '#5e2c22',
     accent: '#ff8a4c', text: '#fdeee6', textMuted: '#b18f84', hover: '#27140f', surface: '#1e100e',
   },
+  gamer: {
+    mode: 'dark', bg: '#0b0a13', sidebar: '#100e1b', border: '#362c5c',
+    accent: '#ab7bff', text: '#f2effc', textMuted: '#928bb0', hover: '#17142a', surface: '#131022',
+  },
 };
 
 const DEFAULT_PALETTE_ID = 'dark';

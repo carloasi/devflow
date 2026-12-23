@@ -693,6 +693,22 @@ export const THEMES: ThemeDefinition[] = [
       accentSecondary: '#3fe6c8',
     },
   },
+  {
+    id: 'gamer',
+    name: 'Gamer',
+    mode: 'dark',
+    implemented: true,
+    motion: 'lively',
+    preview: {
+      windowBg: '#0b0a13',
+      titleBarBg: '#100e1b',
+      contentBg: '#0b0a13',
+      textBar: '#362c5c',
+      inputBorder: '#362c5c',
+      accent: '#ab7bff',
+      accentSecondary: '#3dffa2',
+    },
+  },
 ];
 
 export const DEFAULT_THEME_ID = 'dark';

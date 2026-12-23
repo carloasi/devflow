@@ -1,0 +1,105 @@
+/* Skin Gamer — pixel art com neon: fonte e cantos em degrau e faixa RGB em
+   blocos. Fundo, texto e acento continuam do tema de cor; os ícones e a
+   animação são os do tema Gamer (globals.css). */
+html[data-skin='gamer'] {
+  --gm-pink: #ff2bd6;
+  --gm-cyan: #2de2ff;
+  --gm-line: rgb(154 92 255 / 0.55);
+
+  --theme-rgb: linear-gradient(to right, hsl(0 100% 60%) 0px 20px, hsl(15 100% 60%) 20px 40px, hsl(30 100% 60%) 40px 60px, hsl(45 100% 60%) 60px 80px, hsl(60 100% 60%) 80px 100px, hsl(75 100% 60%) 100px 120px, hsl(90 100% 60%) 120px 140px, hsl(105 100% 60%) 140px 160px, hsl(120 100% 60%) 160px 180px, hsl(135 100% 60%) 180px 200px, hsl(150 100% 60%) 200px 220px, hsl(165 100% 60%) 220px 240px, hsl(180 100% 60%) 240px 260px, hsl(195 100% 60%) 260px 280px, hsl(210 100% 60%) 280px 300px, hsl(225 100% 60%) 300px 320px, hsl(240 100% 60%) 320px 340px, hsl(255 100% 60%) 340px 360px, hsl(270 100% 60%) 360px 380px, hsl(285 100% 60%) 380px 400px, hsl(300 100% 60%) 400px 420px, hsl(315 100% 60%) 420px 440px, hsl(330 100% 60%) 440px 460px, hsl(345 100% 60%) 460px 480px);
+}
+
+/* A Jersey 15 é miúda e só tem um peso: o ajuste iguala a altura à da fonte
+   normal, e sem negrito sintético o pixel não borra. Código fica como está. */
+[data-skin='gamer'] :is(#app-root, #app-root .font-sans) {
+  font-family: var(--font-jersey-15), sans-serif;
+  font-size-adjust: 0.5;
+  font-synthesis-weight: none;
+}
+[data-skin='gamer'] #app-root :is(.font-mono, .monaco-editor, pre, code) {
+  font-size-adjust: none;
+  font-synthesis-weight: auto;
+}
+
+/* ── Painéis ───────────────────────────────────────────────────────────
+   !important: react-resizable-panels põe border:none inline no painel. */
+[data-skin='gamer'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel) {
+  position: relative;
+  border: 1px solid var(--gm-line) !important;
+}
+/* Um pixel aceso em dois cantos de cada painel. */
+[data-skin='gamer'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::before,
+[data-skin='gamer'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::after {
+  content: '';
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  pointer-events: none;
+}
+[data-skin='gamer'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::before {
+  top: -1px;
+  left: -1px;
+  background: var(--gm-pink);
+  box-shadow: 0 0 10px 1px var(--gm-pink);
+}
+[data-skin='gamer'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::after {
+  bottom: -1px;
+  right: -1px;
+  background: var(--gm-cyan);
+  box-shadow: 0 0 10px 1px var(--gm-cyan);
+}
+
+/* ── Botões e controles ────────────────────────────────────────────────
+   corner-shape: notch faz o degrau de pixel e a borda o acompanha, sem cortar
+   os menus que moram dentro do controle. */
+[data-skin='gamer'] :is(
+  button:not(.rounded-full),
+  #url-bar, #save-split-button, #env-selector,
+  #response-status-badge, #response-time-badge, #response-size-badge
+) {
+  border-radius: 4px;
+  corner-shape: notch;
+}
+[data-skin='gamer'] button:not(.rounded-full) {
+  border: 2px solid transparent;
+}
+[data-skin='gamer'] button.border:not(.rounded-full, .border-transparent) {
+  border-color: var(--gm-line);
+}
+[data-skin='gamer'] button.border-pm-accent:not(.rounded-full) {
+  border-color: var(--color-pm-accent);
+}
+/* !important: globals.css zera box-shadow de todo button com !important. */
+[data-skin='gamer'] button:not(.rounded-full):hover:not(:disabled) {
+  border-color: var(--gm-cyan);
+  box-shadow: 0 0 12px rgb(45 226 255 / 0.45) !important;
+}
+[data-skin='gamer'] button.bg-pm-accent:not(.rounded-full) {
+  border-color: color-mix(in srgb, var(--color-pm-accent) 60%, #fff);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--color-pm-accent) 65%, transparent) !important;
+}
+/* Partes de outra coisa (árvore, metades de um controle): sem caixa própria. */
+[data-skin='gamer'] :is(
+  [role='treeitem'] button,
+  nav[aria-label='Open item location'] button,
+  #url-bar button, #save-split-button > button, #env-selector > button
+):is(:not(.rounded-full), :hover):not(.bg-pm-accent) {
+  border-color: transparent;
+  box-shadow: none !important;
+}
+/* !important no env-selector: a cor do ambiente vem de style inline. */
+[data-skin='gamer'] :is(#url-bar, #save-split-button, #env-selector) {
+  border: 2px solid var(--gm-line) !important;
+}
+[data-skin='gamer'] #url-bar:focus-within {
+  border-color: var(--gm-cyan) !important;
+  box-shadow: 0 0 14px rgb(45 226 255 / 0.35);
+}
+
+/* !important: a linha da árvore pinta fundo/outline por style inline. */
+[data-skin='gamer'] [role='treeitem'][aria-selected='true'] {
+  background: linear-gradient(to right, rgb(255 43 214 / 0.3), rgb(45 226 255 / 0.08)) !important;
+  outline: none !important;
+  border-radius: 0 !important;
+  box-shadow: inset 4px 0 0 var(--gm-pink);
+}

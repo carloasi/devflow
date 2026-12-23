@@ -21,6 +21,11 @@ export const SKINS: SkinDefinition[] = [
     description: 'Cantos chanfrados, bordas neon e fonte tech — estilo cyberdeck.',
   },
   {
+    id: 'gamer',
+    name: 'Gamer',
+    description: 'Pixel art com neon: fonte, cantos e ícones em pixel, com faixa RGB.',
+  },
+  {
     id: 'image',
     name: 'Imagem de fundo',
     description: 'Uma imagem sua atrás do app, com as cores e a animação do tema escolhido.',

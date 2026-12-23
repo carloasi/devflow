@@ -25,7 +25,7 @@ export function AppearanceSettingsSection() {
       {/* Skin: diferente de tema — muda a decoração por cima dos mesmos
           componentes, não só a cor. */}
       <p className="text-sm font-medium text-pm-text">Skin</p>
-      <div className="mt-2 grid grid-cols-3 gap-2">
+      <div className="mt-2 grid grid-cols-2 gap-2">
         {skins.map(skin => (
           <button
             key={skin.id}
