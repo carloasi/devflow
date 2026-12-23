@@ -46,6 +46,7 @@ import { errorCodesOf, expectedBehaviorTests, expectedResponseTests, replaceExpe
 import { useClaudeChat } from '@/claude/useClaudeChat';
 import { ClaudeChatPanel } from '@/claude/ClaudeChatPanel';
 import { CyberpunkHud } from '@/components/skins/CyberpunkHud';
+import { recordNetlog } from '@/lib/netlogStore';
 import { useExtensionHost } from '@/extensions/useExtensionHost';
 import { ExtensionSlot } from '@/extensions/ExtensionSlot';
 import { ScreenshotScrim } from './ScreenshotScrim';
@@ -3084,6 +3085,18 @@ const handleRenameFromTree = (id: string, newName: string) => {
     setFocusRequest({ id: requestId, nonce: Date.now() });
   }, [handleRequestSelect]);
 
+  // Aba aberta primeiro: rascunho e aba de Try não existem na árvore.
+  const handleOpenFromNetlog = useCallback((itemId: string) => {
+    if (tabs.some(t => t.id === itemId)) {
+      setSettingsOpen(false);
+      setTabGroups(groups => expandGroupOfTab(tabs, groups, itemId));
+      setActiveTabId(itemId);
+      return;
+    }
+    if (findNodeById(collectionsRef.current, itemId)) handleJumpToItem(itemId);
+    else toast.info('This request is no longer available in this workspace.');
+  }, [tabs, handleJumpToItem]);
+
   /**
    * Abre uma pasta inteira em abas.
    *
@@ -3608,6 +3621,10 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
         return;
       }
       const msg = typeof err === 'string' ? err : err?.message || 'Failed to fetch';
+      recordNetlog({
+        itemId: tabId, name: tab.name, method: finalMethod, url: finalUrl,
+        status: 'ERR', failed: true, timeMs: Math.round(performance.now() - reqStart),
+      });
       patchTabRequestState(tabId, { error: msg });
       // A request não saiu, mas o Pre-request rodou: os testes dele ficam
       // visíveis (como no Runner).
@@ -3626,6 +3643,10 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
       return;
     }
     const reqEnd = performance.now();
+    recordNetlog({
+      itemId: tabId, name: tab.name, method: finalMethod, url: finalUrl,
+      status: String(result.status), failed: result.status >= 400, timeMs: Math.round(reqEnd - reqStart),
+    });
 
     // Requests que chegam ao servidor mas voltam com status de erro (4xx/5xx)
     // não geravam NENHUM log antes — só atualizavam o painel de response, o
@@ -3739,6 +3760,7 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
     const resolve = (text: string) => replaceWithEnv(text, envMap);
 
     const callId = crypto.randomUUID();
+    const callStart = performance.now();
     grpcCallRef.current[tab.id] = callId;
     patchTabRequestState(tab.id, { isRequesting: true, startTime: Date.now(), error: null });
 
@@ -3756,6 +3778,10 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
         timeoutMs: grpc.timeoutMs ?? null,
       });
       if (grpcCallRef.current[tab.id] !== callId) return;
+      recordNetlog({
+        itemId: tab.id, name: tab.name, method: 'gRPC', url: grpc.method,
+        status: result.statusName, failed: result.statusCode !== 0, timeMs: result.timeMs,
+      });
       updateTabById(tab.id, { grpcResult: result, grpcStream: null });
       pushLog(
         result.statusCode === 0 ? 'info' : 'error',
@@ -3769,6 +3795,10 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
     } catch (e) {
       if (grpcCallRef.current[tab.id] !== callId) return;
       const message = e instanceof Error ? e.message : String(e);
+      recordNetlog({
+        itemId: tab.id, name: tab.name, method: 'gRPC', url: grpc.method,
+        status: 'ERR', failed: true, timeMs: Math.round(performance.now() - callStart),
+      });
       updateTabById(tab.id, { grpcResult: null });
       patchTabRequestState(tab.id, { error: message });
       pushLog('error', `gRPC ${grpc.method || '(no method)'} failed`, {
@@ -8802,7 +8832,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
         </div>
       )}
 
-      <CyberpunkHud />
+      <CyberpunkHud onOpenRequest={handleOpenFromNetlog} />
     </div>
   );
 }

@@ -2,23 +2,15 @@
 
 import { useEffect, useState } from 'react'
 import { useSkin } from '@/components/SkinContext'
+import { useNetlog, type NetlogEntry } from '@/lib/netlogStore'
 
-// Decoração do skin Cyberpunk: fundo animado, régua e console NETLOG (dados
-// fictícios, só ambientação). Renderiza null em qualquer outro skin.
+// Skin Cyberpunk: fundo animado e régua (decoração) e o console NETLOG, com as
+// últimas requests enviadas. Renderiza null em qualquer outro skin.
 
-const VERBS = ['SYN', 'ACK', 'PING', 'SCAN', 'AUTH', 'PKT']
-const CODES = [200, 200, 201, 204, 301, 404, 500]
 const GLYPHS = 'アイウエオカキクケコサシスセソタチツテト0123456789ABCDEF'
 
 const randomInt = (max: number) => Math.floor(Math.random() * max)
 const pick = <T,>(list: ArrayLike<T>): T => list[randomInt(list.length)]
-
-function randomLogLine(): string {
-  const hex = randomInt(0x10000).toString(16).toUpperCase().padStart(4, '0')
-  const ip = `10.${randomInt(255)}.${randomInt(255)}.${randomInt(255)}`
-  const time = new Date().toLocaleTimeString('pt-BR', { hour12: false })
-  return `[${time}] ${pick(VERBS)} 0x${hex} ${ip} :: ${pick(CODES)}`
-}
 
 const STREAM_COUNT = 26
 
@@ -74,24 +66,37 @@ function CyberpunkBackdrop() {
   )
 }
 
-function Netlog() {
-  const [lines, setLines] = useState<string[]>(() => Array.from({ length: 15 }, randomLogLine))
+const SLOW_MS = 2000
 
-  useEffect(() => {
-    const id = setInterval(() => setLines(prev => [...prev.slice(-14), randomLogLine()]), 850)
-    return () => clearInterval(id)
-  }, [])
-
+function Netlog({ entries, onOpenRequest }: { entries: NetlogEntry[]; onOpenRequest: (itemId: string) => void }) {
   return (
-    <div id="cyberpunk-hud-log" aria-hidden="true">
-      {lines.map((line, i) => <div key={i}>{line}</div>)}
+    <div id="cyberpunk-hud-log">
+      {entries.length === 0 && <p>Nenhuma request enviada ainda</p>}
+      {entries.map(entry => (
+        <button
+          key={entry.id}
+          type="button"
+          data-state={entry.failed ? 'failed' : entry.timeMs >= SLOW_MS ? 'slow' : 'ok'}
+          title={`${entry.name}\n${entry.method} ${entry.url}`}
+          onClick={() => onOpenRequest(entry.itemId)}
+        >
+          <span>{new Date(entry.at).toLocaleTimeString('pt-BR', { hour12: false })}</span>
+          <span>{entry.method}</span>
+          <span className="cp-log-status">{entry.status}</span>
+          <span>{entry.timeMs}ms</span>
+          <span className="cp-log-url">{entry.url.replace(/^[a-z][\w+.-]*:\/\/[^/]*(?=\/)/i, '')}</span>
+        </button>
+      ))}
     </div>
   )
 }
 
-export function CyberpunkHud() {
+export function CyberpunkHud({ onOpenRequest }: { onOpenRequest: (itemId: string) => void }) {
   const { skinId } = useSkin()
   const [open, setOpen] = useState(false)
+  const { entries, failures } = useNetlog()
+  const [seenFailures, setSeenFailures] = useState(0)
+  const unseen = open ? 0 : failures - seenFailures
 
   if (skinId !== 'cyberpunk') return null
 
@@ -104,16 +109,20 @@ export function CyberpunkHud() {
           type="button"
           id="cyberpunk-hud-toggle"
           aria-expanded={open}
-          aria-label="Alternar console NETLOG"
-          onClick={() => setOpen(o => !o)}
+          aria-label={`NETLOG, últimas requests${unseen > 0 ? `, ${unseen} com falha` : ''}`}
+          onClick={() => {
+            setSeenFailures(failures)
+            setOpen(o => !o)
+          }}
         >
           <svg id="cyberpunk-compass" viewBox="0 0 40 40" aria-hidden="true" focusable="false">
             <circle cx="20" cy="20" r="17.5" fill="none" stroke="currentColor" strokeWidth="2" />
             <path d="M20 5 L25 20 L20 35 L15 20 Z" fill="currentColor" />
           </svg>
           NETLOG {open ? '▾' : '▴'}
+          {unseen > 0 && <span className="cp-log-badge">{unseen}</span>}
         </button>
-        {open && <Netlog />}
+        {open && <Netlog entries={entries} onOpenRequest={onOpenRequest} />}
       </div>
     </>
   )

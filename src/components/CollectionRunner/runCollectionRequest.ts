@@ -1,3 +1,4 @@
+import { recordNetlog } from '@/lib/netlogStore';
 import { invoke } from '@tauri-apps/api/core';
 import { CollectionItem, RequestDetails } from '@/app/types/CollectionItem';
 import { TestResult } from '@/app/types/TestResult';
@@ -625,6 +626,10 @@ export async function runCollectionRequest(
     });
   } catch (err: any) {
     const msg = typeof err === 'string' ? err : err?.message || 'Failed to fetch';
+    recordNetlog({
+      itemId: item.id, name: item.name, method: finalMethod, url: finalUrl,
+      status: 'ERR', failed: true, timeMs: Math.round(performance.now() - reqStart),
+    });
     return {
       itemId: item.id,
       status: 'error',
@@ -646,6 +651,10 @@ export async function runCollectionRequest(
     };
   }
   const responseTime = Math.round(performance.now() - reqStart);
+  recordNetlog({
+    itemId: item.id, name: item.name, method: finalMethod, url: finalUrl,
+    status: String(result.status), failed: result.status >= 400, timeMs: responseTime,
+  });
   const isBinary = (result as any)?.is_binary === true || (result as any)?.isBinary === true;
 
   const responseBody = (() => {
