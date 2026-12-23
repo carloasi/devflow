@@ -3,6 +3,7 @@
 // Windows, como a gravação (screen_recorder.rs).
 
 use serde::Serialize;
+use tauri::Manager;
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Serialize, Debug)]
@@ -10,6 +11,9 @@ pub struct ExportedFile {
     path: String,
     bytes: u64,
 }
+
+/// Trecho do vídeo original (início, fim), em segundos.
+type Part = (f64, f64);
 
 #[cfg(target_os = "windows")]
 mod imp {
@@ -22,10 +26,10 @@ mod imp {
     use gif::{DisposalMethod, Encoder, Frame, Repeat};
     use windows::core::{GUID, HSTRING};
     use windows::Foundation::TimeSpan;
-    use windows::Media::Editing::{MediaClip, MediaComposition, MediaTrimmingPreference, VideoFramePrecision};
+    use windows::Media::Editing::{MediaClip, MediaComposition, MediaTrimmingPreference};
     use windows::Media::MediaProperties::MediaEncodingProfile;
     use windows::Media::Transcoding::TranscodeFailureReason;
-    use windows::Storage::{StorageFile, Streams::DataReader};
+    use windows::Storage::StorageFile;
     use windows::Win32::Media::MediaFoundation::{
         IMFSample, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Video, MFStartup,
         MFVideoFormat_RGB32, MFSTARTUP_LITE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
@@ -34,12 +38,12 @@ mod imp {
     };
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 
-    use super::ExportedFile;
+    use super::{ExportedFile, Part};
 
     type AnyError = Box<dyn std::error::Error + Send + Sync>;
 
     const TICKS_PER_SEC: f64 = 10_000_000.0;
-    /// Largura máxima do GIF e da prévia: texto ainda legível, arquivo que cabe num bug.
+    /// Largura máxima do GIF: texto ainda legível, arquivo que cabe num bug.
     const MAX_WIDTH: u32 = 960;
     /// Duração de cada quadro do GIF, em centésimos de segundo (10 fps).
     const GIF_DELAY: u16 = 10;
@@ -53,11 +57,9 @@ mod imp {
     }
 
     struct Video {
-        composition: MediaComposition,
         clip: MediaClip,
         profile: MediaEncodingProfile,
         duration: f64,
-        preview_size: (u32, u32),
     }
 
     impl Video {
@@ -65,33 +67,30 @@ mod imp {
             let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?;
             let profile = MediaEncodingProfile::CreateFromFileAsync(&file)?.join()?;
             let clip = MediaClip::CreateFromFileAsync(&file)?.join()?;
-            let composition = MediaComposition::new()?;
-            composition.Clips()?.Append(&clip)?;
-            let (width, height) = (profile.Video()?.Width()?, profile.Video()?.Height()?);
-            let preview_width = width.min(MAX_WIDTH);
-            // Arredondar pra baixo mudava a proporção, e o Windows completava com uma
-            // coluna preta na borda.
-            let preview_height =
-                (f64::from(height) * f64::from(preview_width) / f64::from(width.max(1))).round().max(1.0) as u32;
-            Ok(Self {
-                duration: clip.OriginalDuration()?.Duration as f64 / TICKS_PER_SEC,
-                preview_size: (preview_width, preview_height),
-                composition,
-                clip,
-                profile,
-            })
+            Ok(Self { duration: clip.OriginalDuration()?.Duration as f64 / TICKS_PER_SEC, clip, profile })
         }
 
-        /// Deixa só o trecho `start..end` (segundos) e devolve quanto ele dura.
-        fn trim(&self, start: f64, end: f64) -> Result<f64, AnyError> {
-            let (start, end) = (start.max(0.0), end.min(self.duration));
-            if end - start < 0.1 {
-                return Err("o trecho escolhido é curto demais.".into());
-            }
-            self.clip.SetTrimTimeFromStart(time(start))?;
-            self.clip.SetTrimTimeFromEnd(time(self.duration - end))?;
-            Ok(end - start)
+        fn gif_size(&self) -> Result<(u32, u32), AnyError> {
+            let (width, height) = (self.profile.Video()?.Width()?, self.profile.Video()?.Height()?);
+            let gif_width = width.min(MAX_WIDTH);
+            // Arredondar pra baixo mudava a proporção, e o Windows completava com uma
+            // coluna preta na borda.
+            let gif_height = f64::from(height) * f64::from(gif_width) / f64::from(width.max(1));
+            Ok((gif_width, gif_height.round().max(1.0) as u32))
         }
+    }
+
+    /// Partes dentro do vídeo; recusa se não sobrar nada ou se alguma for curta demais.
+    fn valid_parts(parts: &[Part], duration: f64) -> Result<Vec<Part>, AnyError> {
+        let parts: Vec<Part> = parts.iter().map(|&(start, end)| (start.max(0.0), end.min(duration))).collect();
+        if parts.is_empty() {
+            return Err("nenhuma parte do vídeo foi escolhida.".into());
+        }
+        // A folga é do arredondamento: 0,3 - 0,2 dá um pouco menos que 0,1.
+        if parts.iter().any(|(start, end)| end - start < 0.099) {
+            return Err("uma das partes escolhidas é curta demais.".into());
+        }
+        Ok(parts)
     }
 
     /// Cria `<nome><sufixo>` ao lado do vídeo sem nunca sobrescrever: com o nome
@@ -129,32 +128,20 @@ mod imp {
         Ok(Video::open(path)?.duration)
     }
 
-    /// Quadro do instante `at` (segundos), em JPEG.
-    pub fn frame(path: &str, at: f64) -> Result<Vec<u8>, AnyError> {
+    /// MP4 só com as partes escolhidas, uma emendada na outra.
+    pub fn trim(path: &str, parts: &[Part]) -> Result<ExportedFile, AnyError> {
         let video = Video::open(path)?;
-        let (width, height) = video.preview_size;
-        // No fim exato não existe quadro.
-        let at = time(at.min(video.duration - 0.05).max(0.0));
-        let stream = video
-            .composition
-            .GetThumbnailAsync(at, width as i32, height as i32, VideoFramePrecision::NearestFrame)?
-            .join()?;
-        let size = stream.Size()? as u32;
-        let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
-        reader.LoadAsync(size)?.join()?;
-        let mut bytes = vec![0; size as usize];
-        reader.ReadBytes(&mut bytes)?;
-        Ok(bytes)
-    }
-
-    pub fn trim(path: &str, start: f64, end: f64) -> Result<ExportedFile, AnyError> {
-        let video = Video::open(path)?;
-        video.trim(start, end)?;
+        let composition = MediaComposition::new()?;
+        for (start, end) in valid_parts(parts, video.duration)? {
+            let clip = video.clip.Clone()?;
+            clip.SetTrimTimeFromStart(time(start))?;
+            clip.SetTrimTimeFromEnd(time(video.duration - end))?;
+            composition.Clips()?.Append(&clip)?;
+        }
         export(path, "-corte", "mp4", |file, dest| {
             drop(file); // quem escreve é o Windows, pelo caminho
             let dest = StorageFile::GetFileFromPathAsync(&HSTRING::from(dest))?.join()?;
-            let reason = video
-                .composition
+            let reason = composition
                 .RenderToFileWithProfileAsync(&dest, MediaTrimmingPreference::Precise, &video.profile)?
                 .join()?;
             if reason != TranscodeFailureReason::None {
@@ -164,29 +151,32 @@ mod imp {
         })
     }
 
-    pub fn gif(path: &str, start: f64, end: f64) -> Result<ExportedFile, AnyError> {
+    /// GIF só com as partes escolhidas, uma emendada na outra.
+    pub fn gif(path: &str, parts: &[Part]) -> Result<ExportedFile, AnyError> {
         let video = Video::open(path)?;
-        let length = video.trim(start, end)?;
-        let (width, height) = video.preview_size;
-        let first = time(start.max(0.0)).Duration;
+        let parts = valid_parts(parts, video.duration)?;
+        let (width, height) = video.gif_size()?;
         let step = i64::from(GIF_DELAY) * 100_000; // centésimos de segundo em ticks de 100ns
-        let count = time(length).Duration / step;
         export(path, "", "gif", |file, _| {
             let mut gif = GifWriter::new(BufWriter::new(file), u16::try_from(width)?, u16::try_from(height)?)?;
-            let mut shown = None;
-            let mut done = 0;
-            // Um quadro vale até chegar o próximo.
-            read_frames(path, (width, height), first, |frame, at| {
-                let until = ((at - first + step - 1) / step).clamp(done, count);
-                if let (Some(shown), true) = (&shown, until > done) {
-                    gif.push(&rgba(shown)?, until - done)?;
-                    done = until;
+            for (start, end) in parts {
+                let first = time(start).Duration;
+                let count = ((time(end).Duration - first + step / 2) / step).max(1);
+                let mut shown = None;
+                let mut done = 0;
+                // Um quadro vale até chegar o próximo.
+                read_frames(path, (width, height), first, |frame, at| {
+                    let until = ((at - first + step - 1) / step).clamp(done, count);
+                    if let (Some(shown), true) = (&shown, until > done) {
+                        gif.push(&rgba(shown)?, until - done)?;
+                        done = until;
+                    }
+                    shown = Some(frame);
+                    Ok(done < count)
+                })?;
+                if done < count {
+                    gif.push(&rgba(&shown.ok_or("nenhum quadro no trecho escolhido.")?)?, count - done)?;
                 }
-                shown = Some(frame);
-                Ok(done < count)
-            })?;
-            if done < count {
-                gif.push(&rgba(&shown.ok_or("nenhum quadro no trecho escolhido.")?)?, count - done)?;
             }
             gif.finish()
         })
@@ -449,62 +439,69 @@ mod imp {
             std::fs::remove_dir_all(&dir).unwrap();
         }
 
+        #[test]
+        fn partes_ficam_dentro_do_video_e_recusa_as_curtas_demais() {
+            assert_eq!(valid_parts(&[(-1.0, 2.0), (8.0, 99.0)], 10.0).unwrap(), [(0.0, 2.0), (8.0, 10.0)]);
+            assert!(valid_parts(&[(0.2, 0.3)], 10.0).is_ok());
+            assert!(valid_parts(&[], 10.0).is_err());
+            assert!(valid_parts(&[(0.0, 2.0), (3.0, 3.0)], 10.0).is_err());
+        }
+
         /// Com um vídeo de verdade: `DEVFLOW_VIDEO=C:\...\video.mp4 cargo test
         /// corta_e_exporta -- --ignored --nocapture` e confira os arquivos.
         #[test]
         #[ignore]
         fn corta_e_exporta_um_video_real() {
             let path = std::env::var("DEVFLOW_VIDEO").unwrap();
-            let total = duration(&path).unwrap();
-            assert!(!frame(&path, total).unwrap().is_empty());
-            assert!(trim(&path, 2.0, 2.0).is_err());
             let started = std::time::Instant::now();
-            let cut = trim(&path, 1.3, 3.3).unwrap();
+            let cut = trim(&path, &[(1.3, 3.3), (5.0, 6.0)]).unwrap();
             println!("{cut:?} em {:?}", started.elapsed());
-            assert!((duration(&cut.path).unwrap() - 2.0).abs() < 0.1);
+            assert!((duration(&cut.path).unwrap() - 3.0).abs() < 0.15);
             let started = std::time::Instant::now();
-            println!("{:?} em {:?}", gif(&path, 0.0, 10.0).unwrap(), started.elapsed());
+            println!("{:?} em {:?}", gif(&path, &[(0.0, 2.0), (4.0, 10.0)]).unwrap(), started.elapsed());
         }
     }
 }
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
-    use super::ExportedFile;
+    use super::{ExportedFile, Part};
 
     const UNSUPPORTED: &str = "Editar vídeo só funciona no Windows.";
 
     pub fn duration(_: &str) -> Result<f64, &'static str> {
         Err(UNSUPPORTED)
     }
-    pub fn frame(_: &str, _: f64) -> Result<Vec<u8>, &'static str> {
+
+    pub fn trim(_: &str, _: &[Part]) -> Result<ExportedFile, &'static str> {
         Err(UNSUPPORTED)
     }
-    pub fn trim(_: &str, _: f64, _: f64) -> Result<ExportedFile, &'static str> {
-        Err(UNSUPPORTED)
-    }
-    pub fn gif(_: &str, _: f64, _: f64) -> Result<ExportedFile, &'static str> {
+
+    pub fn gif(_: &str, _: &[Part]) -> Result<ExportedFile, &'static str> {
         Err(UNSUPPORTED)
     }
 }
 
 // `async`: comando comum roda na thread da interface, e exportar leva segundos.
+
+/// Devolve a duração (segundos) e deixa a tela tocar este vídeo, e só ele, pelo
+/// asset protocol (o escopo fixo no tauri.conf.json é vazio).
 #[tauri::command(async)]
-pub fn video_duration(path: String) -> Result<f64, String> {
-    imp::duration(&path).map_err(|e| e.to_string())
+pub fn open_video(app: tauri::AppHandle, path: String) -> Result<f64, String> {
+    if !std::path::Path::new(&path).extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) {
+        return Err("só dá pra abrir vídeos MP4.".into());
+    }
+    let duration = imp::duration(&path).map_err(|e| e.to_string())?;
+    app.asset_protocol_scope().allow_file(&path).map_err(|e| e.to_string())?;
+    Ok(duration)
 }
 
 #[tauri::command(async)]
-pub fn video_frame(path: String, at: f64) -> Result<tauri::ipc::Response, String> {
-    imp::frame(&path, at).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
+pub fn trim_video(path: String, parts: Vec<Part>) -> Result<ExportedFile, String> {
+    imp::trim(&path, &parts).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
-pub fn trim_video(path: String, start: f64, end: f64) -> Result<ExportedFile, String> {
-    imp::trim(&path, start, end).map_err(|e| e.to_string())
-}
-
-#[tauri::command(async)]
-pub fn export_gif(path: String, start: f64, end: f64) -> Result<ExportedFile, String> {
-    imp::gif(&path, start, end).map_err(|e| e.to_string())
+pub fn export_gif(path: String, parts: Vec<Part>) -> Result<ExportedFile, String> {
+    imp::gif(&path, &parts).map_err(|e| e.to_string())
 }

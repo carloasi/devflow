@@ -6,38 +6,38 @@ import { createRoot, type Root } from 'react-dom/client';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke, convertFileSrc: (path: string) => `asset://${path}` }));
 
 import { VideoEditor } from './VideoEditor';
 
 let container: HTMLDivElement;
 let root: Root;
-let handlers: Record<string, (args: Record<string, number>) => unknown>;
-const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+let playhead: number;
+const onClose = vi.fn();
 const calls = (cmd: string) => invoke.mock.calls.filter(c => c[0] === cmd).map(c => c[1]);
 const button = (text: string) => [...container.querySelectorAll('button')].find(b => b.textContent!.startsWith(text))!;
 const click = (text: string) => act(async () => { button(text).click(); });
-const drag = (index: number, value: string) => act(async () => {
-  const input = container.querySelectorAll('input')[index];
+const kinds = () => [...container.querySelectorAll<HTMLElement>('[data-part]')].map(p => p.dataset.part);
+const key = (key: string, init: KeyboardEventInit = {}) => act(async () => {
+  container.querySelector('input')!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
+});
+const goTo = (value: string) => act(async () => {
+  const input = container.querySelector('input')!;
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
 });
-const open = async () => {
-  await act(async () => { root.render(React.createElement(VideoEditor, { path: 'C:\\v.mp4', onClose: vi.fn() })); });
-  await wait(200);
-};
+const open = () => act(async () => { root.render(React.createElement(VideoEditor, { path: 'C:\\v.mp4', onClose })); });
 
 beforeEach(() => {
-  vi.useFakeTimers();
-  vi.spyOn(console, 'error').mockImplementation(() => {});
-  handlers = {
-    video_duration: () => 90.04,
-    video_frame: () => new ArrayBuffer(4),
-    trim_video: () => ({ path: 'C:\\v-corte.mp4', bytes: 1024 * 1024 }),
-    export_gif: () => ({ path: 'C:\\v.gif', bytes: 1024 * 1024 }),
-  };
+  playhead = 0;
+  onClose.mockReset();
   invoke.mockReset();
-  invoke.mockImplementation(async (cmd: string, args: Record<string, number>) => handlers[cmd](args));
+  invoke.mockImplementation(async (cmd: string) => (cmd === 'open_video' ? 90.04 : { path: 'C:\\v-corte.mp4', bytes: 1024 * 1024 }));
+  // O happy-dom não toca vídeo: só o que o editor usa.
+  vi.spyOn(HTMLMediaElement.prototype, 'currentTime', 'get').mockImplementation(() => playhead);
+  vi.spyOn(HTMLMediaElement.prototype, 'currentTime', 'set').mockImplementation(value => { playhead = value; });
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) { this.dispatchEvent(new Event('play')); });
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (this: HTMLMediaElement) { this.dispatchEvent(new Event('pause')); });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -46,49 +46,96 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
-  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 describe('VideoEditor', () => {
-  it('explica por que o GIF está bloqueado mesmo depois de salvar um corte', async () => {
+  it('tira um pedaço do meio e as pontas, e exporta só o que sobrou', async () => {
+    await open();
+    await goTo('10');
+    await click('Cortar antes');
+    await goTo('20');
+    await click('Dividir');
+    await goTo('30');
+    await click('Dividir');
+    await goTo('25');
+    await click('Remover parte');
+    await goTo('40');
+    await click('Cortar depois');
+    expect(kinds()).toEqual(['removed', 'kept', 'removed', 'kept', 'removed']);
+    expect(container.textContent).toContain('Resultado: 20,0 s, 2 trechos emendados');
+    await click('Salvar corte');
+    expect(calls('trim_video')).toEqual([{ path: 'C:\\v.mp4', parts: [[10, 20], [30, 40]] }]);
+    expect(container.textContent).toContain('v-corte.mp4 (1,0 MB)');
+  });
+
+  it('teclado: S divide, Delete remove e restaura, Ctrl+Z desfaz, Esc fecha; nada chega no app', async () => {
+    const app = vi.fn();
+    window.addEventListener('keydown', app);
+    await open();
+    await goTo('30');
+    await key('s');
+    await key('Delete');
+    expect(kinds()).toEqual(['kept', 'removed']);
+    await key('Delete');
+    expect(kinds()).toEqual(['kept', 'kept']);
+    await key('z', { ctrlKey: true });
+    await key('z', { ctrlKey: true });
+    await key('z', { ctrlKey: true });
+    expect(kinds()).toEqual(['kept']);
+    await key('ArrowRight', { shiftKey: true });
+    expect(playhead).toBe(31);
+    await key('Escape');
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(app).not.toHaveBeenCalled();
+    window.removeEventListener('keydown', app);
+  });
+
+  it('a prévia pula a parte removida e para no fim', async () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => frames.push(fn));
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const frame = () => act(async () => { frames.pop()!(0); });
+    await open();
+    await goTo('10');
+    await click('Dividir');
+    await goTo('20');
+    await click('Dividir');
+    await goTo('15');
+    await click('Remover parte');
+    await goTo('9');
+    await key(' ');
+    playhead = 10.01;
+    await frame();
+    expect(playhead).toBe(20);
+    await click('Cortar depois'); // a prévia segue tocando, agora só até 20
+    await frame();
+    expect(button('Tocar')).toBeTruthy(); // parou, dentro do que ficou
+    expect(playhead).toBeCloseTo(9.99);
+    expect(container.textContent).not.toContain('Parte removida');
+    await click('Tocar');
+    expect(playhead).toBe(0); // recomeça
+    vi.unstubAllGlobals();
+  });
+
+  it('GIF: até 60 s de resultado; sem nenhuma parte não exporta', async () => {
     await open();
     expect(button('Exportar GIF').disabled).toBe(true);
-    await click('Salvar corte');
-    expect(container.textContent).toContain('v-corte.mp4');
     expect(container.textContent).toContain('até 60 s');
-  });
-
-  it('levar o fim de volta ao máximo pega o vídeo até o último quadro', async () => {
-    await open();
-    await drag(1, '50');
-    await drag(1, '90'); // o passo de 0,1 não alcança 90,04
-    await click('Salvar corte');
-    expect(calls('trim_video')).toEqual([{ path: 'C:\\v.mp4', start: 0, end: 90.04 }]);
-  });
-
-  it('trecho que aparece como 60,0 s pode virar GIF', async () => {
-    await open();
-    await drag(0, '30'); // 90,04 - 30 = 60,04
-    expect(container.textContent).toContain('Trecho de 60,0 s');
+    await goTo('30');
+    await click('Cortar antes'); // sobra 60,04
+    expect(container.textContent).toContain('Resultado: 60,0 s');
     expect(button('Exportar GIF').disabled).toBe(false);
+    await click('Remover parte');
+    expect(button('Exportar GIF').disabled).toBe(true);
+    expect(button('Salvar corte').disabled).toBe(true);
+    expect(container.textContent).toContain('Todas as partes foram removidas');
   });
 
-  it('prévia: um pedido por vez, e o último instante escolhido sempre aparece', async () => {
-    const pending: (() => void)[] = [];
-    handlers.video_frame = () => new Promise(resolve => pending.push(() => resolve(new ArrayBuffer(4))));
+  it('vídeo que não abre avisa', async () => {
+    invoke.mockRejectedValue('arquivo sumiu');
     await open();
-    for (const value of ['10', '20', '30']) { await drag(0, value); await wait(300); }
-    expect(calls('video_frame')).toHaveLength(1);
-    await act(async () => { pending[0](); });
-    await wait(300);
-    expect(calls('video_frame').map(a => a.at)).toEqual([0, 30]);
-  });
-
-  it('prévia que falha avisa em vez de ficar "Carregando..."', async () => {
-    handlers.video_frame = () => { throw new Error('arquivo sumiu'); };
-    await open();
-    expect(container.textContent).not.toContain('Carregando');
     expect(container.textContent).toContain('Sem prévia');
+    expect(container.textContent).toContain('arquivo sumiu');
   });
 });
