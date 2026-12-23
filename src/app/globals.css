@@ -595,25 +595,6 @@ html:not([data-skin]):is([data-theme='futuristic'], [data-theme='circuit'], [dat
   :is(body, body > .bg-background, #app-root) {
     background: none;
   }
-  body:has(#app-root)::before,
-  body:has(#app-root)::after {
-    content: '';
-    position: fixed;
-    z-index: -1;
-    pointer-events: none;
-  }
-  body:has(#app-root)::before {
-    inset: var(--theme-art-inset, 0);
-    background: var(--theme-art);
-    animation: var(--theme-art-anim, none);
-  }
-  body:has(#app-root)::after {
-    inset: var(--theme-fx-inset, 0);
-    background: var(--theme-fx, none);
-    transform-origin: var(--theme-fx-origin, center);
-    mask: var(--theme-fx-mask, none);
-    animation: var(--theme-fx-anim, none);
-  }
   :is(#sidebar-panel, #main-panel) {
     background-color: color-mix(in srgb, var(--color-pm-bg) var(--theme-veil, 86%), transparent);
   }
@@ -626,6 +607,28 @@ html:not([data-skin]):is([data-theme='futuristic'], [data-theme='circuit'], [dat
   header[data-tauri-drag-region] {
     background-color: color-mix(in srgb, var(--color-pm-bg) 62%, transparent);
   }
+}
+
+/* As duas camadas de arte. #skin-theme-fx: as mesmas, sobre a imagem do skin
+   "Imagem de fundo". Tema sem arte não define as variáveis e nada é pintado. */
+:is(html:not([data-skin]) body:has(#app-root), #skin-theme-fx)::before,
+:is(html:not([data-skin]) body:has(#app-root), #skin-theme-fx)::after {
+  content: '';
+  position: fixed;
+  z-index: -1;
+  pointer-events: none;
+}
+:is(html:not([data-skin]) body:has(#app-root), #skin-theme-fx)::before {
+  inset: var(--theme-art-inset, 0);
+  background: var(--theme-art);
+  animation: var(--theme-art-anim, none);
+}
+:is(html:not([data-skin]) body:has(#app-root), #skin-theme-fx)::after {
+  inset: var(--theme-fx-inset, 0);
+  background: var(--theme-fx, none);
+  transform-origin: var(--theme-fx-origin, center);
+  mask: var(--theme-fx-mask, none);
+  animation: var(--theme-fx-anim, none);
 }
 
 /* Acento neon ou pastel é claro demais pra texto branco. */
@@ -830,8 +833,8 @@ html:not([data-skin]):is([data-theme='futuristic'], [data-theme='circuit'], [dat
   to { transform: perspective(260px) rotateX(68deg) translateY(0); }
 }
 @media (prefers-reduced-motion: reduce) {
-  html:not([data-skin]) body::before { animation: none !important; }
-  html:not([data-skin]) body::after { display: none; }
+  :is(html:not([data-skin]) body, #skin-theme-fx)::before { animation: none !important; }
+  :is(html:not([data-skin]) body, #skin-theme-fx)::after { display: none; }
 }
 
 button,

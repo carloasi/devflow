@@ -11,6 +11,16 @@
   background-size: cover;
 }
 
+/* Arte e animação do tema sobre a imagem. Os painéis aqui não têm véu, então a
+   própria camada recebe a transparência que o véu daria. */
+#skin-theme-fx {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: calc(100% - var(--theme-veil, 86%));
+}
+
 html[data-skin='image']:has(#skin-image-backdrop) {
   :is(body, body > .bg-background, #app-root) {
     background: none;

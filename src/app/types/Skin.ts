@@ -23,7 +23,7 @@ export const SKINS: SkinDefinition[] = [
   {
     id: 'image',
     name: 'Imagem de fundo',
-    description: 'Uma imagem sua atrás do app, com as cores do tema escolhido.',
+    description: 'Uma imagem sua atrás do app, com as cores e a animação do tema escolhido.',
   },
 ]
 
