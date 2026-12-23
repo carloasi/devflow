@@ -53,3 +53,12 @@ export function buildGraphQLRequestBody(raw: string, envMap: Record<string, stri
 
   return JSON.stringify({ query: resolvedQuery, variables: variablesObj });
 }
+
+/** O mesmo, com undefined no lugar do erro (ver RebuiltParts em preRequestResolution). */
+export function tryBuildGraphQLRequestBody(raw: string, envMap: Record<string, string>): string | undefined {
+  try {
+    return buildGraphQLRequestBody(raw, envMap);
+  } catch {
+    return undefined;
+  }
+}

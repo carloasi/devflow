@@ -55,18 +55,20 @@ describe('resolveAfterPreRequest', () => {
     expect(result.url).toBe(before.url);
   });
 
-  it('se remontar falhar, fica o que foi montado antes', () => {
+  it('body que não dá pra montar com o env novo: fica o de antes; URL e headers seguem', () => {
+    const env = { ...oldEnv, token: 'NOVO' };
     const result = resolveAfterPreRequest({
-      before,
-      after: undefined,
-      rebuild: () => {
-        throw new Error('GraphQL variables inválidas');
-      },
-      env: oldEnv,
-      envBefore: oldEnv,
-      resolve,
+      before, after: undefined, rebuild: e => ({ ...rebuild(e), body: undefined }), env, envBefore: oldEnv, resolve,
     });
-    expect(result).toEqual(before);
+    expect(result).toEqual({ ...rebuild(env), body: before.body });
+  });
+
+  it('body que só dá pra montar com o env novo: tudo sai com o env novo', () => {
+    const env = { ...oldEnv, token: 'NOVO' };
+    const result = resolveAfterPreRequest({
+      before, after: { ...before }, rebuild: e => ({ ...rebuild(e), body: e === env ? 'ok' : undefined }), env, envBefore: oldEnv, resolve,
+    });
+    expect([result.url, result.headers]).toEqual([rebuild(env).url, rebuild(env).headers]);
   });
 
   describe('headers: só o que o script mudou fica congelado', () => {

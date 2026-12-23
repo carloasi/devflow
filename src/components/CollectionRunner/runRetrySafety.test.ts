@@ -52,6 +52,45 @@ describe('Retry de POST/PATCH', () => {
   });
 });
 
+// As mensagens como o lib.rs monta, com a URL dentro.
+describe('Retry não se engana com a URL nem com o palpite do timeout', () => {
+  const failed = (sentMethod: string, resolvedUrl: string, errorMessage: string) =>
+    isTransientFailure(outcome({ status: 'error', sentMethod, resolvedUrl, errorMessage }));
+  const timeout = (method: string, url: string) => `Request timed out after 30000ms (configured in Settings > Network) — ${method} ${url}`;
+  const sendError = (method: string, url: string, source: string, connect: boolean) =>
+    `❌ [HTTP] Falha ao enviar requisição ${method} ${url} (após 1.2ms)\n   Debug: reqwest::Error { kind: Request, url: "${encodeURI(url)}", source: ${source} }` +
+    (connect ? '\n   Tipo: erro de CONEXÃO (DNS/TCP/TLS)' : '');
+
+  it.each([
+    'https://api/payments/refused', 'https://dns.azul.com/orders', 'http://api/x?reason=host unreachable', 'api/dns/orders',
+  ])('POST em %s: só refaz o que não saiu', url => {
+    expect(failed('POST', url, timeout('POST', url))).toBe(false);
+    expect(failed('POST', url, sendError('POST', url, 'Error(SendRequest, ConnectionReset)', false))).toBe(false);
+    expect(failed('POST', url, sendError('POST', url, 'Error(Connect, ConnectError("tcp connect error"))', true))).toBe(true);
+  });
+
+  it('POST com timeout e sem limite configurado não é refeito; GET é', () => {
+    const message = (m: string) => `Connection timed out — no request timeout is configured, so this came from the network (host unreachable, DNS or VPN) — ${m} https://api/orders`;
+    expect(failed('POST', 'https://api/orders', message('POST'))).toBe(false);
+    expect(failed('GET', 'https://api/orders', message('GET'))).toBe(true);
+  });
+
+  // Textos do lib.rs (body_read_error) e do Windows em português.
+  it('conexão que cai no meio da resposta: GET é refeito, POST não', () => {
+    const dropped = (m: string) =>
+      `Could not read the response body (HTTP 200) — ${m} https://api/orders\n   Causa: error reading a body from connection\n   Causa: Foi forçado o cancelamento de uma conexão existente pelo host remoto. (os error 10054)`;
+    expect(failed('GET', 'https://api/orders', dropped('GET'))).toBe(true);
+    expect(failed('POST', 'https://api/orders', dropped('POST'))).toBe(false);
+    expect(failed('POST', 'https://api/orders', 'Could not read the response body (HTTP 201) — POST https://api/orders\n   Causa: unreachable network (os error 10051)')).toBe(false);
+    expect(failed('GET', 'https://api/orders', REQUEST_CANCELLED)).toBe(false);
+  });
+
+  it('GET com "cancel" na URL é refeito como qualquer outro', () => {
+    const url = 'https://api/orders/1/cancel';
+    expect(failed('GET', url, timeout('GET', url))).toBe(true);
+  });
+});
+
 describe('Stop no passo de token (login OAuth2)', () => {
   const tokenStep = {
     id: 't', name: 'Token v1', type: 'request', method: 'POST',

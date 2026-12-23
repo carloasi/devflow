@@ -23,3 +23,30 @@ describe('pm-bootstrap: as três formas de setNextRequest', () => {
     expect(calls).toEqual([['next', 'A'], ['next', 'B'], ['next', 'C'], ['stop', '']]);
   });
 });
+
+describe('pm-bootstrap: corpo grande demais pro sandbox', () => {
+  it('só falha o teste que lê o corpo; status segue valendo, e o script pode ter o próprio responseBody', () => {
+    const g = globalThis as any;
+    const src = readFileSync(join(process.cwd(), 'public/runtime/pm-bootstrap.js'), 'utf8');
+    for (const name of new Set(src.match(/__[a-z_]+/g) ?? [])) g[name] = () => (name.endsWith('_json') ? '{}' : '');
+    g.__response_status_code = 200;
+    g.__response_body = '';
+    g.__response_body_error = 'too large';
+    const results: unknown[][] = [];
+    g.__test_record = (...r: unknown[]) => results.push(r);
+    try {
+      new Function(src)();
+      g.pm.test('status', () => g.pm.response.to.have.status(200));
+      g.pm.test('json', () => g.pm.response.json());
+      g.pm.test('jsonBody', () => g.pm.response.to.have.jsonBody());
+      g.pm.test('legado', () => g.responseBody.length);
+      expect(results).toEqual([['status', true, ''], ['json', false, 'too large'], ['jsonBody', false, 'too large'], ['legado', false, 'too large']]);
+      g.responseBody = 'meu';
+      expect(g.responseBody).toBe('meu');
+    } finally {
+      delete g.__response_body_error;
+      delete g.__response_body;
+      delete g.responseBody;
+    }
+  });
+});

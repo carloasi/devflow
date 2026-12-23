@@ -9,7 +9,7 @@
 // Depende de funções nativas que cada lado fornece ANTES de avaliar este
 // arquivo: __console_log, __env_get/__env_set/__env_unset, __req_get_*/
 // __req_set_*, __headers_get/has/set/remove, __req_get_headers_json,
-// __response_body, __response_status_code, __response_time,
+// __response_body (e __response_body_error, opcional), __response_status_code, __response_time,
 // __response_headers_json, __response_header_get e __test_record.
 //
 // Mexer aqui muda o comportamento dos scripts NOS DOIS lugares — e os tipos
@@ -233,7 +233,8 @@ globalThis.pm = {
                     return true;
                 },
                 jsonBody() {
-                    try { JSON.parse(__response_body); }
+                    const body = __response_body;
+                    try { JSON.parse(body); }
                     catch { throw new Error("expected response to have a valid JSON body"); }
                     return true;
                 }
@@ -331,6 +332,19 @@ globalThis.pm.test = function(name, fn) {
 // responseHeaders, responseTime, request e tests[...] direto no escopo
 // global, além do objeto postman.setEnvironmentVariable/getGlobalVariable.
 globalThis.responseBody = __response_body;
+
+// Corpo grande demais pro sandbox (lib.rs): só falha quem LÊ o corpo. Testes
+// de status, header e tempo seguem valendo. O set deixa o script declarar o
+// próprio "responseBody".
+if (globalThis.__response_body_error) {
+    for (const name of ["__response_body", "responseBody"]) {
+        Object.defineProperty(globalThis, name, {
+            configurable: true,
+            get() { throw new Error(__response_body_error); },
+            set(value) { Object.defineProperty(globalThis, name, { value, writable: true, configurable: true }); },
+        });
+    }
+}
 
 globalThis.responseCode = {
     code: __response_status_code,

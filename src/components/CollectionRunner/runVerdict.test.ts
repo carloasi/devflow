@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { hasFailureReason, failureReason, isExpectedErrorStatus, outcomeFailed } from './runVerdict';
+import { hasFailureReason, failureReason, isExpectedErrorStatus, outcomeFailed, earlierPasses, passesLabel } from './runVerdict';
 import type { RunEntry } from './runCollectionRequest';
 import type { RunItemOutcome } from './runCollectionRequest';
 
@@ -181,5 +181,18 @@ describe('failureReason: o 400 esperado não abre o motivo', () => {
     expect(failureReason(e).split('\n')).toEqual(['✗ error code is INVALID_PASSPORT: expected X', '', 'Response: HTTP 400', '{"code":"INVALID_PASSPORT"}']);
     // Sem teste de resposta, o status continua sendo o motivo.
     expect(failureReason({ ...e, outcome: { ...e.outcome!, tests: [] } }).split('\n')[0]).toBe('HTTP 400');
+  });
+});
+
+describe('passesLabel', () => {
+  const failed = { itemId: 'x', status: 'success', httpStatus: 500, responseTime: 1, tests: [], envAfter: {}, logs: [], variablesSet: [] } as const;
+  const row = (extra: object) => ({ id: 'x', itemId: 'x', iteration: 1, name: 'x', state: 'success', ...extra }) as unknown as RunEntry;
+
+  it('com a volta seguinte no ar, a falha anterior conta uma vez só', () => {
+    const earlier = { passes: 1, failed: 1 };
+    expect(passesLabel(row({ state: 'running', outcome: failed, earlier }))).toBe('×2 · 1 failed');
+    expect(passesLabel(row({ outcome: failed, earlier }))).toBe('×2 · 2 failed');
+    // Send com o run pausado não é volta do laço.
+    expect(earlierPasses(row({ outcome: failed, resent: true }))).toEqual({});
   });
 });

@@ -188,3 +188,39 @@ describe('run_collection isolated: o token do passo de token é gravado (só ele
     extraById = {};
   });
 });
+
+describe('run_collection cancelado pelo cliente', () => {
+  const run = async (cancelAt: string, extra: Record<string, unknown> = {}) => {
+    calls.length = 0;
+    statusById = { b: 200 };
+    localStorage.clear();
+    const abort = new AbortController();
+    extraById = { [cancelAt]: () => { abort.abort(); return extra; } };
+    const out: any = await executeMcpTool('run_collection', { folderId: 'f', stopOnFailure: true, alwaysRun: [3, 4], retries: 0 }, { ...ctx(), signal: abort.signal } as McpContext);
+    statusById = {};
+    extraById = {};
+    return out;
+  };
+
+  it.each([
+    ['o passo cancelado conta como falha', 'b', { status: 'error', errorMessage: 'Request cancelled by user', httpStatus: undefined }, ['Search', 'Order']],
+    ['o passo encerra com setNextRequest(null)', 'b', { nextRequest: null }, ['Search', 'Order']],
+  ])('%s: a limpeza não roda, e o resultado diz que foi cancelado', async (_name, at, extra, expected) => {
+    searchAttempts = 1;
+    const out = await run(at, extra);
+    expect(calls).toEqual(expected);
+    expect(out.cleanup).toBeUndefined();
+    expect(JSON.stringify(out)).toContain('Cancelled by the client');
+  });
+
+  it('cancelado no meio da limpeza: a próxima não sai', async () => {
+    searchAttempts = 1;
+    statusById = {};
+    const abort = new AbortController();
+    calls.length = 0;
+    extraById = { c: () => { abort.abort(); return {}; } };
+    await executeMcpTool('run_collection', { folderId: 'f', stopOnFailure: true, alwaysRun: [3, 4], retries: 0 }, { ...ctx(), signal: abort.signal } as McpContext);
+    extraById = {};
+    expect(calls).toEqual(['Search', 'Order', 'Pay']);
+  });
+});

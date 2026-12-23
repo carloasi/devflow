@@ -25,7 +25,7 @@ import { SplitBar } from './SplitBar'
 import { CodeEditor } from '@/components/CodeEditor'
 import { requestHasBody } from '@/lib/defaultHeaders'
 import { matchesStepQuery } from './stepQuery'
-import { hasFailureReason, failureReason, isExpectedErrorStatus, outcomeFailed } from './runVerdict'
+import { hasFailureReason, failureReason, isExpectedErrorStatus, outcomeFailed, earlierPasses, passesLabel } from './runVerdict'
 import { junitRequestsOf } from './runJUnit'
 import { ColorPicker, FAILED_COLOR, ReportsMenu, RunTimeline, requestColors } from './RunFooterParts'
 import { cleanupBelongs, makeSameUnit, MAX_NEXT_REQUEST_JUMPS, nextRequestTarget, jumpLoopError, jumpTargetError, withJumpError } from './runFlowRules'
@@ -288,6 +288,12 @@ function defaultScriptPhase(
 /** gRPC ainda não roda no Runner: falhava na hora e parava o flow ali. */
 const runsHere = (r: CollectionItem) => r.protocol !== 'grpc'
 
+/** Espera em fatias: o pedido de parar no meio vale na hora. */
+const waitUnless = async (ms: number, stopped: () => boolean) => {
+  const until = Date.now() + ms
+  while (!stopped() && Date.now() < until) await new Promise(res => setTimeout(res, Math.min(100, until - Date.now())))
+}
+
 type ResultFilter = 'all' | 'failed' | 'passed' | 'skipped'
 const RESULT_FILTERS: ResultFilter[] = ['all', 'failed', 'passed', 'skipped']
 const RESULT_FILTER_LABEL: Record<ResultFilter, string> = { all: 'All', failed: 'Failures', passed: 'Passed', skipped: 'Skipped' }
@@ -507,6 +513,8 @@ export function CollectionRunnerPanel({
   // Por que o run parou antes do fim (Stop on failure), pra dizer na tela.
   // Um nome por parada ("Flow / Pay"); com linhas de dados ele se repete.
   const [stoppedOnFailure, setStoppedOnFailure] = useState<string[] | null>(null)
+  // Aquele run parou inteiro ("Stop entire run"): a opção pode mudar depois.
+  const [stoppedEntireRun, setStoppedEntireRun] = useState(false)
   // Um run desta pasta feito por fora (o agente, pelo MCP) com o Runner aberto:
   // o que está na tela ficou velho. Guardar por cima dele — remover ou reenviar
   // um passo do antigo — apagava o run novo, e o get_last_run respondia sobre o
@@ -609,6 +617,8 @@ export function CollectionRunnerPanel({
     /** O que faltava da espera depois de um passo quando o Pause a
      *  interrompeu — o Resume espera isso antes do próximo passo. */
     resumeWaitMs?: number;
+    /** De qual linha de dados é o envMap guardado no Pause. */
+    envIteration?: number;
     /** finishRun já fechou este run. */
     finished?: boolean;
     /** "Run again in…": o run com que este é comparado, e os cookies só dele. */
@@ -940,64 +950,129 @@ export function CollectionRunnerPanel({
   // tempo e a lista inteira continua na tela.
   type QuickResult =
     | { state: 'running'; startedAt: string }
-    | { state: 'success' | 'error'; outcome: RunItemOutcome; startedAt: string; finishedAt: string }
+    // Sem horário: passo pulado por um setNextRequest, que não foi enviado.
+    | { state: 'success' | 'error'; outcome: RunItemOutcome; startedAt?: string; finishedAt?: string }
   const [quickResults, setQuickResults] = useState<Record<string, QuickResult>>({})
-  // requestId: pro Stop poder cancelar o envio que está no ar quando chega o pedido.
+  // Envios avulsos no ar, por request: pro Stop (e o fechar do painel)
+  // cancelarem. Quem não está mais aqui foi abandonado: o painel fechou.
+  const quickSendsRef = useRef<Map<string, { requestId: string; abort: AbortController }>>(new Map())
+  const quickBusyNow = () => quickSendsRef.current.size > 0 || flowControlRef.current.size > 0
+  const stopQuickSend = (itemId: string) => {
+    const send = quickSendsRef.current.get(itemId)
+    if (!send) return
+    invoke('cancel_http_request', { requestId: send.requestId }).catch(() => {})
+    // Alcança também o que não é envio HTTP: login OAuth2, script e espera do Retry.
+    send.abort.abort()
+  }
   // startedAt/finishedAt: pra linha do tempo (buildWaterfall) mostrar o
   // tempo de cada request, igual na tela de depois do run.
-  const quickRunOne = async (req: CollectionItem, envMap: Record<string, string>, ctrl?: { requestId: string | null }): Promise<RunItemOutcome> => {
+  const quickRunOne = async (req: CollectionItem, envMap: Record<string, string>): Promise<RunItemOutcome> => {
     const startedAt = new Date().toISOString()
+    const send = { requestId: crypto.randomUUID(), abort: new AbortController() }
+    const { signal } = send.abort
+    quickSendsRef.current.set(req.id, send)
     setQuickResults(prev => ({ ...prev, [req.id]: { state: 'running', startedAt } }))
-    const requestId = crypto.randomUUID()
-    if (ctrl) ctrl.requestId = requestId
     let outcome: RunItemOutcome
     try {
-      outcome = await runCollectionRequest(req, envMap, { requestId, bodyOverride: bodyOverrideFor(req) })
+      outcome = await runWithRetry(
+        () => runCollectionRequest(req, envMap, { requestId: send.requestId, bodyOverride: bodyOverrideFor(req), signal }),
+        options.retries,
+        { shouldStop: () => signal.aborted, retryPut: options.retryPut, wait: ms => waitUnless(ms, () => signal.aborted) }
+      )
     } catch (e) {
       outcome = { itemId: req.id, status: 'error', responseTime: 0, tests: [], envAfter: envMap, errorMessage: String((e as Error)?.message ?? e), logs: [], variablesSet: [] }
-      setQuickResults(prev => ({ ...prev, [req.id]: { state: 'error', outcome, startedAt, finishedAt: new Date().toISOString() } }))
-      if (ctrl) ctrl.requestId = null
-      return outcome
     }
-    if (ctrl) ctrl.requestId = null
-    setQuickResults(prev => ({ ...prev, [req.id]: { state: outcome.status, outcome, startedAt, finishedAt: new Date().toISOString() } }))
+    // Painel fechado no meio: o resultado não vale nem na tela nem no environment.
+    if (quickSendsRef.current.get(req.id) !== send) return outcome
+    quickSendsRef.current.delete(req.id)
+    // Parado antes da resposta: nada do envio vai pro environment.
+    const cancelled = signal.aborted && outcome.status === 'error' && outcome.errorMessage === REQUEST_CANCELLED
+    if (cancelled) outcome = { ...outcome, errorMessage: 'Cancelled (Stop)', envAfter: envMap }
+    const finished = { state: outcome.status, outcome, startedAt, finishedAt: new Date().toISOString() }
+    setQuickResults(prev => ({ ...prev, [req.id]: finished }))
+    if (cancelled) return outcome
     if (runEnvId && !isolatedRun) patchEnvironmentVariables(runEnvId, envMap, outcome.envAfter)
     else if (runEnvId) saveTokenStepVariables(runEnvId, req, envMap, outcome)
     return outcome
   }
   const handleQuickRun = async (req: CollectionItem) => {
-    if (quickResults[req.id]?.state === 'running') return
+    if (quickSendsRef.current.has(req.id)) return
     const baseEnv = environments.find(e => e.id === runEnvId)
     await quickRunOne(req, buildEnvMap(baseEnv?.values))
   }
   // "Run" do cabeçalho do flow: os passos marcados DAQUELE flow, em sequência
-  // (um depende do que o anterior grava, ex. login → token → chamada).
-  // shortcut: sem linhas de dados, iterações, passos de limpeza nem checagem
-  // de variável faltando — só o Run de cima (handleRun) tem isso. Upgrade: se
-  // o usuário pedir essas opções aqui também.
+  // (um depende do que o anterior grava, ex. login → token → chamada), com as
+  // regras do Run de cima: setNextRequest, Stop on failure, limpeza, espera e Retry.
+  // shortcut: sem linhas de dados, iterações nem checagem de variável
+  // faltando — só o Run de cima (handleRun) tem isso. Upgrade: se o usuário
+  // pedir essas opções aqui também.
   // resumeSignal: acorda o loop na hora do Resume/Stop, em vez de ficar
   // sondando (polling) — sem ele, pausar atrasaria o Resume em até o
   // intervalo da sondagem.
-  type FlowControl = { stopped: boolean; paused: boolean; requestId: string | null; resumeSignal: (() => void) | null }
+  type FlowControl = { stopped: boolean; paused: boolean; itemId: string | null; resumeSignal: (() => void) | null }
   const flowControlRef = useRef<Map<string, FlowControl>>(new Map())
   const [runningFlows, setRunningFlows] = useState<Set<string>>(new Set())
   const [pausedFlows, setPausedFlows] = useState<Set<string>>(new Set())
   const handleFlowQuickRun = async (flowId: string, steps: CollectionItem[]) => {
-    if (runningFlows.has(flowId)) return
-    const ctrl: FlowControl = { stopped: false, paused: false, requestId: null, resumeSignal: null }
+    // Um passo dele já no ar (▶ da linha) sairia duas vezes.
+    if (flowControlRef.current.has(flowId) || steps.some(r => quickSendsRef.current.has(r.id))) return
+    const ctrl: FlowControl = { stopped: false, paused: false, itemId: null, resumeSignal: null }
     flowControlRef.current.set(flowId, ctrl)
     setRunningFlows(prev => new Set(prev).add(flowId))
     const baseEnv = environments.find(e => e.id === runEnvId)
     let envMap = buildEnvMap(baseEnv?.values)
-    for (const req of steps) {
+    let jumps = 0
+    const runStep = async (req: CollectionItem) => {
+      ctrl.itemId = req.id
+      const outcome = await quickRunOne(req, envMap)
+      ctrl.itemId = null
+      envMap = outcome.envAfter
+      return outcome
+    }
+    for (let idx = 0; idx < steps.length; idx++) {
       if (ctrl.paused && !ctrl.stopped) await new Promise<void>(resolve => { ctrl.resumeSignal = resolve })
       if (ctrl.stopped) break
-      const outcome = await quickRunOne(req, envMap, ctrl)
-      envMap = outcome.envAfter
+      const req = steps[idx]
+      const outcome = await runStep(req)
+      if (ctrl.stopped) break
       // A mesma regra do Run de cima: falha é da asserção, não do status
       // HTTP cru — um 400 esperado (pm.test) não deve parar o flow.
-      if (ctrl.stopped || outcomeFailed(outcome)) break
+      const failed = options.stopOnFailure && outcomeFailed(outcome)
+      const next = failed ? undefined : outcome.nextRequest
+      let target = idx + 1
+      let jumpError: string | undefined
+      if (next !== undefined) {
+        target = nextRequestTarget(steps, idx, next, () => true, r => r.name)
+        if (++jumps > MAX_NEXT_REQUEST_JUMPS) jumpError = jumpLoopError
+        else if (target === -1) jumpError = jumpTargetError(next)
+      }
+      if (jumpError) {
+        const message = jumpError
+        setQuickResults(prev => {
+          const q = prev[req.id]
+          return !q || q.state === 'running' ? prev : { ...prev, [req.id]: { ...q, outcome: withJumpError(q.outcome, message) } }
+        })
+      }
+      // Encerra o flow (falha ou setNextRequest(null)): dos que faltam, só a
+      // limpeza ("Always run") roda. Um salto pra frente só marca os pulados.
+      const ends = failed || !!jumpError
+      for (let k = idx + 1; k < (ends ? steps.length : target) && !ctrl.stopped; k++) {
+        const skipped = steps[k]
+        if ((ends || next === null) && alwaysRun.has(skipped.id)) await runStep(skipped)
+        else if (!ends) {
+          const outcome: RunItemOutcome = {
+            itemId: skipped.id, status: 'success', responseTime: 0, tests: [], envAfter: envMap,
+            logs: [], variablesSet: [], skipped: true, skipReason: 'setNextRequest',
+          }
+          setQuickResults(prev => ({ ...prev, [skipped.id]: { state: 'success', outcome } }))
+        }
+      }
+      if (ends) break
+      if (target < steps.length) await waitUnless(stepDelays[req.id] ?? delayMs, () => ctrl.stopped)
+      idx = target - 1
     }
+    // Painel fechado (e talvez reaberto) no meio: a tela já não é deste run.
+    if (flowControlRef.current.get(flowId) !== ctrl) return
     flowControlRef.current.delete(flowId)
     setRunningFlows(prev => { const next = new Set(prev); next.delete(flowId); return next })
     setPausedFlows(prev => { if (!prev.has(flowId)) return prev; const next = new Set(prev); next.delete(flowId); return next })
@@ -1021,12 +1096,15 @@ export function CollectionRunnerPanel({
     ctrl.paused = false
     ctrl.resumeSignal?.()
     ctrl.resumeSignal = null
-    if (ctrl.requestId) invoke('cancel_http_request', { requestId: ctrl.requestId }).catch(() => {})
+    if (ctrl.itemId) stopQuickSend(ctrl.itemId)
     setPausedFlows(prev => { if (!prev.has(flowId)) return prev; const next = new Set(prev); next.delete(flowId); return next })
   }
   // Linha rodando sozinha (reexecução de um passo), fora do laço do run.
   const [stepRunningId, setStepRunningId] = useState<string | null>(null)
-  const busy = running || stepRunningId !== null
+  // Inclui os envios avulsos (▶ e Run do flow): o Run de cima mandaria os
+  // mesmos passos de novo, com dois laços gravando no mesmo environment.
+  const busy = running || stepRunningId !== null || runningFlows.size > 0 ||
+    Object.values(quickResults).some(q => q.state === 'running')
   // "Stop send" do passo que roda sozinho (fora do laço do run, que tem o
   // próprio stopRef): o pedido de parar e o id do envio no ar.
   const stepStopRef = useRef(false)
@@ -1247,7 +1325,7 @@ export function CollectionRunnerPanel({
     const stored = await loadLastRun(item.id)
     if (!stored) return
     const base = await loadCompareBase(item.id, stored.finishedAt)
-    if (runContextRef.current && !runContextRef.current.finished) return
+    if ((runContextRef.current && !runContextRef.current.finished) || quickBusyNow()) return
     leaveCompare()
     runContextRef.current = null
     runStartEnvRef.current = null
@@ -1338,7 +1416,8 @@ export function CollectionRunnerPanel({
           // Era um "Run again in…"? Volta com o run de referência — junto, pra
           // tela não mostrar por um instante o environment errado.
           const base = await loadCompareBase(item.id, stored.finishedAt)
-          if (cancelled || runContextRef.current) return
+          // Com um ▶ ou Run de flow já no ar, trocar a lista esconderia o Stop dele.
+          if (cancelled || runContextRef.current || quickBusyNow()) return
           showStoredRun(stored, base)
         })
         .catch(e => console.log('Could not restore the last run:', e))
@@ -1362,6 +1441,17 @@ export function CollectionRunnerPanel({
       // Um passo enviado sozinho também para: senão seguia no ar e gravava
       // no environment com o painel já fechado.
       if (stepRequestIdRef.current) handleStopStep()
+      // Idem pros ▶ e pros Run de flow. Tirar dos refs é o que faz o
+      // resultado atrasado ser ignorado.
+      if (quickBusyNow()) {
+        for (const flowId of flowControlRef.current.keys()) stopFlowQuickRun(flowId)
+        for (const itemId of quickSendsRef.current.keys()) stopQuickSend(itemId)
+        flowControlRef.current.clear()
+        quickSendsRef.current.clear()
+        setRunningFlows(new Set())
+        setPausedFlows(new Set())
+        setQuickResults(prev => Object.fromEntries(Object.entries(prev).filter(([, q]) => q.state !== 'running')))
+      }
       // Desliga o laço antigo de vez: ele confere se o run ainda é o da tela
       // (a reabertura zera o stopRef).
       runContextRef.current = null
@@ -1540,6 +1630,7 @@ export function CollectionRunnerPanel({
     envMap: Record<string, string>,
     extra: Partial<RunEntry> = {}
   ): Promise<{ done: RunEntry; envMap: Record<string, string>; cancelled: boolean }> => {
+    extra = { ...extra, ...earlierPasses(ctx.finalized.get(entry.id)) }
     setEntries(prev => prev.map(e => (e.id === entry.id ? { ...e, ...extra, state: 'running' } : e)))
     // A request de agora (editada no Pause, por exemplo); a cópia do Run só
     // quando ela saiu da pasta no meio.
@@ -1662,7 +1753,9 @@ export function CollectionRunnerPanel({
     let jumpsIteration: number | undefined
     // De qual linha (iteração) é o envMap. Resume / Run from here no meio de
     // uma linha: o envMap que chega já é dela (o do passo anterior).
-    let envIteration: number | undefined = startIdx > 0 ? runEntries[startIdx - 1].iteration : undefined
+    // O Resume traz a dela: num salto de volta ao 1º passo (polling), o passo
+    // anterior na lista é de outra linha, ou nem existe.
+    let envIteration: number | undefined = ctx.envIteration ?? (startIdx > 0 ? runEntries[startIdx - 1].iteration : undefined)
 
     setRunning(true)
     setPaused(false)
@@ -1684,6 +1777,7 @@ export function CollectionRunnerPanel({
       // exato (índice + environment já atualizado) pro Resume continuar daqui.
       if (pauseRef.current) {
         ctx.envMap = envMap
+        ctx.envIteration = envIteration
         const savedEnv = ctx.envId ? environmentsRef.current.find(e => e.id === ctx.envId) : undefined
         // A foto do salvo, com o que o run mandou gravar por cima: a
         // gravação do último passo ainda não chegou em `environments` (ver
@@ -1813,6 +1907,7 @@ export function CollectionRunnerPanel({
         const flowName = multiFlowRun ? ctx.flowGroups.get(entry.itemId)?.name : undefined
         const label = `${flowName ? `${flowName} / ` : ''}${entry.name}${jumpError ? ` (${jumpError})` : ''}`
         setStoppedOnFailure(prev => [...(prev ?? []), label])
+        setStoppedEntireRun(!!ctx.options.stopAllOnFailure)
         let j = idx + 1
         for (; j < runEntries.length && sameUnit(runEntries[j], entry); j++) {
           if (stopRef.current) break
@@ -1856,6 +1951,7 @@ export function CollectionRunnerPanel({
           }
           const jumped: RunEntry = {
             ...runEntries[k],
+            ...earlierPasses(ctx.finalized.get(runEntries[k].id)),
             state: 'success',
             outcome: {
               itemId: runEntries[k].itemId, status: 'success', responseTime: 0, tests: [], envAfter: envMap,
@@ -2347,10 +2443,7 @@ export function CollectionRunnerPanel({
           shouldStop: () => stepStopRef.current,
           retryPut: options.retryPut,
           // Em fatias: o "Stop send" no meio da espera vale na hora.
-          wait: async ms => {
-            const until = Date.now() + ms
-            while (!stepStopRef.current && Date.now() < until) await new Promise(res => setTimeout(res, Math.min(100, until - Date.now())))
-          },
+          wait: ms => waitUnless(ms, () => stepStopRef.current),
         }
       )
     } catch (e) {
@@ -2378,7 +2471,7 @@ export function CollectionRunnerPanel({
     }
 
     // resent: o horário deste envio não é do run (ver buildWaterfall).
-    const done: RunEntry = { ...entry, state: outcome.status, outcome, startedAt, finishedAt, environmentId: envId, resent: true }
+    const done: RunEntry = { ...entry, earlier: undefined, state: outcome.status, outcome, startedAt, finishedAt, environmentId: envId, resent: true }
     setEntries(prev => prev.map(e => (e.id === entryId ? done : e)))
     if (envId && !isolatedRun) patchEnvironmentVariables(envId, envMap, outcome.envAfter)
     else if (envId) saveTokenStepVariables(envId, reqItem, envMap, outcome)
@@ -2623,9 +2716,9 @@ export function CollectionRunnerPanel({
   // reaproveitado é de um render antigo, e a função que ele capturou também
   // seria — rodaria com o environment e os resultados de antes.
   const [rowCache] = useState(() => new Map<string, { deps: unknown[]; element: React.ReactNode }>())
-  const rowActions = useRef({ toggle: toggleExpanded, runFrom: handleRunFrom, remove: removeStep, color: chooseColor })
+  const rowActions = useRef({ toggle: toggleExpanded, runFrom: handleRunFrom, remove: removeStep, color: chooseColor, quickRun: handleQuickRun, flowRun: handleFlowQuickRun })
   useLayoutEffect(() => {
-    rowActions.current = { toggle: toggleExpanded, runFrom: handleRunFrom, remove: removeStep, color: chooseColor }
+    rowActions.current = { toggle: toggleExpanded, runFrom: handleRunFrom, remove: removeStep, color: chooseColor, quickRun: handleQuickRun, flowRun: handleFlowQuickRun }
   })
   useEffect(() => {
     rowCache.clear()
@@ -2932,7 +3025,7 @@ export function CollectionRunnerPanel({
             setDetailId(null)
             return
           }
-          if (inField || menuOpen || running || paused || stepRunningId !== null) e.preventDefault()
+          if (inField || menuOpen || busy || paused) e.preventDefault()
         }}
         onKeyDown={handleRunnerKeyDown}
         // minWidth: o tamanho guardado no checklist pode ser estreito demais
@@ -3567,7 +3660,9 @@ export function CollectionRunnerPanel({
                     const cleanupRan = entries.some(e => e.cleanup)
                     // Falha num passo solto na raiz (fora dos flows) para tudo.
                     const stoppedAtRoot = entries.some(e => hasFailureReason(e) && !flowGroups.get(e.itemId))
-                    const others = multiFlow && !stoppedAtRoot
+                    const others = stoppedEntireRun
+                      ? 'the rest stayed pending'
+                      : multiFlow && !stoppedAtRoot
                       ? 'the other flows continued'
                       : entries.some(e => e.rowIndex !== undefined)
                         ? 'the next rows continued'
@@ -3676,12 +3771,12 @@ export function CollectionRunnerPanel({
                       // limpeza e Run do flow — sem entrar aqui, a linha em
                       // cache não redesenhava ao marcar/desmarcar. O cabeçalho
                       // do flow (nesta linha, se for a primeira dele) depende
-                      // da marcação de TODOS os passos do flow, não só desta.
+                      // da marcação e do envio de TODOS os passos do flow, não só desta.
                       checked[entry.itemId], stepDelays[entry.itemId], alwaysRun.has(entry.itemId),
                       flow ? runningFlows.has(flow.id) : false,
                       flow ? pausedFlows.has(flow.id) : false,
                       showFlowHeader && flow
-                        ? requests.filter(r => flowGroups.get(r.id)?.id === flow.id).map(r => (checked[r.id] ? 1 : 0)).join('')
+                        ? requests.filter(r => flowGroups.get(r.id)?.id === flow.id).map(r => `${checked[r.id] ? 1 : 0}${quickResults[r.id]?.state ?? ''}`).join()
                         : null,
                     ]
                     const cachedRow = isExpanded ? undefined : rowCache.get(entry.id)
@@ -3725,6 +3820,7 @@ export function CollectionRunnerPanel({
                     // individual) no lugar de Run from here.
                     const isPreview = entries.length === 0
                     const flowSteps = isPreview && flow ? requests.filter(r => runsHere(r) && flowGroups.get(r.id)?.id === flow.id) : []
+                    const flowSending = flowSteps.some(r => quickResults[r.id]?.state === 'running')
                     const flowChecked = flowSteps.filter(r => checked[r.id]).length
                     const stepDelay = stepDelays[entry.itemId]
                     const scriptableRequest = source?.request
@@ -3858,10 +3954,10 @@ export function CollectionRunnerPanel({
                               <button
                                 type="button"
                                 title="Run only this flow now"
-                                disabled={flowChecked === 0}
-                                onClick={() => void handleFlowQuickRun(flow.id, flowSteps.filter(r => checked[r.id]))}
+                                disabled={flowChecked === 0 || flowSending}
+                                onClick={() => void rowActions.current.flowRun(flow.id, flowSteps.filter(r => checked[r.id]))}
                                 className={`shrink-0 flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#f26b3a] opacity-0 hover:bg-pm-hover group-hover:opacity-100 ${
-                                  flowChecked === 0 ? 'cursor-not-allowed !opacity-40' : 'cursor-pointer'
+                                  flowChecked === 0 || flowSending ? 'cursor-not-allowed !opacity-40' : 'cursor-pointer'
                                 }`}
                               >
                                 <Play size={10} /> Run
@@ -4064,6 +4160,14 @@ export function CollectionRunnerPanel({
                               <RotateCw size={9} /> {entry.outcome!.attempts} tries
                             </span>
                           )}
+                          {entry.earlier && (
+                            <span
+                              title="Ran more than once in this run (setNextRequest); the row shows the last pass"
+                              className="px-1.5 py-0 rounded text-[10px] font-bold bg-amber-500/15 text-amber-400 shrink-0"
+                            >
+                              {passesLabel(entry)}
+                            </span>
+                          )}
                           {entry.outcome?.skipped && (
                             <span
                               title={
@@ -4208,10 +4312,21 @@ export function CollectionRunnerPanel({
                           )}
                           {/* Antes de rodar: manda só esta request agora, com o
                               environment de agora — sem esperar o Run completo. */}
-                          {isPreview && source && runsHere(source) && (
+                          {isPreview && source && runsHere(source) && entry.state === 'running' && !(flow && runningFlows.has(flow.id)) && (
                             <button
-                              onClick={e => { e.stopPropagation(); void handleQuickRun(source) }}
-                              disabled={entry.state === 'running'}
+                              onClick={e => { e.stopPropagation(); stopQuickSend(entry.itemId) }}
+                              aria-label={`Stop ${entry.name}`}
+                              title="Stop this request — cancels the send in the air"
+                              className="shrink-0 text-[#ff7b7b] cursor-pointer"
+                            >
+                              <Square size={12} />
+                            </button>
+                          )}
+                          {isPreview && source && runsHere(source) && entry.state !== 'running' && (
+                            <button
+                              onClick={e => { e.stopPropagation(); void rowActions.current.quickRun(source) }}
+                              // Com o flow rodando, ele mesmo vai mandar (ou já mandou) este passo.
+                              disabled={!!flow && runningFlows.has(flow.id)}
                               title="Run only this request now, with the current environment"
                               className="shrink-0 opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-[#f26b3a] transition-opacity cursor-pointer disabled:cursor-not-allowed"
                             >

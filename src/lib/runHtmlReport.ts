@@ -1,5 +1,6 @@
 import type { RunEntry } from '@/components/CollectionRunner/runCollectionRequest';
 import { buildWaterfall, durationLabel, formatDuration } from '@/components/CollectionRunner/runWaterfall';
+import { passesLabel } from '@/components/CollectionRunner/runVerdict';
 import { makeRunRedactor } from './runRedaction';
 import { docSummary } from './docsPrompt';
 import { prettyJsonText } from './prettyJson';
@@ -84,7 +85,7 @@ export function buildRunHtmlReport(input: RunHtmlInput): string {
     <span class="m">${esc(e.method ?? '')}</span>
     <span class="name">${esc(prefix)}${esc(e.name)}${esc(suffix)}</span>
     <span class="st">${esc(status)}</span>
-    <span class="t">${o ? esc(formatDuration(o.responseTime)) : ''}${(o?.attempts ?? 1) > 1 ? ` · ${o!.attempts} tries` : ''}</span>
+    <span class="t">${o ? esc(formatDuration(o.responseTime)) : ''}${(o?.attempts ?? 1) > 1 ? ` · ${o!.attempts} tries` : ''}${e.earlier ? ` · ${passesLabel(e)}` : ''}</span>
   </header>
   ${(() => {
     const doc = docSummary(input.descriptionOf?.(e.itemId));

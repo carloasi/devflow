@@ -31,6 +31,9 @@ export interface RequestParts {
   body: string;
 }
 
+/** Partes remontadas. Body undefined: não deu pra montar com aquele env (GraphQL com variables inválido). */
+export type RebuiltParts = Omit<RequestParts, 'body'> & { body: string | undefined };
+
 function mergeHeaders(
   before: Record<string, string>,
   after: Record<string, string>,
@@ -60,7 +63,7 @@ function withFixedDynamics(env: Record<string, string>): Record<string, string> 
 /** As partes com o env novo; o que nenhuma variável alterada tocou fica igual a `before`. */
 function rebuildKeepingSeen(
   before: RequestParts,
-  rebuild: (env: Record<string, string>) => RequestParts,
+  rebuild: (env: Record<string, string>) => RebuiltParts,
   envBefore: Record<string, string>,
   env: Record<string, string>
 ): RequestParts {
@@ -75,7 +78,8 @@ function rebuildKeepingSeen(
         key in before.headers && old.headers[key] === now.headers[key] ? before.headers[key] : value,
       ])
     ),
-    body: old.body === now.body ? before.body : rebuilt.body,
+    // Sem como montar, fica o de antes do script; url e headers seguem com o env novo.
+    body: rebuilt.body === undefined || old.body === now.body ? before.body : rebuilt.body,
   };
 }
 
@@ -85,7 +89,7 @@ export function resolveAfterPreRequest(options: {
   // O que o script devolveu em pm.request (pode faltar).
   after: Partial<RequestParts> | undefined;
   // Recalcula as partes a partir dos templates da request com um env.
-  rebuild: (env: Record<string, string>) => RequestParts;
+  rebuild: (env: Record<string, string>) => RebuiltParts;
   env: Record<string, string>;
   // O env com que `before` foi montado.
   envBefore: Record<string, string>;
@@ -94,18 +98,7 @@ export function resolveAfterPreRequest(options: {
   const { before, after, env, resolve } = options;
 
   let rebuilt: RequestParts | null = null;
-  const fresh = () => {
-    if (!rebuilt) {
-      try {
-        rebuilt = rebuildKeepingSeen(before, options.rebuild, options.envBefore, env);
-      } catch {
-        // Ex.: variables do GraphQL viraram JSON inválido com o env novo —
-        // fica o que já tinha sido montado antes do script.
-        rebuilt = before;
-      }
-    }
-    return rebuilt;
-  };
+  const fresh = () => (rebuilt ??= rebuildKeepingSeen(before, options.rebuild, options.envBefore, env));
 
   const url = after?.url && after.url !== before.url ? resolve(after.url, env) : fresh().url;
 

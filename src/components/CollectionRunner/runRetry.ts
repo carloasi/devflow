@@ -42,17 +42,35 @@ export function retryDelayMs(o: RunItemOutcome, attempt: number, now = Date.now(
 // foi recusada, o host não é alcançável.
 const NOT_SENT = /dns|failed to lookup|refused|unreachable|error trying to connect|tcp connect/i;
 const UNSAFE_TO_REPEAT = new Set(['POST', 'PATCH']);
+// Tempo esgotado, nas mensagens do lib.rs: pode ter sido esperando a resposta.
+// (A de sem limite configurado cita "DNS" só como palpite.) E a resposta que
+// caiu no meio: o serviço já tinha respondido, seja qual for a causa.
+const MAY_HAVE_ARRIVED = /^((Connection|Request) timed out|Could not read the response body)/i;
+
+/**
+ * A mensagem sem a URL, que o lib.rs inclui: um POST em /payments/refused ou
+ * num host com "dns" parecia não ter saído, e um GET em /cancel, cancelado.
+ * shortcut: um POST redirecionado para um host fora do ar ainda parece não ter
+ * saído; se acontecer, o lib.rs precisa informar o redirecionamento.
+ */
+function messageWithoutUrl(o: RunItemOutcome): string {
+  const message = o.errorMessage ?? '';
+  // A enviada primeiro: pode ter espaço ou não ter http://.
+  return (o.resolvedUrl ? message.split(o.resolvedUrl).join('') : message).replace(/https?:\/\/[^\s"]+/gi, '');
+}
 
 export function isTransientFailure(o: RunItemOutcome, retryPut = true): boolean {
   // Passo de token: refazer o login pode abrir a janela da Microsoft de novo
   // a cada tentativa. A falha aparece uma vez, com o motivo.
   if (o.tokenStep) return false;
-  const message = o.errorMessage ?? '';
+  const message = messageWithoutUrl(o);
   const method = (o.sentMethod ?? '').toUpperCase();
   // PUT só quando a pessoa deixou (Retry → "PUT too"): há API que cria com PUT.
   const unsafe = UNSAFE_TO_REPEAT.has(method) || (!retryPut && method === 'PUT');
   if (o.status === 'error') {
-    if (/cancel/i.test(message)) return false;
+    // Só no começo: o Windows em português descreve a conexão derrubada (10054)
+    // como "Foi forçado o cancelamento de uma conexão…", e ela não era refeita.
+    if (/^(Request )?cancelled/i.test(message)) return false;
     // Erro de script é do script, não da rede — mesmo quando a mensagem tem
     // "connection", "reset" ou "timeout" ("x.reset is not a function"). Antes
     // o passo rodava de novo até 3 vezes, repetindo um pm.sendRequest do
@@ -62,7 +80,7 @@ export function isTransientFailure(o: RunItemOutcome, retryPut = true): boolean 
     // "timed out" num erro de conexão (o connect estourou o tempo) também é
     // "não saiu" — mas um timeout esperando a RESPOSTA não é, e as mensagens
     // se misturam; num POST, só o que é claramente "não conectou" conta.
-    return unsafe ? NOT_SENT.test(message) : NETWORK_ERROR.test(message);
+    return unsafe ? NOT_SENT.test(message) && !MAY_HAVE_ARRIVED.test(message) : NETWORK_ERROR.test(message);
   }
   // O status que os próprios testes esperavam (um cenário de limite de
   // requisições, ou de serviço fora) não é falha: refazer trocaria o resultado.

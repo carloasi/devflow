@@ -62,6 +62,32 @@ export function hasFailureReason(entry: RunEntry): boolean {
 }
 
 /**
+ * As voltas que o passo já deu antes desta (setNextRequest em laço). Cada volta
+ * substitui a anterior na lista: sem a conta, uma falha no meio do polling sumia.
+ */
+export function earlierPasses(previous: RunEntry | undefined): Pick<RunEntry, 'earlier'> {
+  // Reenviada à mão (Send) com o run pausado: não é uma volta do laço.
+  if (!previous?.outcome || previous.resent) return {};
+  // Pulado não foi enviado: não é uma volta.
+  if (previous.outcome.skipped) return previous.earlier ? { earlier: previous.earlier } : {};
+  return {
+    earlier: {
+      passes: (previous.earlier?.passes ?? 0) + 1,
+      failed: (previous.earlier?.failed ?? 0) + (hasFailureReason(previous) ? 1 : 0),
+    },
+  };
+}
+
+/** "×3 · 2 failed", contando a volta atual; vazio quando o passo rodou uma vez só. */
+export function passesLabel(entry: RunEntry): string {
+  if (!entry.earlier) return '';
+  const passes = entry.earlier.passes + (entry.outcome && !entry.outcome.skipped ? 1 : 0);
+  // Rodando, o resultado na linha ainda é o da volta anterior, já contada.
+  const failed = entry.earlier.failed + (entry.state !== 'running' && hasFailureReason(entry) ? 1 : 0);
+  return `×${passes}${failed > 0 ? ` · ${failed} failed` : ''}`;
+}
+
+/**
  * Texto completo (multi-linha) do motivo da falha.
  *
  * `includeBody` existe porque os dois usos querem coisas diferentes: o

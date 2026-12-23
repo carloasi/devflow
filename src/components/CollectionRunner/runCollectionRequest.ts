@@ -7,7 +7,8 @@ import { sanitizeJsonBodyForSend } from '@/lib/sanitizeJsonBody';
 import { buildRequestHeaders, requestHasBody } from '@/lib/defaultHeaders';
 import { resolveAfterPreRequest } from '@/lib/preRequestResolution';
 import { resolveVariables } from '@/lib/resolveVariables';
-import { buildGraphQLRequestBody } from '@/lib/graphqlBody';
+import { outcomeFailed } from './runVerdict';
+import { tryBuildGraphQLRequestBody } from '@/lib/graphqlBody';
 import { buildRequestUrl } from '@/components/helper/buildFinalUrl';
 import { requestVariableUses, templateNames } from '@/lib/missingVariables';
 import { applyBodyOverride } from './payloadOverride';
@@ -190,6 +191,8 @@ export interface RunEntry {
   environmentId?: string | null;
   /** Reenviado sozinho (Send) depois do run: o horário dele não é do run. */
   resent?: boolean;
+  /** Voltas anteriores deste passo no mesmo run (setNextRequest em laço). */
+  earlier?: { passes: number; failed: number };
 }
 
 const RESPONSE_SNIPPET_MAX = 2000;
@@ -296,8 +299,7 @@ async function runTokenStep(
     );
   }
 
-  const resolve = (text: string) =>
-    text.replace(/\{\{(.*?)\}\}/g, (_, key) => envMap[String(key).trim()] ?? `{{${String(key).trim()}}}`);
+  const resolve = (text: string) => replaceWithEnv(text, envMap);
   const { config, missing } = readOAuth2Config(item.request!.auth, resolve);
   if (missing.length > 0) {
     return fail(`Missing OAuth 2.0 settings: ${missing.join(', ')}.`);
@@ -306,7 +308,7 @@ async function runTokenStep(
   const current = envMap[variable];
   if (current) {
     const info = describeToken(current);
-    if (info.readable && (info.expiresInSeconds ?? 0) > minValiditySeconds) {
+    if ((info.expiresInSeconds ?? 0) > minValiditySeconds) {
       return {
         ...base,
         status: 'success',
@@ -438,19 +440,20 @@ export async function runCollectionRequest(
   // GraphQL: o editor guarda {query, variables em TEXTO}; na rede vai como no
   // Send, com variables virando objeto (ver lib/graphqlBody). Antes ia o texto
   // guardado, e o servidor recusava a request que no Send passava.
-  const buildBody = (env: Record<string, string>) =>
+  // undefined: variables com JSON inválido naquele environment.
+  const buildBody = (env: Record<string, string>): string | undefined =>
     !requestHasBody(req.bodyType, req.body)
       ? ''
       : req.bodyType === 'graphql'
-        ? buildGraphQLRequestBody(req.body!, env)
+        ? tryBuildGraphQLRequestBody(req.body!, env)
         : sanitizeJsonBodyForSend(replaceWithEnv(req.body!, env));
-  let finalBody = '';
-  let bodyError: string | undefined;
-  try {
-    finalBody = buildBody(currentEnv);
-  } catch (e) {
-    bodyError = (e as Error)?.message ?? String(e);
-  }
+  const builtBody = buildBody(currentEnv);
+  const bodyError = builtBody === undefined ? 'GraphQL Variables contains invalid JSON.' : undefined;
+  // Sem como montar (ex.: {{variavel}} que o Pre-request ainda vai gravar), o
+  // script recebe o texto cru, com o que já dá resolvido, pra poder
+  // inspecionar ou corrigir o que falta.
+  const bodyForScript = builtBody ?? replaceWithEnv(req.body!, currentEnv);
+  let finalBody = bodyForScript;
 
   // pm.test do Pre-request também conta: antes só os do Post-response
   // entravam no resultado, e um teste que falhava no Pre-request (ex. "o
@@ -479,30 +482,28 @@ export async function runCollectionRequest(
     usedVariables, usedValues: valuesUsed(currentEnv),
   });
   if (bodyError && !req.scripts?.preRequest?.trim()) return bodyErrorOutcome(bodyError, []);
+  // Stop fora do envio (script rodando, aprovação da URL): o cancelamento do
+  // Rust só alcança uma request já no ar. Nada do passo vale, nem o que o
+  // Pre-request gravou.
+  const cancelledOutcome = (): RunItemOutcome => ({
+    ...bodyErrorOutcome(REQUEST_CANCELLED, []), envAfter: envMap, variablesSet: [],
+  });
   // pm.execution.setNextRequest: vale no Pre-request também (como no
   // Postman); o do Post-response, quando houver, manda.
   let nextRequest: string | null | undefined;
   if (req.scripts?.preRequest?.trim()) {
     try {
-      // `passedToScript.body` segue vazio quando a montagem falhou: é esse
-      // "vazio" que sinaliza mais abaixo (resolveAfterPreRequest e o retry
-      // logo após) que o body ainda precisa ser remontado com o env novo.
       const passedToScript = { url: finalUrl, headers: finalHeaders, body: finalBody };
       const envBefore = currentEnv;
-      // Só o que o SCRIPT recebe em pm.request.body.raw é diferente: quando a
-      // montagem falhou (ex.: JSON com {{variavel}} que este mesmo script vai
-      // gravar), ele não pode ver vazio — precisa do texto cru, com as
-      // variáveis já resolvidas onde dá, pra poder inspecionar ou corrigir o
-      // que falta.
-      const bodyForScript = bodyError && requestHasBody(req.bodyType, req.body) ? replaceWithEnv(req.body!, currentEnv) : finalBody;
       const preResult = await invoke<ScriptContext>('execute_script_backend', {
         script: req.scripts.preRequest,
         context: {
           env: currentEnv,
           response: null,
-          request: { method: finalMethod, ...passedToScript, body: bodyForScript },
+          request: { method: finalMethod, ...passedToScript },
         },
       });
+      if (options.signal?.aborted) return cancelledOutcome();
       if (preResult?.env) currentEnv = preResult.env;
       if (preResult?.tests?.length) preTests = preResult.tests.map(t => ({ ...t, phase: 'pre-request' as const }));
       // pm.execution.skipRequest(): não envia — e o que o script gravou vale
@@ -583,14 +584,8 @@ export async function runCollectionRequest(
     }
   }
 
-  if (bodyError) {
-    try {
-      // O script pode ter trocado o body (pm.request.body): aí vale o dele.
-      finalBody = finalBody || buildBody(currentEnv);
-    } catch (e) {
-      return bodyErrorOutcome((e as Error)?.message ?? String(e), preTests);
-    }
-  }
+  // Nem o script trocou o body, nem o que ele gravou o tornou válido.
+  if (bodyError && finalBody === bodyForScript) return bodyErrorOutcome(bodyError, preTests);
 
   // O environment com que a request sai: o Post-response ainda vai mexer nele.
   const sentEnv = currentEnv;
@@ -615,6 +610,7 @@ export async function runCollectionRequest(
       };
     }
   }
+  if (options.signal?.aborted) return cancelledOutcome();
   const reqStart = performance.now();
   let result: DataResponse;
   try {
@@ -626,7 +622,8 @@ export async function runCollectionRequest(
     });
   } catch (err: any) {
     const msg = typeof err === 'string' ? err : err?.message || 'Failed to fetch';
-    recordNetlog({
+    // Stop não é falha da API (o Send também não registra).
+    if (msg !== REQUEST_CANCELLED) recordNetlog({
       itemId: item.id, name: item.name, method: finalMethod, url: finalUrl,
       status: 'ERR', failed: true, timeMs: Math.round(performance.now() - reqStart),
     });
@@ -651,10 +648,6 @@ export async function runCollectionRequest(
     };
   }
   const responseTime = Math.round(performance.now() - reqStart);
-  recordNetlog({
-    itemId: item.id, name: item.name, method: finalMethod, url: finalUrl,
-    status: String(result.status), failed: result.status >= 400, timeMs: responseTime,
-  });
   const isBinary = (result as any)?.is_binary === true || (result as any)?.isBinary === true;
 
   const responseBody = (() => {
@@ -696,7 +689,7 @@ export async function runCollectionRequest(
   const binaryBody = isBinary ? binarySummary(responseBody, result.headers) : undefined;
   const shownBody = binaryBody ? describeBinary(binaryBody) : responseBody;
 
-  return {
+  const outcome: RunItemOutcome = {
     itemId: item.id,
     status: 'success',
     httpStatus: result.status,
@@ -725,6 +718,12 @@ export async function runCollectionRequest(
     variablesSet,
     ...(nextRequest !== undefined ? { nextRequest } : {}),
   };
+  // Depois dos testes: um 4xx que eles esperavam não é falha.
+  recordNetlog({
+    itemId: item.id, name: item.name, method: finalMethod, url: finalUrl,
+    status: String(result.status), failed: result.status >= 400 && outcomeFailed(outcome), timeMs: responseTime,
+  });
+  return outcome;
 }
 
 /** Tamanho de verdade (o base64 tem 4/3 disso) e o tipo, dos headers. */

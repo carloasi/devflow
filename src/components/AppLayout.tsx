@@ -67,7 +67,7 @@ import { sanitizeJsonBodyForSend } from '@/lib/sanitizeJsonBody';
 import { buildRequestHeaders, requestHasBody } from '@/lib/defaultHeaders';
 import { resolveAfterPreRequest } from '@/lib/preRequestResolution';
 import { resolveVariables } from '@/lib/resolveVariables';
-import { buildGraphQLRequestBody } from '@/lib/graphqlBody';
+import { buildGraphQLRequestBody, tryBuildGraphQLRequestBody } from '@/lib/graphqlBody';
 import { ExampleResponseEditor } from './ExampleResponseEditor';
 import { statusText } from '@/lib/httpStatus';
 import { responseFile } from '@/lib/responseFile';
@@ -3496,7 +3496,7 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
       url: replaceWithEnv(resolvedUrl, env),
       headers: buildFinalHeaders(tab, env),
       body: tab.bodyType === 'graphql'
-        ? buildGraphQLRequestBody(tab.requestBodyValue || '', env)
+        ? tryBuildGraphQLRequestBody(tab.requestBodyValue || '', env)
         : tab.bodyType !== 'none'
           ? sanitizeJsonBodyForSend(replaceWithEnv(tab.requestBodyValue || '', env))
           : '',

@@ -22,6 +22,7 @@ import { appendLoadTestHistory, loadLoadTestHistory, scrubSummaryTexts, withoutE
 import { LoadTestConfig, LoadTestSnapshot } from '@/components/LoadTest/types';
 import {
   flattenRequests,
+  replaceWithEnv,
   runCollectionRequest,
   RunItemOutcome,
   type RunEntry,
@@ -2522,7 +2523,7 @@ async function runTool(
         );
       }
       const envMap = envMapOf(env);
-      const resolve = (text: string) => text.replace(/\{\{(.*?)\}\}/g, (_, key) => envMap[key.trim()] ?? `{{${key.trim()}}}`);
+      const resolve = (text: string) => replaceWithEnv(text, envMap);
 
       const { config, accessTokenField, missing } = readOAuth2Config(item.request.auth, resolve);
       if (missing.length > 0) {
@@ -2542,7 +2543,7 @@ async function runTool(
       const current = envMap[variable];
       if (current && !args?.forceNew) {
         const info = describeToken(current);
-        if (info.readable && (info.expiresInSeconds ?? 0) > minValidity) {
+        if ((info.expiresInSeconds ?? 0) > minValidity) {
           return { status: 'reused', variable, environment: env.name, ...tokenInfoForAgent(info) };
         }
       }
@@ -2781,13 +2782,19 @@ async function runTool(
         ranIds.add(req.id);
         return outcome;
       };
+      const cancelledByClient = 'Cancelled by the client (notifications/cancelled) — the next steps did not run, cleanup steps included.';
       const runCleanup = async (req: CollectionItem) => {
+        // Cancelado: nem a limpeza sai, como no Stop da tela.
+        if (ctx.signal?.aborted) {
+          stopped = cancelledByClient;
+          return;
+        }
         cleanupOutcomes.push({ name: req.name, outcome: await runStep(req, true) });
       };
       for (let index = 0; index < requests.length; index++) {
         // O cliente cancelou (notifications/cancelled): não começa o próximo passo.
         if (ctx.signal?.aborted) {
-          stopped = 'Cancelled by the client (notifications/cancelled) — the next steps did not run.';
+          stopped = cancelledByClient;
           break;
         }
         const req = requests[index];
@@ -2825,7 +2832,7 @@ async function runTool(
             index = end - 1;
             continue;
           }
-          if (jumpError) stopped = jumpError;
+          if (jumpError) stopped ??= jumpError;
           break;
         }
         if (next !== undefined) {

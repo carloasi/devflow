@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { trimRunForStorage, DEFAULT_TRIM_LIMITS, type StoredRun, type TrimLimits } from './runHistory';
+import { trimRunForStorage, unpackEnv, DEFAULT_TRIM_LIMITS, type StoredRun, type TrimLimits } from './runHistory';
 import type { RunEntry } from './runCollectionRequest';
 
 function entry(id: string, body?: string, fullBody?: string): RunEntry {
@@ -102,6 +102,42 @@ describe('trimRunForStorage', () => {
       // Mantém o começo: o Runner roda um fluxo em ordem.
       expect(trimmed.entries[0].id).toBe('0');
     });
+  });
+
+  describe('environment repetido em cada passo', () => {
+    // Uma variável grande que não muda, uma que muda sempre, uma que some no meio.
+    const long = (n: number) =>
+      run(Array.from({ length: n }, (_, i): RunEntry => {
+        const e = entry(String(i), 'ok', 'corpo');
+        const envAfter: Record<string, string> = { big: 'k'.repeat(20_000), step: String(i), ...(i < 5 ? { token: 't' } : {}) };
+        return { ...e, outcome: { ...e.outcome!, envAfter } };
+      }).concat({ ...entry('fim'), state: 'pending', outcome: undefined }));
+
+    it('1000 passos com 20 KB cada: volta igual, com todas as linhas e os corpos', () => {
+      const original = long(1000);
+      const stored = trimRunForStorage(original);
+      expect(JSON.stringify(stored).length).toBeLessThan(2_000_000);
+      expect(stored.truncated).toBeUndefined();
+      // Pelo JSON, como no arquivo.
+      expect(unpackEnv(JSON.parse(JSON.stringify(stored)))).toEqual(JSON.parse(JSON.stringify(original)));
+    });
+
+    it('run que já cabia, e o de versões antigas, voltam como estão', () => {
+      const small = long(3);
+      expect(unpackEnv(trimRunForStorage(small))).toEqual(small);
+    });
+  });
+
+  it('logs e corpo enviado caem antes das linhas', () => {
+    const entries = Array.from({ length: 6 }, (_, i) => {
+      const e = entry(String(i));
+      return { ...e, outcome: { ...e.outcome!, sentBody: 's'.repeat(500), logs: [{ level: 'log', message: 'm'.repeat(500), phase: 'pre-request' as const }] } };
+    }) as RunEntry[];
+    const trimmed = trimRunForStorage(run(entries), tiny);
+    expect(trimmed.entries).toHaveLength(6);
+    expect(trimmed.truncated).toBeUndefined();
+    expect(trimmed.entries[0].outcome?.logs).toEqual([]);
+    expect(trimmed.entries[0].outcome?.sentBody).toBeUndefined();
   });
 
   it('não altera o run recebido', () => {

@@ -1841,6 +1841,75 @@ describe('Runner: setNextRequest com vários flows e limpeza; Resume com tabela 
   });
 });
 
+describe('Runner: laço com setNextRequest e "Stop entire run"', () => {
+  const settle = async () => { for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); }); };
+  /** O Order volta a si mesmo nas primeiras `turns` voltas, com o status dado. */
+  const polling = (turns: number, status: number) => {
+    let n = 0;
+    extraOf = {};
+    Object.defineProperty(extraOf, 'Order', {
+      enumerable: true,
+      get: () => (++n <= turns ? { httpStatus: status, nextRequest: 'Order' } : {}),
+    });
+  };
+
+  it('a linha conta as voltas e as que falharam', async () => {
+    localStorage.setItem('devflow_runner_options', JSON.stringify({ stopOnFailure: false }));
+    polling(2, 500);
+    await render();
+    await run();
+    expect(calls).toEqual(['Order', 'Order', 'Order', 'Pay', 'Cancel']);
+    // Antes: só a última volta aparecia, verde.
+    expect(document.getElementById('runner-row-a-1')!.textContent).toContain('×3 · 2 failed');
+    expect(document.getElementById('runner-row-b-1')!.textContent).not.toContain('×');
+  });
+
+  it('Pause no salto de volta ao 1º passo: o Resume mantém o que a linha gravou', async () => {
+    const one = { ...flow, item: [req('a', 'Order')] } as CollectionItem;
+    await render(one);
+    await act(async () => byText('Choose file').click());
+    await settle();
+    polling(1, 200);
+    let release!: () => void;
+    gateOf = { Order: new Promise<void>(r => { release = r; }) };
+    try {
+      await act(async () => { byText('Run').click(); });
+      await settle();
+      await act(async () => byText('Pause').click());
+      release();
+      gateOf = {};
+      await settle();
+      // O que o passo gravou já chegou no environment (aqui a gravação é de mentira).
+      envValues.push({ key: 'set_Order', value: '1', enabled: true });
+      await render(one);
+      await act(async () => byText('Resume').click());
+      await settle();
+      expect(envs.map(e => e.caso)).toEqual(['c1', 'c1', 'c2', 'c3']);
+      // Antes: undefined na segunda volta (o contador do polling recomeçava).
+      expect(envs[1].set_Order).toBe('1');
+      expect(envs[2].set_Order).toBeUndefined();
+    } finally {
+      gateOf = {};
+    }
+  });
+
+  it('"Stop entire run" não diz que os outros flows continuaram', async () => {
+    localStorage.setItem('devflow_runner_options', JSON.stringify({ stopOnFailure: true, stopAllOnFailure: true }));
+    statusOf = { Order: 500 };
+    await render({
+      id: 'us', name: 'US', type: 'folder',
+      item: [
+        { id: 'f1', name: 'Um', type: 'folder', item: [req('a', 'Order')] },
+        { id: 'f2', name: 'Dois', type: 'folder', item: [req('b', 'Pay')] },
+      ],
+    } as unknown as CollectionItem);
+    await run();
+    expect(calls).toEqual(['Order']);
+    expect(document.body.textContent).toContain('the rest stayed pending');
+    expect(document.body.textContent).not.toContain('the other flows continued');
+  });
+});
+
 describe('Runner: variável que vem da tabela de dados', () => {
   const settle = async () => { for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); }); };
 
@@ -3154,5 +3223,149 @@ describe('Runner: Run confere as variáveis antes de rodar', () => {
     await render(f);
     await run();
     expect(calls).toEqual(['Order', 'Pay']);
+  });
+});
+
+describe('▶ da linha e Run do flow (antes do run)', () => {
+  const two = {
+    id: 'us', name: 'US', type: 'folder',
+    item: [
+      { id: 'f1', name: 'F1', type: 'folder', item: [req('a', 'Order'), req('b', 'Pay'), req('d', 'Clean')] },
+      { id: 'f2', name: 'F2', type: 'folder', item: [req('c', 'Other')] },
+    ],
+  } as unknown as CollectionItem;
+  const settle = async () => { for (let i = 0; i < 20; i++) await act(async () => { await Promise.resolve(); }); };
+  const row = (name: string) => [...document.querySelectorAll<HTMLElement>('[id^="runner-row-"]')].find(d => d.textContent?.includes(name))!;
+  const play = (name: string) => row(name).querySelector<HTMLButtonElement>('button[title^="Run only this request"]')!;
+  const flowRun = () => document.querySelector<HTMLButtonElement>('[data-group-header] button[title="Run only this flow now"]')!;
+  const mainRun = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Run' && !b.title)!;
+  const click = async (el: HTMLElement) => { await act(async () => el.click()); await settle(); };
+  const hold = (name: string) => {
+    let open!: () => void;
+    gateOf = { [name]: new Promise<void>(r => { open = r; }) };
+    return async () => { open(); await settle(); };
+  };
+  const cancels = async () => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return vi.mocked(invoke).mock.calls.filter(c => c[0] === 'cancel_http_request').length;
+  };
+  afterEach(() => { gateOf = {}; });
+
+  it.each([['▶', () => play('Order')], ['Run do flow', flowRun]])('%s usa o environment e o Isolated escolhidos agora', async (_name, button) => {
+    envState.list = ['dev', 'prod'].map(id => ({ id, name: id, values: [{ key: 'host', value: id, enabled: true }] }));
+    envState.selected = 'dev';
+    await render(two);
+    await settle();
+    const select = [...document.querySelectorAll('select')].find(s => s.textContent?.includes('prod'))!;
+    await act(async () => { select.value = 'prod'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    await settle();
+    await click(button());
+    expect(envs[0].host).toBe('prod');
+    expect(patchEnvironmentVariables.mock.calls[0][0]).toBe('prod');
+    patchEnvironmentVariables.mockClear();
+    await click(checkbox('Isolated'));
+    await click(button());
+    expect(patchEnvironmentVariables).not.toHaveBeenCalled();
+  });
+
+  it('fechar o Runner cancela o flow: nada mais é enviado nem gravado, e reabrir vem livre', async () => {
+    const release = hold('Order');
+    await render(two);
+    await settle();
+    await click(flowRun());
+    const before = await cancels();
+    await act(async () => root.render(React.createElement(CollectionRunnerPanel, { item: null, open: false, onClose: () => {} })));
+    expect(await cancels()).toBeGreaterThan(before);
+    await release();
+    expect(calls).toEqual(['Order']);
+    expect(patchEnvironmentVariables).not.toHaveBeenCalled();
+    await render(two);
+    await settle();
+    expect(mainRun().disabled).toBe(false);
+    expect(flowRun().disabled).toBe(false);
+  });
+
+  it('com o flow no ar, o Run de cima e o ▶ dos passos dele ficam travados', async () => {
+    const release = hold('Order');
+    await render(two);
+    await settle();
+    await click(flowRun());
+    expect(mainRun().disabled).toBe(true);
+    expect(play('Pay').disabled).toBe(true);
+    await click(mainRun());
+    expect(calls).toEqual(['Order']);
+    await release();
+    expect(calls).toEqual(['Order', 'Pay', 'Clean']);
+    expect(mainRun().disabled).toBe(false);
+  });
+
+  it('run guardado que chega com o flow no ar não esconde o Stop dele', async () => {
+    const { loadLastRun } = await import('./runHistory');
+    let load!: (run: unknown) => void;
+    vi.mocked(loadLastRun).mockReturnValueOnce(new Promise(r => { load = r as typeof load; }));
+    const release = hold('Order');
+    await render(two);
+    await settle();
+    await click(flowRun());
+    const now = new Date().toISOString();
+    load({ collectionId: 'us', collectionName: 'US', finishedAt: now, startedAt: now, environmentId: 'env', entries: [{ id: 'a-1', itemId: 'a', iteration: 1, name: 'Order', state: 'pending' }] });
+    await settle();
+    expect(document.querySelector('button[title^="Stop this flow"]')).toBeTruthy();
+    await release();
+  });
+
+  it('▶ no ar trava o Run e tem Stop; cancelado, não grava', async () => {
+    const { REQUEST_CANCELLED } = await import('./runCollectionRequest');
+    const release = hold('Order');
+    extraOf = { Order: { status: 'error', errorMessage: REQUEST_CANCELLED, httpStatus: undefined } };
+    await render(two);
+    await settle();
+    await click(play('Order'));
+    expect(mainRun().disabled).toBe(true);
+    expect(flowRun().disabled).toBe(true);
+    const before = await cancels();
+    await click(row('Order').querySelector<HTMLButtonElement>('button[aria-label="Stop Order"]')!);
+    expect(await cancels()).toBe(before + 1);
+    await release();
+    expect(patchEnvironmentVariables).not.toHaveBeenCalled();
+    expect(mainRun().disabled).toBe(false);
+  });
+
+  const markCleanup = () => click(row('Clean').querySelector<HTMLButtonElement>('button[title^="Mark as cleanup"]')!);
+
+  it('setNextRequest(null) encerra o flow, mas a limpeza roda', async () => {
+    extraOf = { Order: { nextRequest: null } };
+    await render(two);
+    await settle();
+    await markCleanup();
+    await click(flowRun());
+    expect(calls).toEqual(['Order', 'Clean']);
+  });
+
+  it('setNextRequest salta pelo nome; nome que não existe para o flow com o motivo', async () => {
+    extraOf = { Order: { nextRequest: 'Clean' } };
+    await render(two);
+    await settle();
+    await click(flowRun());
+    expect(calls).toEqual(['Order', 'Clean']);
+    calls.length = 0;
+    extraOf = { Order: { nextRequest: 'Nada' } };
+    await click(flowRun());
+    expect(calls).toEqual(['Order']);
+    await click(row('Order').querySelector<HTMLElement>('.cursor-pointer')!);
+    expect(document.body.textContent).toContain('no step with that exact name');
+  });
+
+  it('segue o Stop on failure: ligado, só a limpeza roda; desligado, continua', async () => {
+    statusOf = { Order: 500 };
+    await render(two);
+    await settle();
+    await markCleanup();
+    await click(flowRun());
+    expect(calls).toEqual(['Order', 'Clean']);
+    calls.length = 0;
+    await click(checkbox('Stop on failure'));
+    await click(flowRun());
+    expect(calls).toEqual(['Order', 'Pay', 'Clean']);
   });
 });

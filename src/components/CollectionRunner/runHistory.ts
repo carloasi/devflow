@@ -94,20 +94,70 @@ function dropSnippet(entry: RunEntry): RunEntry {
   return { ...entry, outcome };
 }
 
+/** Logs dos scripts e corpo enviado: o último detalhe a cair antes de perder linhas. */
+function dropLogsAndSentBody(entry: RunEntry): RunEntry {
+  if (!entry.outcome) return entry;
+  const { sentBody: _dropped, ...outcome } = entry.outcome;
+  return { ...entry, outcome: { ...outcome, logs: [] } };
+}
+
+// O environment de um passo (envAfter) é quase igual ao do anterior: 1000
+// passos com 20 KB dele já enchiam o orçamento sozinhos. Guardado só com o que
+// mudou, e refeito ao ler. Descartar não dá: é ele que diz quais valores são
+// segredo na hora de esconder (runRedaction).
+type PackedOutcome = Omit<NonNullable<RunEntry['outcome']>, 'envAfter'> & {
+  envDelta?: { set: Record<string, string>; unset: string[] };
+};
+
+function packEnv(run: StoredRun): StoredRun {
+  let previous: Record<string, string> = {};
+  return {
+    ...run,
+    entries: run.entries.map(entry => {
+      if (!entry.outcome?.envAfter) return entry;
+      const { envAfter, ...outcome } = entry.outcome;
+      const set = Object.fromEntries(Object.entries(envAfter).filter(([key, value]) => previous[key] !== value));
+      const unset = Object.keys(previous).filter(key => !(key in envAfter));
+      previous = envAfter;
+      return { ...entry, outcome: { ...outcome, envDelta: { set, unset } } as PackedOutcome as RunEntry['outcome'] };
+    }),
+  };
+}
+
+/** O contrário de packEnv; um run guardado sem compactar volta como está. */
+export function unpackEnv(run: StoredRun): StoredRun {
+  let previous: Record<string, string> = {};
+  return {
+    ...run,
+    entries: run.entries.map(entry => {
+      const { envDelta, ...outcome } = (entry.outcome ?? {}) as PackedOutcome;
+      if (!envDelta) return entry;
+      const envAfter = { ...previous, ...envDelta.set };
+      for (const key of envDelta.unset) delete envAfter[key];
+      previous = envAfter;
+      return { ...entry, outcome: { ...outcome, envAfter } };
+    }),
+  };
+}
+
 /**
  * Reduz o run até caber no orçamento, perdendo o detalhe menos valioso
  * primeiro. A ordem é deliberada: status, tempo e testes de TODAS as linhas
  * valem mais que o corpo de resposta de algumas — o placar é o que se olha
- * primeiro ao reabrir.
+ * primeiro ao reabrir. O resultado é o formato do arquivo: ler com unpackEnv.
  */
 export function trimRunForStorage(run: StoredRun, limits: TrimLimits = DEFAULT_TRIM_LIMITS): StoredRun {
   const { budget, storedBodyMax, smallSnippet, maxEntries } = limits;
   const base: StoredRun = { ...run, entries: run.entries.map(e => capFullBody(e, storedBodyMax)) };
   if (size(base) <= budget) return base;
 
+  // Antes de perder qualquer coisa: o environment sem as repetições.
+  const packed = packEnv(base);
+  if (size(packed) <= budget) return packed;
+
   // O corpo completo é o primeiro a cair: dele ainda sobra o snippet, então
   // a resposta não some da tela — só volta a aparecer recortada.
-  const noFull: StoredRun = { ...base, entries: base.entries.map(stripFullBody) };
+  const noFull: StoredRun = { ...packed, entries: packed.entries.map(stripFullBody) };
   if (size(noFull) <= budget) return noFull;
 
   const shorter: StoredRun = { ...noFull, entries: noFull.entries.map(e => capSnippet(e, smallSnippet)) };
@@ -118,9 +168,12 @@ export function trimRunForStorage(run: StoredRun, limits: TrimLimits = DEFAULT_T
   const noBodies: StoredRun = { ...noFull, entries: noFull.entries.map(dropSnippet) };
   if (size(noBodies) <= budget) return noBodies;
 
+  const noDetails: StoredRun = { ...noBodies, entries: noBodies.entries.map(dropLogsAndSentBody) };
+  if (size(noDetails) <= budget) return noDetails;
+
   // Só sobra cortar linhas. Mantém as PRIMEIRAS: o Runner roda um fluxo em
   // ordem, e quando algo quebra no meio o começo é o que explica o resto.
-  return { ...noBodies, entries: noBodies.entries.slice(0, maxEntries), truncated: true };
+  return { ...noDetails, entries: noDetails.entries.slice(0, maxEntries), truncated: true };
 }
 
 // Quem quer saber que um run foi guardado: o Runner aberto, quando o agente
@@ -148,7 +201,7 @@ export async function loadLastRun(collectionId: string): Promise<StoredRun | nul
     // O formato pode ter mudado entre versões; um objeto sem entries
     // renderizaria quebrado em vez de simplesmente não restaurar nada.
     if (!parsed || !Array.isArray(parsed.entries)) return null;
-    return parsed;
+    return unpackEnv(parsed);
   } catch {
     return null;
   }
@@ -208,7 +261,7 @@ export async function loadCompareBase(collectionId: string, lastFinishedAt: stri
     if (!stored || stored.otherFinishedAt !== lastFinishedAt || !Array.isArray(stored.base?.entries)) return null;
     // Linhas cortadas pra caber: os passos que faltam pareceriam "só no outro".
     if (stored.base.truncated) return null;
-    return stored.base;
+    return unpackEnv(stored.base);
   } catch {
     return null;
   }

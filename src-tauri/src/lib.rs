@@ -79,20 +79,24 @@ impl Default for CookieJarState {
 /// sessão aberta no primeiro environment ia junto no segundo quando os dois
 /// usam o mesmo domínio.
 ///
-/// Guarda só o do último run: um id novo começa um pote vazio no lugar.
+/// Guarda os dos últimos runs usados (do mais antigo ao mais recente): a tela e
+/// o agente podem estar comparando ao mesmo tempo.
 #[derive(Default)]
-struct RunCookieJarState(std::sync::Mutex<Option<(String, std::sync::Arc<reqwest::cookie::Jar>)>>);
+struct RunCookieJarState(std::sync::Mutex<Vec<(String, std::sync::Arc<reqwest::cookie::Jar>)>>);
+
+const MAX_RUN_JARS: usize = 8;
 
 impl RunCookieJarState {
     fn jar(&self, id: &str) -> Result<std::sync::Arc<reqwest::cookie::Jar>, String> {
         let mut guard = self.0.lock().map_err(|e| e.to_string())?;
-        if let Some((current, jar)) = guard.as_ref() {
-            if current == id {
-                return Ok(jar.clone());
-            }
+        let jar = match guard.iter().position(|(current, _)| current == id) {
+            Some(at) => guard.remove(at).1,
+            None => std::sync::Arc::new(reqwest::cookie::Jar::default()),
+        };
+        guard.push((id.to_string(), jar.clone()));
+        if guard.len() > MAX_RUN_JARS {
+            guard.remove(0);
         }
-        let jar = std::sync::Arc::new(reqwest::cookie::Jar::default());
-        *guard = Some((id.to_string(), jar.clone()));
         Ok(jar)
     }
 }
@@ -111,6 +115,13 @@ mod run_cookie_jar_tests {
         assert!(state.jar("run-1").unwrap().cookies(&url).is_some());
         // Outro run, mesmo domínio: começa sem nenhum.
         assert!(state.jar("run-2").unwrap().cookies(&url).is_none());
+        // E o primeiro, ainda no ar, continua com a sessão dele.
+        assert!(state.jar("run-1").unwrap().cookies(&url).is_some());
+        // Só os últimos ficam: o que não é usado há mais tempo sai.
+        for i in 0..super::MAX_RUN_JARS {
+            state.jar(&format!("other-{i}")).unwrap();
+        }
+        assert!(state.jar("run-1").unwrap().cookies(&url).is_none());
     }
 }
 
@@ -386,23 +397,38 @@ pub struct HttpResponse {
     is_binary: bool,  // ← novo campo
 }
 
+// Um comando síncrono roda na thread da janela: um script pesado (até 10 s)
+// congelava o app inteiro, com o Stop junto.
 #[tauri::command]
-fn execute_script_backend(
+async fn execute_script_backend(
+    window: tauri::Window,
+    script: String,
+    context: ScriptContext,
+) -> Result<ScriptContext, String> {
+    tauri::async_runtime::spawn_blocking(move || run_script(window, script, context))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn run_script(
     window: tauri::Window,
     script: String,
     context: ScriptContext,
 ) -> Result<ScriptContext, String> {
 
-    const MAX_JSON_SIZE: usize = 5 * 1024 * 1024;
+    // Acima disso o JSON.parse estoura a memória do sandbox (64 MB). O script
+    // roda assim mesmo: só falha quem LÊ o corpo (ver __response_body_error no
+    // pm-bootstrap.js). Antes o passo inteiro falhava, com HTTP 200 e tudo.
+    const MAX_BODY_SIZE: usize = 5 * 1024 * 1024;
 
-    let raw_body = context
-        .response_body
-        .clone()
-        .unwrap_or_else(|| "{}".to_string());
-
-    if raw_body.len() > MAX_JSON_SIZE {
-        return Err(format!("JSON muito grande: {} bytes", raw_body.len()));
-    }
+    let body = context.response_body.as_deref().unwrap_or("{}");
+    let body_error = (body.len() > MAX_BODY_SIZE).then(|| {
+        format!(
+            "The response body has {:.1} MB and scripts can read up to 5 MB — tests on status, headers and time still work",
+            body.len() as f64 / (1024.0 * 1024.0)
+        )
+    });
+    let raw_body = if body_error.is_some() { String::new() } else { body.to_string() };
 
     let shared_env = Arc::new(Mutex::new(context.env.clone()));
     let shared_request = Arc::new(Mutex::new(context.request.clone().unwrap_or_default()));
@@ -528,6 +554,11 @@ fn execute_script_backend(
         globals
             .set("__response_body", raw_body.clone())
             .map_err(|e| e.to_string())?;
+        if let Some(message) = &body_error {
+            globals
+                .set("__response_body_error", message.as_str())
+                .map_err(|e| e.to_string())?;
+        }
 
         let env_unset = Arc::clone(&shared_env);
         let unset_ops_record = Arc::clone(&shared_set_ops);
@@ -1407,7 +1438,7 @@ fn clear_cookies(
     cookies: tauri::State<'_, CookieJarState>,
     run_cookies: tauri::State<'_, RunCookieJarState>,
 ) -> Result<(), String> {
-    *run_cookies.0.lock().map_err(|e| e.to_string())? = None;
+    run_cookies.0.lock().map_err(|e| e.to_string())?.clear();
     let mut guard = cookies.0.lock().map_err(|e| e.to_string())?;
     *guard = std::sync::Arc::new(reqwest::cookie::Jar::default());
     Ok(())
@@ -1513,6 +1544,49 @@ pub(crate) fn allowed_redirects(allowed: Vec<String>) -> reqwest::redirect::Poli
             attempt.stop()
         }
     })
+}
+
+/// A resposta começou a chegar e o corpo não veio inteiro. Leva as causas: é
+/// nelas que o Retry do Runner reconhece uma queda de conexão, e o texto do
+/// reqwest sozinho ("error decoding response body") não diz o que houve.
+fn body_read_error(e: &reqwest::Error, status: u16, method: &str, url: &str, timeout_ms: u64) -> String {
+    let mut err = if e.is_timeout() && timeout_ms > 0 {
+        format!("Request timed out after {timeout_ms}ms (configured in Settings > Network) while reading the response body (HTTP {status}) — {method} {url}")
+    } else {
+        format!("Could not read the response body (HTTP {status}) — {method} {url}")
+    };
+    let mut source = std::error::Error::source(e);
+    while let Some(s) = source {
+        err.push_str(&format!("\n   Causa: {s}"));
+        source = s.source();
+    }
+    eprintln!("❌ [HTTP] {err}");
+    err
+}
+
+#[cfg(test)]
+mod body_read_error_tests {
+    use std::io::{Read, Write};
+
+    // O texto daqui é o que runRetrySafety.test.ts usa.
+    #[test]
+    fn dropped_connection_names_the_cause() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = socket.read(&mut [0; 1024]);
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nmetade");
+        });
+        let message = tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let response = client.get(&url).send().await.unwrap();
+            let e = response.text().await.unwrap_err();
+            super::body_read_error(&e, 200, "GET", &url, 0)
+        });
+        assert!(message.starts_with("Could not read the response body (HTTP 200)"), "{message}");
+        assert!(message.contains("connection"), "{message}");
+    }
 }
 
 /// O envio em si, com o pote de cookies recebido.
@@ -1650,24 +1724,10 @@ pub(crate) async fn perform_http_request_with_jar(
     );
 
     let body_string = if binary {
-        let bytes = response.bytes().await.map_err(|e| {
-            let err = format!(
-                "❌ [HTTP] Falha ao ler bytes da resposta ({} {}): {}",
-                method, url, e
-            );
-            eprintln!("{}", err);
-            err
-        })?;
+        let bytes = response.bytes().await.map_err(|e| body_read_error(&e, status, &method, &url, timeout_ms))?;
         general_purpose::STANDARD.encode(&bytes)
     } else {
-        response.text().await.map_err(|e| {
-            let err = format!(
-                "❌ [HTTP] Falha ao ler texto da resposta ({} {}): {}",
-                method, url, e
-            );
-            eprintln!("{}", err);
-            err
-        })?
+        response.text().await.map_err(|e| body_read_error(&e, status, &method, &url, timeout_ms))?
     };
 
     println!(

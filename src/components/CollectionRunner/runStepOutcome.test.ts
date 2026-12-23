@@ -6,7 +6,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 type ScriptReply = Record<string, unknown>;
 let preReply: ScriptReply = {};
 let postReply: ScriptReply = {};
-let httpFails = false;
+let httpFails: boolean | string = false;
+let httpStatus = 200;
 let responseHeaders: Record<string, string> = {};
 
 const invoke = vi.fn(async (cmd: string, args: any) => {
@@ -15,15 +16,18 @@ const invoke = vi.fn(async (cmd: string, args: any) => {
     return { env: args.context.env, tests: [], logs: [], setVariables: [], ...(isPre ? preReply : postReply) };
   }
   if (cmd === 'make_http_request') {
-    if (httpFails) throw 'error sending request: dns error: failed to lookup address';
-    return { status: 200, body: '{}', headers: responseHeaders };
+    if (httpFails) throw typeof httpFails === 'string' ? httpFails : 'error sending request: dns error: failed to lookup address';
+    return { status: httpStatus, body: '{}', headers: responseHeaders };
   }
+  if (cmd === 'request_client_credentials_token') return { access_token: `opaco-${++tokens}`, expires_in: 3600 };
   return undefined;
 });
+let tokens = 0;
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args: any) => invoke(cmd, args) }));
 
-import { runCollectionRequest } from './runCollectionRequest';
+import { REQUEST_CANCELLED, runCollectionRequest } from './runCollectionRequest';
 import type { CollectionItem } from '@/app/types/CollectionItem';
+import { getNetlog } from '@/lib/netlogStore';
 
 const item = (scripts: { preRequest?: string; postResponse?: string } = {}) =>
   ({
@@ -42,7 +46,54 @@ beforeEach(() => {
   preReply = {};
   postReply = {};
   httpFails = false;
+  httpStatus = 200;
   responseHeaders = {};
+});
+
+describe('NETLOG', () => {
+  const failuresOf = async (script?: string) => {
+    const before = getNetlog().failures;
+    await runCollectionRequest(item(script ? { postResponse: script } : {}), env);
+    return getNetlog().failures - before;
+  };
+
+  it('Stop e 4xx esperado pelos testes não contam como falha; 4xx sem teste e rede, sim', async () => {
+    httpStatus = 400;
+    expect(await failuresOf()).toBe(1);
+    postReply = { tests: [{ name: 'recusa', passed: true, message: '' }] };
+    expect(await failuresOf('x')).toBe(0);
+    httpFails = true;
+    expect(await failuresOf()).toBe(1);
+    httpFails = REQUEST_CANCELLED;
+    expect(await failuresOf()).toBe(0);
+  });
+});
+
+describe('passo de token (OAuth2)', () => {
+  const tokenStep = {
+    id: 't', name: 'Token', type: 'request', method: 'GET',
+    request: {
+      url: '', urlexport: { host: [], path: [], raw: '' }, headers: [], body: '', bodyType: 'none',
+      auth: { type: 'oauth2', oauth2: Object.entries({
+        grantType: 'client_credentials', accessTokenUrl: '{{tokenUrl}}', clientId: 'id', clientSecret: 's', accessToken: '{{tk}}',
+      }).map(([key, value]) => ({ key, value, enabled: true })) },
+    },
+  } as unknown as CollectionItem;
+  const logins = () => invoke.mock.calls.filter(([cmd]) => cmd === 'request_client_credentials_token');
+
+  it('resolve variável dentro de variável e reaproveita o token opaco enquanto vale', async () => {
+    const first = await runCollectionRequest(tokenStep, { host: 'https://login', tokenUrl: '{{host}}/token' });
+    expect(first.envAfter.tk).toMatch(/^opaco-/);
+    expect(logins()[0][1].accessTokenUrl).toBe('https://login/token');
+    const second = await runCollectionRequest(tokenStep, first.envAfter);
+    expect(second.responseBodySnippet).toContain('Reused the token');
+    expect(logins()).toHaveLength(1);
+    // Vale 1 h: quem pede mais que isso (teste de carga) renova.
+    await runCollectionRequest(tokenStep, first.envAfter, { minTokenValiditySeconds: 7200 });
+    // Token que não veio desta sessão: não dá pra saber a validade.
+    await runCollectionRequest(tokenStep, { ...first.envAfter, tk: 'colado' });
+    expect(logins()).toHaveLength(3);
+  });
 });
 
 describe('passo que não chega a responder', () => {
@@ -138,6 +189,38 @@ describe('request GraphQL', () => {
     expect(sentBody()).toBeUndefined();
   });
 
+  // Como o Rust: o script que não mexe em pm.request devolve o que recebeu.
+  const echo = (vars: Record<string, string>, body?: string) =>
+    invoke.mockImplementationOnce(async (_cmd, args) => ({
+      env: { ...args.context.env, ...vars }, tests: [], logs: [], setVariables: [],
+      request: { ...args.context.request, ...(body !== undefined ? { body } : {}) },
+    }) as any);
+  const paged = () => {
+    const base = gql('{ "n": {{pageSize}} }');
+    return { ...base, request: { ...base.request, url: 'http://x/{{pageSize}}', headers: [{ key: 'X-T', value: '{{novo}}', enabled: true }], scripts: { preRequest: 'x' } } } as unknown as CollectionItem;
+  };
+
+  it('variável gravada pelo Pre-request vale em variables, na URL e nos headers', async () => {
+    echo({ pageSize: '10', novo: 'N' });
+    await runCollectionRequest(paged(), env);
+    const sent = invoke.mock.calls.find(([cmd]) => cmd === 'make_http_request')![1];
+    // Antes: variables em texto, e {{pageSize}} e {{novo}} crus na URL e no header.
+    expect(JSON.parse(sent.body).variables).toEqual({ n: 10 });
+    expect(sent.url).toBe('http://x/10');
+    expect(sent.headersInput['X-T']).toBe('N');
+  });
+
+  it('body trocado pelo script vale; sem trocar nem gravar, para com o motivo', async () => {
+    echo({}, '{"query":"mine"}');
+    await runCollectionRequest(paged(), env);
+    expect(sentBody()).toBe('{"query":"mine"}');
+    invoke.mockClear();
+    echo({});
+    const out = await runCollectionRequest(paged(), env);
+    expect(out.errorMessage).toBe('GraphQL Variables contains invalid JSON.');
+    expect(sentBody()).toBeUndefined();
+  });
+
   it('variables com JSON inválido: o passo para com o motivo, sem enviar', async () => {
     const out = await runCollectionRequest(gql('{ "id": '), env);
     expect(out.status).toBe('error');
@@ -216,5 +299,27 @@ describe('valores com que o passo saiu (usedValues)', () => {
     httpFails = true;
     const out = await runCollectionRequest(item(), { baseUrl: 'http://errado', token: 't' });
     expect(out.usedValues).toEqual({ baseUrl: 'http://errado', token: 't' });
+  });
+});
+
+describe('Stop fora do envio HTTP', () => {
+  const sent = () => invoke.mock.calls.filter(c => c[0] === 'make_http_request').length;
+
+  it('durante o Pre-request: não envia nem devolve o que o script gravou', async () => {
+    const abort = new AbortController();
+    invoke.mockImplementationOnce(async (_cmd, args) => {
+      abort.abort();
+      return { env: { ...args.context.env, orderId: '2' }, tests: [], logs: [], setVariables: [{ key: 'orderId', value: '2' }] } as any;
+    });
+    const out = await runCollectionRequest(item({ preRequest: 'x' }), env, { signal: abort.signal });
+    expect(sent()).toBe(0);
+    expect(out).toMatchObject({ status: 'error', errorMessage: REQUEST_CANCELLED, envAfter: env, variablesSet: [] });
+  });
+
+  it('durante a aprovação da URL: não envia', async () => {
+    const abort = new AbortController();
+    const out = await runCollectionRequest(item(), env, { signal: abort.signal, approveUrl: async () => { abort.abort(); return []; } });
+    expect(sent()).toBe(0);
+    expect(out.errorMessage).toBe(REQUEST_CANCELLED);
   });
 });
