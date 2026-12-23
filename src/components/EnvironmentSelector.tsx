@@ -443,6 +443,7 @@ useEffect(() => {
       {/* DROPDOWN SELECTOR */}
       <DropdownMenu modal={false} onOpenChange={(open) => { if (!open) { setConfirmDeleteId(null); setColorPickerForId(null); setRenamingId(null) } }}>
         <div
+          id="env-selector"
           className={`
             h-7 rounded-lg border flex items-center
             transition-colors duration-150

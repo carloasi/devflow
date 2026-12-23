@@ -575,7 +575,7 @@ function ResponseTimer({
   const displayMs = isRequesting && startTime ? Date.now() - startTime : finalTime;
 
   return (
-    <span className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-pm-hover/50 border border-pm-border text-[11px] font-semibold tabular-nums">
+    <span id="response-time-badge" className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-pm-hover/50 border border-pm-border text-[11px] font-semibold tabular-nums">
       <Clock size={11} className={isRequesting ? 'text-pm-accent animate-pulse' : 'text-pm-text-muted'} />
       <span className={isRequesting ? 'text-pm-accent' : 'text-pm-text-secondary'}>
         {formatDuration(displayMs)}
@@ -7188,7 +7188,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
   const renderUrlBar = () => (
     <div className="px-3 py-2.5 bg-pm-bg">
       <div className="flex gap-2 h-9">
-        <div className="flex items-center flex-1 bg-pm-bg rounded-lg border border-pm-border focus-within:border-blue-500/50  transition-colors">
+        <div id="url-bar" className="flex items-center flex-1 bg-pm-bg rounded-lg border border-pm-border focus-within:border-blue-500/50  transition-colors">
           <MethodDropdown
             activeTab={activeTab ?? { method: 'GET' }}
             updateActiveTab={updateActiveTab}
@@ -7378,7 +7378,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
             escreve em várias requests. O que protege do engano é a
             confirmação que lista cada alvo, não o botão estar escondido. */}
         {activeTab?.isDirty && (
-          <div ref={saveMenuRef} className="relative flex items-center rounded-lg border border-pm-border bg-pm-hover/40">
+          <div id="save-split-button" ref={saveMenuRef} className="relative flex items-center rounded-lg border border-pm-border bg-pm-hover/40">
             <button
               onClick={handleSaveActiveTab}
               title="Save (Ctrl+S)"
@@ -7621,7 +7621,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
         {(isRequesting || activeTab?.response) && (
           <div className="flex items-center gap-1.5">
             {activeTab?.response && !isRequesting && (
-              <span className={`px-2 h-6 flex items-center rounded-md border text-[11px] font-bold tracking-wide
+              <span id="response-status-badge" className={`px-2 h-6 flex items-center rounded-md border text-[11px] font-bold tracking-wide
                 ${activeTab.response.status >= 200 && activeTab.response.status < 300
                   ? 'bg-[#0f3d2a] border-[#1a5c3d] text-[#4ff09d]'
                   : 'bg-[#3d1a1a] border-[#5c2a2a] text-[#ff7b7b]'}`}>
@@ -7632,7 +7632,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
             <ResponseTimer isRequesting={isRequesting} startTime={startTime} finalTime={activeTab?.responseTime ?? 0} />
 
             {activeTab?.response && !omittedBody && !isRequesting && (
-              <span className="flex items-center gap-1 px-2 h-6 rounded-md bg-pm-hover/50 border border-pm-border text-[11px] font-semibold text-pm-text-secondary tabular-nums">
+              <span id="response-size-badge" className="flex items-center gap-1 px-2 h-6 rounded-md bg-pm-hover/50 border border-pm-border text-[11px] font-semibold text-pm-text-secondary tabular-nums">
                 <Database size={11} className="text-pm-text-muted" />
                 {formatBytes(getResponseSize(activeTab.response))}
               </span>

@@ -271,18 +271,25 @@ html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
    árvore da sidebar. Cor continua coral (não o amarelo/ciano do mockup
    novo) — só o FORMATO (cantos cortados, brilho no hover) vem de lá. */
 
-/* Botões: o app não tem um componente de botão único, são ~53 <button>
-   soltos (toolbar, modais, dropdowns, ícones). Em vez de border (que
-   mudaria o tamanho/visual de botões que hoje não têm nenhuma), uso
-   clip-path (corta canto, não ocupa espaço) + box-shadow no hover (brilho,
-   não desloca layout) — funciona igual em botão grande ou ícone pequeno,
-   sem quebrar nada que já existe. */
+/* Botões: pedido do usuário foi deixá-los IGUAIS ao mockup de
+   referência (não só um brilho no hover) — fundo + borda sempre visíveis,
+   canto cortado, texto/borda mais fortes no hover, igual ao ".btn-carbon"
+   do mockup. var(--color-pm-surface) em vez de uma cor fixa: usa o
+   "quase preto" que já existe no tema atual, então não destoa se o
+   usuário também trocar de tema (bordas/cantos continuam fixos em
+   coral, que é a identidade do skin — só esse fundo acompanha o tema). */
 [data-skin='cyberpunk'] button {
-  clip-path: polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 4px 100%, 0 calc(100% - 4px));
-  transition: box-shadow 0.15s ease, filter 0.15s ease;
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
+  background-color: var(--color-pm-surface);
+  border: 1px solid rgba(240, 90, 90, 0.35);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 }
 [data-skin='cyberpunk'] button:hover:not(:disabled) {
-  box-shadow: 0 0 0 1px rgba(240, 90, 90, 0.45), 0 0 10px rgba(240, 90, 90, 0.3);
+  border-color: #f05a5a;
+  box-shadow: 0 0 10px rgba(240, 90, 90, 0.3);
+}
+[data-skin='cyberpunk'] button:disabled {
+  opacity: 0.5;
 }
 
 /* Árvore (sidebar): a linha (role=treeitem) pinta fundo/outline via style
@@ -297,4 +304,40 @@ html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
 [data-skin='cyberpunk'] [role='treeitem'][aria-selected='true'] {
   background-color: rgba(240, 90, 90, 0.16) !important;
   outline: 1px solid rgba(240, 90, 90, 0.5) !important;
+}
+
+/* Fase 8: badges da barra de resposta (status/tempo/tamanho) ganham o
+   mesmo canto cortado dos botões, pra formar um conjunto visual coeso
+   com o botão Copy ao lado (já cortado, por ser <button>). Só o canto +
+   um resquício de borda coral somam por cima — as cores semânticas que
+   cada badge já tinha (verde/vermelho do status, cinza dos outros)
+   continuam, então não têm "border:" aqui, só box-shadow pra não
+   substituir a borda colorida que o badge de status já define. */
+:is(
+  [data-skin='cyberpunk'] #response-status-badge,
+  [data-skin='cyberpunk'] #response-time-badge,
+  [data-skin='cyberpunk'] #response-size-badge
+) {
+  clip-path: polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 4px 100%, 0 calc(100% - 4px));
+  box-shadow: inset 0 0 0 1px rgba(240, 90, 90, 0.3);
+}
+
+/* Fase 9: Save, seletor de ambiente e a barra de URL/Send não pegavam o
+   estilo de botão (Fase 7) porque a borda visível de cada um é de uma
+   <div> por fora (um "botão composto": por dentro tem 2+ <button>
+   colados, cada um sem borda própria) — não de um <button>. Mesmo
+   tratamento de canto cortado + borda coral, agora na div certa.
+   env-selector usa !important: quando o ambiente tem cor própria
+   (ex. verde), a cor vem via style inline em React, que vence CSS comum
+   (mesma razão do !important na borda dos painéis, Fase 2). */
+:is(
+  [data-skin='cyberpunk'] #url-bar,
+  [data-skin='cyberpunk'] #save-split-button
+) {
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
+  border-color: rgba(240, 90, 90, 0.35) !important;
+}
+[data-skin='cyberpunk'] #env-selector {
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
+  border-color: rgba(240, 90, 90, 0.4) !important;
 }
