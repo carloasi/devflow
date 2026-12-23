@@ -20,6 +20,10 @@
 //     vão pra uma pasta de backup, apagada depois de BACKUP_DAYS.
 //   • A cada abertura, o arquivo bom vira também ".last". Um arquivo estragado
 //     (gravação interrompida) volta dessa cópia, e o estragado é guardado.
+//
+// O histórico do Runner é a exceção: um arquivo por run (pasta runner-history),
+// gravado por aqui e não pelo store. Num arquivo só, cada run regravava os de
+// todas as pastas (44 MB num uso real).
 // ─────────────────────────────────────────────────────────────────────────
 
 use std::collections::HashMap;
@@ -197,7 +201,15 @@ fn prepare(dir: &Path, key: Option<&Key>, now: u64) -> Result<(), String> {
     }
 
     for name in STORES {
-        check_store(dir, name, key, now)?;
+        // Já dividido (split_runs): o ".last" dele é só a cópia de antes da troca.
+        if name != RUNS || data(dir, name).exists() || !dir.join(RUNS).is_dir() {
+            check_store(dir, name, key, now)?;
+        }
+    }
+    // Falhou (disco cheio): o arquivo único fica onde está, e a próxima abertura
+    // tenta de novo. Não é motivo pra não abrir o app.
+    if let Err(e) = split_runs(dir, key, now) {
+        eprintln!("[storage] {e}");
     }
 
     let since = state.trim().strip_prefix("done ").and_then(|s| s.parse::<u64>().ok()).unwrap_or(now);
@@ -260,6 +272,117 @@ fn check_store(dir: &Path, name: &str, key: Option<&Key>, now: u64) -> Result<()
     }
     let bytes = fs::read(&copy).map_err(|e| failed("Could not read", &copy, e))?;
     write_whole(&path, &bytes)
+}
+
+// ── Histórico do Runner: um arquivo por run ──
+
+const RUNS: &str = "runner-history";
+
+/// `kind` é "lastRun" ou "compareBase"; o id da pasta vira hash, porque pode ter
+/// caracteres que o Windows não aceita num nome.
+fn run_path(dir: &Path, kind: &str, id: &str) -> Result<PathBuf, String> {
+    if !["lastRun", "compareBase"].contains(&kind) {
+        return Err(format!("Unknown run kind: {kind}"));
+    }
+    let hash = ring::digest::digest(&ring::digest::SHA256, id.as_bytes());
+    let hex: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(dir.join(RUNS).join(format!("{kind}-{hex}.{EXT}")))
+}
+
+fn write_run(dir: &Path, key: Option<&Key>, kind: &str, id: &str, run: &Value) -> Result<(), String> {
+    let path = run_path(dir, kind, id)?;
+    fs::create_dir_all(dir.join(RUNS)).map_err(|e| failed("Could not create", dir, e))?;
+    let bytes = serde_json::to_vec(run).map_err(|e| e.to_string())?;
+    write_whole(&path, &encode(key, &bytes).map_err(|e| failed("Could not encrypt", &path, e))?)
+}
+
+fn read_run(key: Option<&Key>, path: &Path) -> Result<Option<Value>, String> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = fs::read(path).map_err(|e| failed("Could not read", path, e))?;
+    let plain = decode(key, &bytes).map_err(|e| failed("Could not open", path, e))?;
+    serde_json::from_slice(&plain).map(Some).map_err(|e| failed("Could not open", path, e))
+}
+
+/// Quando o run terminou (ISO, compara como texto). Na referência de uma
+/// comparação, o do run comparado com ela.
+fn run_date(run: &Value) -> &str {
+    run.get("finishedAt").or_else(|| run.get("otherFinishedAt")).and_then(Value::as_str).unwrap_or("")
+}
+
+/// O último run entre todas as pastas. Um arquivo que não abre não esconde os outros.
+fn latest_run(dir: &Path, key: Option<&Key>) -> Option<Value> {
+    fs::read_dir(dir.join(RUNS))
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("lastRun-") && name.ends_with(&format!(".{EXT}"))
+        })
+        .filter_map(|e| read_run(key, &e.path()).ok().flatten())
+        .max_by(|a, b| run_date(a).cmp(run_date(b)))
+}
+
+/// Divide o arquivo único das versões anteriores. Cada run é relido e comparado
+/// antes de o original sair; ele ainda fica BACKUP_DAYS como ".last", que é de
+/// onde uma versão antiga do app o recupera. Se ela rodar algo depois disso, o
+/// arquivo volta a existir e é dividido de novo: vale o run mais novo.
+fn split_runs(dir: &Path, key: Option<&Key>, now: u64) -> Result<(), String> {
+    let (old, copy) = (data(dir, RUNS), last(dir, RUNS));
+    if !old.exists() {
+        let written = fs::metadata(&copy).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        if written.is_some_and(|t| now.saturating_sub(t.as_secs()) > BACKUP_DAYS * 86_400) {
+            let _ = fs::remove_file(&copy);
+        }
+        return Ok(());
+    }
+    // Antes de tudo, mesmo sem run nenhum: a pasta é o que diz "já dividido".
+    fs::create_dir_all(dir.join(RUNS)).map_err(|e| failed("Could not create", dir, e))?;
+    for (name, run) in read_store(key, &old).map_err(|e| failed("Could not open", &old, e))? {
+        let Some((kind, id)) = name.split_once(':') else { continue };
+        let Ok(path) = run_path(dir, kind, id) else { continue };
+        if matches!(read_run(key, &path), Ok(Some(newer)) if run_date(&newer) >= run_date(&run)) {
+            continue;
+        }
+        write_run(dir, key, kind, id, &run)?;
+        if read_run(key, &path)?.as_ref() != Some(&run) {
+            return Err(format!("The copy of a run did not match the original: {}", path.display()));
+        }
+    }
+    // Regravada, e não renomeada: a data dela conta os BACKUP_DAYS.
+    write_whole(&copy, &fs::read(&old).map_err(|e| failed("Could not read", &old, e))?)?;
+    fs::remove_file(&old).map_err(|e| failed("Could not delete", &old, e))
+}
+
+fn app_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+// (async): fora da thread da janela.
+#[tauri::command(async)]
+pub fn runner_history_save(app: tauri::AppHandle, kind: String, id: String, run: Value) -> Result<(), String> {
+    write_run(&app_dir(&app)?, current_key(), &kind, &id, &run)
+}
+
+#[tauri::command(async)]
+pub fn runner_history_load(app: tauri::AppHandle, kind: String, id: String) -> Result<Option<Value>, String> {
+    read_run(current_key(), &run_path(&app_dir(&app)?, &kind, &id)?)
+}
+
+#[tauri::command(async)]
+pub fn runner_history_latest(app: tauri::AppHandle) -> Result<Option<Value>, String> {
+    Ok(latest_run(&app_dir(&app)?, current_key()))
+}
+
+#[tauri::command(async)]
+pub fn runner_history_delete(app: tauri::AppHandle, kind: String, id: String) -> Result<(), String> {
+    let path = run_path(&app_dir(&app)?, &kind, &id)?;
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| failed("Could not delete", &path, e))?;
+    }
+    Ok(())
 }
 
 fn any_encrypted(dir: &Path) -> bool {
@@ -339,11 +462,10 @@ pub fn init<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
-/// "Reset everything": as cópias também têm os dados.
+/// "Reset everything": as cópias também têm os dados, e os runs não são um store.
 #[tauri::command]
 pub fn delete_storage_copies(app: tauri::AppHandle) -> Result<(), String> {
-    use tauri::Manager;
-    remove_copies(&app.path().app_data_dir().map_err(|e| e.to_string())?)
+    remove_copies(&app_dir(&app)?)
 }
 
 fn remove_copies(dir: &Path) -> Result<(), String> {
@@ -356,6 +478,10 @@ fn remove_copies(dir: &Path) -> Result<(), String> {
         if ours {
             fs::remove_file(entry.path()).map_err(|e| failed("Could not delete", &entry.path(), e))?;
         }
+    }
+    let runs = dir.join(RUNS);
+    if runs.exists() {
+        fs::remove_dir_all(&runs).map_err(|e| failed("Could not delete", &runs, e))?;
     }
     Ok(())
 }
@@ -553,10 +679,87 @@ mod tests {
         d.write("notas.txt", "x");
         prepare(&d.0, Some(&k), DAY).unwrap();
         d.write("settings.devflow.unreadable-1", "x");
+        write_run(&d.0, Some(&k), "lastRun", "f", &Value::Null).unwrap();
         remove_copies(&d.0).unwrap();
         let mut left: Vec<String> = fs::read_dir(&d.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
         assert_eq!(left, ["notas.txt", "settings.devflow", MARKER]);
+    }
+
+    fn run(finished_at: &str) -> Value {
+        serde_json::json!({ "finishedAt": finished_at, "entries": [{ "body": "ção" }] })
+    }
+    fn stored(d: &Dir, k: &Key, id: &str) -> Option<Value> {
+        read_run(Some(k), &run_path(&d.0, "lastRun", id).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn historico_do_runner_vira_um_arquivo_por_run() {
+        let (d, k) = (Dir::new("runs"), key(1));
+        let base = serde_json::json!({ "otherFinishedAt": "2026-01-02", "base": run("2026-01-09") });
+        let old = serde_json::json!({ "lastRun:a/b:c*": run("2026-01-02"), "lastRun:x": run("2026-01-01"), "compareBase:x": base });
+        d.save(&k, RUNS, &old.to_string());
+        let before = fs::read(data(&d.0, RUNS)).unwrap();
+        prepare(&d.0, Some(&k), now_secs()).unwrap();
+        assert!(!data(&d.0, RUNS).exists());
+        assert_eq!(stored(&d, &k, "a/b:c*"), Some(run("2026-01-02")));
+        assert_eq!(read_run(Some(&k), &run_path(&d.0, "compareBase", "x").unwrap()).unwrap(), Some(base));
+        // A referência (dia 9) não é o "último run".
+        assert_eq!(latest_run(&d.0, Some(&k)), Some(run("2026-01-02")));
+
+        // A cópia fica 7 dias, e não volta como se o arquivo tivesse sumido.
+        prepare(&d.0, Some(&k), now_secs()).unwrap();
+        assert!(!data(&d.0, RUNS).exists());
+        assert_eq!(fs::read(last(&d.0, RUNS)).unwrap(), before);
+
+        // Uma versão antiga do app a recuperou e rodou de novo só a pasta x.
+        write_run(&d.0, Some(&k), "lastRun", "a/b:c*", &run("2026-01-05")).unwrap();
+        d.save(&k, RUNS, &serde_json::json!({ "lastRun:a/b:c*": run("2026-01-02"), "lastRun:x": run("2026-01-04") }).to_string());
+        prepare(&d.0, Some(&k), now_secs()).unwrap();
+        assert_eq!(stored(&d, &k, "a/b:c*"), Some(run("2026-01-05")));
+        assert_eq!(stored(&d, &k, "x"), Some(run("2026-01-04")));
+
+        prepare(&d.0, Some(&k), now_secs() + 8 * DAY).unwrap();
+        assert!(!last(&d.0, RUNS).exists());
+        assert_eq!(stored(&d, &k, "x"), Some(run("2026-01-04")));
+    }
+
+    #[test]
+    fn historico_que_sumiu_antes_da_divisao_volta_da_copia() {
+        let (d, k) = (Dir::new("runscopia"), key(1));
+        d.save(&k, RUNS, &serde_json::json!({ "lastRun:x": run("2026-01-01") }).to_string());
+        fs::rename(data(&d.0, RUNS), last(&d.0, RUNS)).unwrap();
+        prepare(&d.0, Some(&k), now_secs()).unwrap();
+        assert_eq!(stored(&d, &k, "x"), Some(run("2026-01-01")));
+
+        // Vazio (depois do Reset): dividido uma vez só, sem voltar a cada abertura.
+        let d = Dir::new("runsvazio");
+        d.save(&k, RUNS, "{}");
+        prepare(&d.0, Some(&k), now_secs()).unwrap();
+        prepare(&d.0, Some(&k), now_secs() + 8 * DAY).unwrap();
+        assert!(!data(&d.0, RUNS).exists() && !last(&d.0, RUNS).exists());
+    }
+
+    #[test]
+    fn run_que_nao_abre_nao_esconde_os_outros_e_nada_sai_da_pasta() {
+        let (d, k) = (Dir::new("runruim"), key(1));
+        write_run(&d.0, Some(&k), "lastRun", "a", &run("2026-01-01")).unwrap();
+        write_run(&d.0, Some(&k), "lastRun", "b", &run("2026-01-02")).unwrap();
+        fs::write(run_path(&d.0, "lastRun", "b").unwrap(), b"DEVFLOW1x").unwrap();
+        assert_eq!(latest_run(&d.0, Some(&k)), Some(run("2026-01-01")));
+        assert!(read_run(Some(&k), &run_path(&d.0, "lastRun", "b").unwrap()).is_err());
+        assert_eq!(run_path(&d.0, "lastRun", "../../x").unwrap().parent().unwrap(), d.0.join(RUNS));
+        assert!(run_path(&d.0, "../x", "a").is_err());
+    }
+
+    #[test]
+    fn historico_que_nao_da_pra_dividir_fica_inteiro_e_o_app_abre() {
+        let (d, k) = (Dir::new("runsfalha"), key(1));
+        d.save(&k, RUNS, &serde_json::json!({ "lastRun:x": run("2026-01-01") }).to_string());
+        // Um arquivo no lugar da pasta: não dá pra gravar nela.
+        d.write(RUNS, "x");
+        prepare(&d.0, Some(&k), DAY).unwrap();
+        assert_eq!(d.store(&k, RUNS)["lastRun:x"], run("2026-01-01"));
     }
 
     #[test]

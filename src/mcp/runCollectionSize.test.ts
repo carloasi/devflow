@@ -4,7 +4,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock('@/components/CollectionRunner/runHistory', () => ({
   loadLastRun: vi.fn(async () => null),
-  loadAllLastRuns: vi.fn(async () => []),
+  loadLatestRun: vi.fn(async () => null),
   saveLastRun: vi.fn(async () => {}),
 }));
 

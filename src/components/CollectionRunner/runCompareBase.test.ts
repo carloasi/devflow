@@ -2,16 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // O run de referência de um "Run again in…", guardado ao lado do último run.
 const data = vi.hoisted(() => new Map<string, unknown>());
-vi.mock('@tauri-apps/plugin-store', () => ({
-  LazyStore: class {
-    get = async (k: string) => data.get(k);
-    set = async (k: string, v: unknown) => { data.set(k, v); };
-    delete = async (k: string) => data.delete(k);
-    keys = async () => [...data.keys()];
-  },
-}));
+vi.mock('@tauri-apps/api/core', async () => {
+  const { fakeRunHistory } = await import('@/components/CollectionRunner/fakeRunHistory');
+  return { invoke: vi.fn(async (command: string, args?: unknown) => fakeRunHistory(data, command, args)) };
+});
 
-import { clearCompareBase, loadAllLastRuns, loadCompareBase, saveCompareBase, saveLastRun, type StoredRun } from './runHistory';
+import { clearCompareBase, loadLatestRun, loadCompareBase, saveCompareBase, saveLastRun, type StoredRun } from './runHistory';
 
 const run = (environmentName: string, finishedAt: string): StoredRun => ({ collectionId: 'f', collectionName: 'Flow', finishedAt, environmentName, entries: [] });
 
@@ -31,6 +27,6 @@ describe('run de referência da comparação', () => {
   it('não aparece como "último run" (get_last_run do MCP)', async () => {
     await saveLastRun(run('QA', '2026-01-02'));
     await saveCompareBase('f', run('DEV', '2026-01-09'), '2026-01-02');
-    expect((await loadAllLastRuns()).map(r => r.environmentName)).toEqual(['QA']);
+    expect((await loadLatestRun())?.environmentName).toBe('QA');
   });
 });

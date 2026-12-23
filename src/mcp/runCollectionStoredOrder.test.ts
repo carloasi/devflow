@@ -4,17 +4,12 @@ import { describe, expect, it, vi } from 'vitest';
 // O run do run_collection guardado na ordem da pasta: reaberto na tela, o
 // "Run from here" segue essa ordem.
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 const data = vi.hoisted(() => new Map<string, unknown>());
-vi.mock('@tauri-apps/plugin-store', () => ({
-  LazyStore: class {
-    get = async (k: string) => data.get(k);
-    set = async (k: string, v: unknown) => { data.set(k, v); };
-    delete = async (k: string) => data.delete(k);
-    keys = async () => [...data.keys()];
-  },
-}));
+vi.mock('@tauri-apps/api/core', async () => {
+  const { fakeRunHistory } = await import('@/components/CollectionRunner/fakeRunHistory');
+  return { invoke: vi.fn(async (command: string, args?: unknown) => fakeRunHistory(data, command, args)) };
+});
 vi.mock('@/components/CollectionRunner/runCollectionRequest', async original => ({
   ...(await original<object>()),
   runCollectionRequest: vi.fn(async (item: { id: string; name: string }, env: Record<string, string>) => ({

@@ -1,4 +1,4 @@
-import { LazyStore } from '@tauri-apps/plugin-store';
+import { invoke } from '@tauri-apps/api/core';
 import type { RunEntry } from './runCollectionRequest';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -13,6 +13,9 @@ import type { RunEntry } from './runCollectionRequest';
 // isso já aparecia como "Showing 9.8 KB of 15.2 KB" ao reabrir o painel. Em
 // arquivo o corte deixa de ser necessário, e o run restaurado passa a ser
 // igual ao que estava na tela.
+//
+// Um arquivo por run (storage_crypto.rs), e não um store com todos: nele cada
+// run regravava os de todas as pastas.
 // ─────────────────────────────────────────────────────────────────────────
 
 export interface StoredRun {
@@ -35,11 +38,14 @@ export interface StoredRun {
   truncated?: boolean;
 }
 
-// autoSave com debounce: um run grava uma vez no fim, mas execuções em
-// sequência não precisam bater no disco a cada uma.
-const store = new LazyStore('runner-history.devflow', { autoSave: 300 });
-
-const KEY_PREFIX = 'lastRun:';
+// Um por vez, na ordem dos pedidos: o Rust atende em paralelo, e o run do Pause
+// podia ser gravado por cima do run do fim.
+let pending: Promise<unknown> = Promise.resolve();
+function inOrder<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  const next = pending.then(() => invoke<T>(command, args));
+  pending = next.catch(() => {});
+  return next;
+}
 
 // Teto de segurança, não de cota: em arquivo não há o limite que havia no
 // localStorage, mas um run com respostas gigantes também não deve virar um
@@ -186,7 +192,7 @@ export function onRunStored(listener: (run: StoredRun) => void): () => void {
 
 export async function saveLastRun(run: StoredRun): Promise<void> {
   try {
-    await store.set(KEY_PREFIX + run.collectionId, trimRunForStorage(run));
+    await inOrder('runner_history_save', { kind: 'lastRun', id: run.collectionId, run: trimRunForStorage(run) });
     storedListeners.forEach(listener => listener(run));
   } catch (e) {
     // Perder o histórico não pode derrubar o run que acabou de terminar: ele
@@ -195,36 +201,30 @@ export async function saveLastRun(run: StoredRun): Promise<void> {
   }
 }
 
+// O formato pode ter mudado entre versões; um objeto sem entries
+// renderizaria quebrado em vez de simplesmente não restaurar nada.
+const readable = (run: StoredRun | null | undefined) => (run && Array.isArray(run.entries) ? unpackEnv(run) : null);
+
 export async function loadLastRun(collectionId: string): Promise<StoredRun | null> {
   try {
-    const parsed = await store.get<StoredRun>(KEY_PREFIX + collectionId);
-    // O formato pode ter mudado entre versões; um objeto sem entries
-    // renderizaria quebrado em vez de simplesmente não restaurar nada.
-    if (!parsed || !Array.isArray(parsed.entries)) return null;
-    return unpackEnv(parsed);
+    return readable(await inOrder<StoredRun | null>('runner_history_load', { kind: 'lastRun', id: collectionId }));
   } catch {
     return null;
   }
 }
 
 /**
- * Todos os runs guardados, do mais recente para o mais antigo.
- *
- * Lista as chaves porque o armazenamento é indexado por collection, e quem
- * pergunta "o que rodou por último?" — o agente do MCP — não sabe de qual
- * collection se trata. Era exatamente o caso em que ele pedia pro usuário
- * executar de novo algo que já estava executado.
+ * O run mais recente entre todas as pastas: quem pergunta "o que rodou por
+ * último?" — o agente do MCP — não sabe de qual collection se trata. Era
+ * exatamente o caso em que ele pedia pro usuário executar de novo algo que já
+ * estava executado.
  */
-export async function loadAllLastRuns(): Promise<StoredRun[]> {
+export async function loadLatestRun(): Promise<StoredRun | null> {
   try {
-    const keys = (await store.keys()).filter(k => k.startsWith(KEY_PREFIX));
-    const runs = await Promise.all(keys.map(k => loadLastRun(k.slice(KEY_PREFIX.length))));
-    return runs
-      .filter((r): r is StoredRun => r !== null)
-      .sort((a, b) => (a.finishedAt < b.finishedAt ? 1 : -1));
+    return readable(await inOrder<StoredRun | null>('runner_history_latest'));
   } catch (e) {
-    console.log("Could not list stored runs:", e);
-    return [];
+    console.log("Could not read the stored runs:", e);
+    return null;
   }
 }
 
@@ -234,11 +234,9 @@ export async function loadAllLastRuns(): Promise<StoredRun[]> {
 // o finishedAt do segundo: se depois dele rodou outra coisa (na tela ou pelo
 // MCP), o par não vale mais.
 //
-// Prefixo próprio: o loadAllLastRuns (get_last_run do MCP) não deve tomar a
+// Tipo próprio (compareBase): o loadLatestRun (get_last_run do MCP) não deve tomar a
 // referência por "o que rodou por último".
 // ─────────────────────────────────────────────────────────────────────────
-
-const COMPARE_PREFIX = 'compareBase:';
 
 export interface StoredCompareBase {
   base: StoredRun;
@@ -248,7 +246,8 @@ export interface StoredCompareBase {
 
 export async function saveCompareBase(collectionId: string, base: StoredRun, otherFinishedAt: string): Promise<void> {
   try {
-    await store.set(COMPARE_PREFIX + collectionId, { base: trimRunForStorage(base), otherFinishedAt });
+    const run: StoredCompareBase = { base: trimRunForStorage(base), otherFinishedAt };
+    await inOrder('runner_history_save', { kind: 'compareBase', id: collectionId, run });
   } catch (e) {
     console.log("Could not store the compared run:", e);
   }
@@ -257,7 +256,7 @@ export async function saveCompareBase(collectionId: string, base: StoredRun, oth
 /** A referência do último run guardado, se ele foi um "Run again in…". */
 export async function loadCompareBase(collectionId: string, lastFinishedAt: string): Promise<StoredRun | null> {
   try {
-    const stored = await store.get<StoredCompareBase>(COMPARE_PREFIX + collectionId);
+    const stored = await inOrder<StoredCompareBase | null>('runner_history_load', { kind: 'compareBase', id: collectionId });
     if (!stored || stored.otherFinishedAt !== lastFinishedAt || !Array.isArray(stored.base?.entries)) return null;
     // Linhas cortadas pra caber: os passos que faltam pareceriam "só no outro".
     if (stored.base.truncated) return null;
@@ -269,7 +268,7 @@ export async function loadCompareBase(collectionId: string, lastFinishedAt: stri
 
 export async function clearCompareBase(collectionId: string): Promise<void> {
   try {
-    await store.delete(COMPARE_PREFIX + collectionId);
+    await inOrder('runner_history_delete', { kind: 'compareBase', id: collectionId });
   } catch (e) {
     console.log("Could not clear the compared run:", e);
   }
@@ -277,7 +276,7 @@ export async function clearCompareBase(collectionId: string): Promise<void> {
 
 export async function clearLastRun(collectionId: string): Promise<void> {
   try {
-    await store.delete(KEY_PREFIX + collectionId);
+    await inOrder('runner_history_delete', { kind: 'lastRun', id: collectionId });
   } catch (e) {
     console.log("Could not clear the last run:", e);
   }

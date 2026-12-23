@@ -12,7 +12,6 @@ import { createRoot, type Root } from 'react-dom/client';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.setConfig({ testTimeout: 120_000 });
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => undefined) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ open: vi.fn(async () => 'C:/dados.csv'), save: vi.fn() }));
 vi.mock('@tauri-apps/plugin-fs', () => ({ readTextFile: vi.fn(async () => 'caso\nc1\nc2\nc3'), writeTextFile: vi.fn() }));
@@ -24,14 +23,10 @@ vi.mock('@/components/EnvironmentContext', () => {
   return { useEnvironment: () => value };
 });
 const data = vi.hoisted(() => new Map<string, unknown>());
-vi.mock('@tauri-apps/plugin-store', () => ({
-  LazyStore: class {
-    get = async (k: string) => data.get(k);
-    set = async (k: string, v: unknown) => { data.set(k, v); };
-    delete = async (k: string) => data.delete(k);
-    keys = async () => [...data.keys()];
-  },
-}));
+vi.mock('@tauri-apps/api/core', async () => {
+  const { fakeRunHistory } = await import('@/components/CollectionRunner/fakeRunHistory');
+  return { invoke: vi.fn(async (command: string, args?: unknown) => fakeRunHistory(data, command, args)) };
+});
 const send = vi.hoisted(() => ({ fn: async (_item: { id: string }, _env: Record<string, string>): Promise<unknown> => undefined }));
 vi.mock('./runCollectionRequest', async original => ({
   ...(await original<object>()),

@@ -17,7 +17,7 @@ vi.mock('@/components/CollectionRunner/runHistory', () => ({
       },
     ],
   })),
-  loadAllLastRuns: vi.fn(async () => []),
+  loadLatestRun: vi.fn(async () => null),
   // O run_collection grava o próprio run (ver o teste "run_collection grava o run").
   saveLastRun: vi.fn(async () => {}),
 }));

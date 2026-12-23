@@ -4,17 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // Comparar dois environments pelo MCP: run_collection com compareWithLastRun e
 // get_last_run com comparison.
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 const data = vi.hoisted(() => new Map<string, unknown>());
-vi.mock('@tauri-apps/plugin-store', () => ({
-  LazyStore: class {
-    get = async (k: string) => data.get(k);
-    set = async (k: string, v: unknown) => { data.set(k, v); };
-    delete = async (k: string) => data.delete(k);
-    keys = async () => [...data.keys()];
-  },
-}));
+vi.mock('@tauri-apps/api/core', async () => {
+  const { fakeRunHistory } = await import('@/components/CollectionRunner/fakeRunHistory');
+  return { invoke: vi.fn(async (command: string, args?: unknown) => fakeRunHistory(data, command, args)) };
+});
 
 const sent: { name: string; env: Record<string, string>; cookieJar?: string }[] = [];
 vi.mock('@/components/CollectionRunner/runCollectionRequest', async original => ({

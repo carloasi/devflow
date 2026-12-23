@@ -9,7 +9,8 @@ const GH_TOKEN_KEY = 'gh_sync_token';
 // src-tauri/src/storage_crypto.rs — arquivo novo entra na lista de lá também):
 // - workspaces.json / open-tabs.json / active-environment.json / tab-sessions.json
 //   (workspaceStore.ts, tabsStore.ts, activeEnvironmentStore.ts, tabSessionsStore.ts)
-// - runner-history.json: último run de cada collection (runHistory.ts)
+// - runner-history.json: o último run de cada collection até a 1.27; hoje é uma
+//   pasta com um arquivo por run (runHistory.ts), apagada pelo delete_storage_copies
 // - sync-base.json: estado comum da última sincronização (syncBase.ts)
 // - settings.json: compartilhado por store_get/set/delete e save_local_store no
 //   backend Rust — guarda collections e environments de TODOS os workspaces
@@ -46,7 +47,8 @@ export async function resetAppToFactoryDefaults(): Promise<void> {
     })
   );
 
-  // As cópias de segurança dos arquivos acima também têm os dados.
+  // As cópias de segurança dos arquivos acima também têm os dados. Leva junto
+  // os runs guardados do Runner.
   try {
     await invoke('delete_storage_copies');
   } catch (err) {

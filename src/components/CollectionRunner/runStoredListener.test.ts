@@ -1,14 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const data = vi.hoisted(() => new Map<string, unknown>());
-vi.mock('@tauri-apps/plugin-store', () => ({
-  LazyStore: class {
-    get = async (k: string) => data.get(k);
-    set = async (k: string, v: unknown) => { data.set(k, v); };
-    delete = async (k: string) => data.delete(k);
-    keys = async () => [...data.keys()];
-  },
-}));
+vi.mock('@tauri-apps/api/core', async () => {
+  const { fakeRunHistory } = await import('@/components/CollectionRunner/fakeRunHistory');
+  return { invoke: vi.fn(async (command: string, args?: unknown) => fakeRunHistory(data, command, args)) };
+});
 
 import { loadCompareBase, loadLastRun, onRunStored, saveCompareBase, saveLastRun, type StoredRun } from './runHistory';
 
@@ -23,6 +19,29 @@ describe('onRunStored', () => {
     off();
     await saveLastRun(run);
     expect(seen).toHaveLength(1);
+  });
+});
+
+describe('ordem das gravações', () => {
+  it('a do Pause, mesmo lenta, não fica por cima da do fim; quem lê depois vê a última', async () => {
+    const at = (finishedAt: string): StoredRun => ({ collectionId: 'o', collectionName: 'O', finishedAt, entries: [] });
+    const { invoke } = await import('@tauri-apps/api/core');
+    vi.mocked(invoke).mockImplementationOnce(async () => {
+      await new Promise(r => setTimeout(r, 20));
+      data.set('lastRun:o', at('pausa'));
+    });
+    void saveLastRun(at('pausa'));
+    void saveLastRun(at('fim'));
+    expect((await loadLastRun('o'))?.finishedAt).toBe('fim');
+  });
+
+  it('uma gravação que falha não trava as próximas', async () => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    vi.mocked(invoke).mockRejectedValueOnce(new Error('disco cheio'));
+    const run: StoredRun = { collectionId: 'p', collectionName: 'P', finishedAt: '1', entries: [] };
+    await saveLastRun(run);
+    await saveLastRun(run);
+    expect((await loadLastRun('p'))?.finishedAt).toBe('1');
   });
 });
 

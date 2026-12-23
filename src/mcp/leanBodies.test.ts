@@ -15,7 +15,7 @@ vi.mock('@/components/CollectionRunner/runHistory', () => ({
       { id: 'e1', itemId: 'a', iteration: 1, name: 'Order', state: 'success', outcome: { status: 'success', httpStatus: 500, responseTime: 5, tests: [], logs: [], variablesSet: [], fullResponseBody: BIG, responseBodySnippet: BIG.slice(0, 2000) } },
     ],
   })),
-  loadAllLastRuns: vi.fn(async () => []),
+  loadLatestRun: vi.fn(async () => null),
   saveLastRun: vi.fn(async () => {}),
 }));
 

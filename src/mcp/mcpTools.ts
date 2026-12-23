@@ -46,7 +46,7 @@ import { caseIdOf } from './suiteCase';
 import { scrubText } from './mcpCallLog';
 import { clientSyncFailures } from './clientSync';
 import { formattedJsonBody } from '@/lib/responseText';
-import { loadCompareBase, loadLastRun, loadAllLastRuns, saveCompareBase, saveLastRun, type StoredRun } from '@/components/CollectionRunner/runHistory';
+import { loadCompareBase, loadLastRun, loadLatestRun, saveCompareBase, saveLastRun, type StoredRun } from '@/components/CollectionRunner/runHistory';
 import { isMixedRun } from '@/components/CollectionRunner/runPairCompare';
 import { describeComparison } from './runComparison';
 import { looksLikeProduction } from '@/lib/productionEnv';
@@ -3451,7 +3451,7 @@ async function runTool(
 
     case 'get_last_run': {
       const folderId = args.folderId ? String(args.folderId) : null;
-      const run = folderId ? await loadLastRun(runKeyOf(ctx, folderId)) : (await loadAllLastRuns())[0] ?? null;
+      const run = folderId ? await loadLastRun(runKeyOf(ctx, folderId)) : await loadLatestRun();
 
       if (!run) {
         throw new Error(
@@ -3670,7 +3670,7 @@ async function runTool(
 
     case 'explain_failure': {
       const folderId = args?.folderId ? String(args.folderId) : null;
-      const run = folderId ? await loadLastRun(runKeyOf(ctx, folderId)) : (await loadAllLastRuns())[0] ?? null;
+      const run = folderId ? await loadLastRun(runKeyOf(ctx, folderId)) : await loadLatestRun();
       if (!run) {
         throw new Error(
           folderId
