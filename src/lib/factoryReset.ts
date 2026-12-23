@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { LazyStore } from '@tauri-apps/plugin-store';
 import { deleteSecret } from '@/lib/secureStorage';
+import { removeSkinImage } from '@/lib/skinImage';
 
 const GH_TOKEN_KEY = 'gh_sync_token';
 
@@ -59,6 +60,12 @@ export async function resetAppToFactoryDefaults(): Promise<void> {
     await deleteSecret(GH_TOKEN_KEY);
   } catch (err) {
     console.error('Erro ao apagar o token do GitHub durante o reset:', err);
+  }
+
+  try {
+    await removeSkinImage();
+  } catch (err) {
+    console.error('Erro ao apagar a imagem de fundo durante o reset:', err);
   }
 
   // Tema, zoom, histórico de respostas, indicador de pending push, tamanhos

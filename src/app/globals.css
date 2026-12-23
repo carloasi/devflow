@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "./skins/cyberpunk.css";
+@import "./skins/image.css";
 
 @theme {
   --color-pm-bg: #1c1c1c;
@@ -264,16 +265,212 @@
 
 /* Futuristic — preto-azulado quase sem luz, acentos neon ciano/magenta. */
 [data-theme='futuristic'] {
+  --color-pm-on-accent: var(--color-pm-bg);
   --color-pm-bg: #05070d;
   --color-pm-sidebar: #070a12;
-  --color-pm-border: #1b2740;
+  --color-pm-border: #1b2f4d;
   --color-pm-accent: #00f0ff;
+  --color-pm-accent-2: #ff2bd6;
   --color-pm-text: #e6faff;
-  --color-pm-text-muted: #5c7a94;
+  --color-pm-text-muted: #6d8fab;
   --color-pm-text-secondary: #9fd8e8;
   --color-pm-hover: #0d1522;
   --color-pm-row-active: #122033;
   --color-pm-surface: #080b14;
+}
+
+/* Circuit Board — substrato quase preto, trilhas verde-PCB, vias douradas. */
+[data-theme='circuit'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #060a08;
+  --color-pm-sidebar: #081009;
+  --color-pm-border: #1c4a30;
+  --color-pm-accent: #00ff9d;
+  --color-pm-accent-2: #d4a94a;
+  --color-pm-text: #d9ffe9;
+  --color-pm-text-muted: #739a84;
+  --color-pm-text-secondary: #9fcbb0;
+  --color-pm-hover: #0d1a12;
+  --color-pm-row-active: #11261a;
+  --color-pm-surface: #0a120d;
+}
+
+/* Pulse — roxo-escuro, dois brilhos nos cantos que respiram devagar. */
+[data-theme='pulse'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #0e0818;
+  --color-pm-sidebar: #120a1f;
+  --color-pm-border: #35234f;
+  --color-pm-accent: #9b6dff;
+  --color-pm-accent-2: #22d3ee;
+  --color-pm-text: #ece6fa;
+  --color-pm-text-muted: #9186b0;
+  --color-pm-text-secondary: #bfb2de;
+  --color-pm-hover: #1a1029;
+  --color-pm-row-active: #241738;
+  --color-pm-surface: #150d24;
+}
+
+/* Cyberpunk — skyline azul-marinho/roxo à noite, amarelo-neon + magenta +
+   ciano (paleta "Cyberpunk 2077": cartazes amarelos, letreiros magenta). */
+[data-theme='cyberpunk'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #0a0e1a;
+  --color-pm-sidebar: #110f24;
+  --color-pm-border: #5a1f7a;
+  --color-pm-accent: #fcee09;
+  --color-pm-accent-2: #ff2bd6;
+  --color-pm-text: #eef2ff;
+  --color-pm-text-muted: #8a93b8;
+  --color-pm-text-secondary: #aab4d4;
+  --color-pm-hover: #191a35;
+  --color-pm-row-active: #231f45;
+  --color-pm-surface: #13122b;
+}
+
+/* Arasaka — preto-avermelhado tipo "cyberdeck" militar, acento coral neon
+   (paleta do mockup "Arasaka Edition": painéis quase pretos, texto/bordas
+   em coral). */
+[data-theme='arasaka'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #11080a;
+  --color-pm-sidebar: #14090b;
+  --color-pm-border: #7a2e31;
+  --color-pm-accent: #f05a5a;
+  --color-pm-accent-2: #f59e0b;
+  --color-pm-text: #ffdcd7;
+  --color-pm-text-muted: #b87676;
+  --color-pm-text-secondary: #ee928d;
+  --color-pm-hover: #1f0d10;
+  --color-pm-row-active: #2b1114;
+  --color-pm-surface: #180b0d;
+}
+
+/* Rosé Pine — ameixa fechado com lavanda e rosa queimado. Sem animação. */
+[data-theme='rose-pine'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #191724;
+  --color-pm-sidebar: #1f1d2e;
+  --color-pm-border: #403d52;
+  --color-pm-accent: #c4a7e7;
+  --color-pm-accent-2: #ebbcba;
+  --color-pm-text: #e0def4;
+  --color-pm-text-muted: #908caa;
+  --color-pm-text-secondary: #c2bfda;
+  --color-pm-hover: #21202e;
+  --color-pm-row-active: #2a273f;
+  --color-pm-surface: #1f1d2e;
+}
+
+/* Kanagawa — tinta azul-índigo e papel antigo, da gravura da onda. Sem animação. */
+[data-theme='kanagawa'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #1f1f28;
+  --color-pm-sidebar: #16161d;
+  --color-pm-border: #363646;
+  --color-pm-accent: #7e9cd8;
+  --color-pm-accent-2: #ffa066;
+  --color-pm-text: #dcd7ba;
+  --color-pm-text-muted: #95928a;
+  --color-pm-text-secondary: #c8c093;
+  --color-pm-hover: #2a2a37;
+  --color-pm-row-active: #32323f;
+  --color-pm-surface: #1a1a22;
+}
+
+/* Graphite — quase monocromático, só um acento pêssego. Sem animação. */
+[data-theme='graphite'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #101010;
+  --color-pm-sidebar: #0b0b0b;
+  --color-pm-border: #2a2a2a;
+  --color-pm-accent: #ffc799;
+  --color-pm-accent-2: #99ffe4;
+  --color-pm-text: #f2f2f2;
+  --color-pm-text-muted: #8f8f8f;
+  --color-pm-text-secondary: #c4c4c4;
+  --color-pm-hover: #1a1a1a;
+  --color-pm-row-active: #232323;
+  --color-pm-surface: #161616;
+}
+
+/* Catppuccin Latte — claro azulado e suave, acento violeta. Sem animação. */
+[data-theme='latte'] {
+  --color-pm-bg: #eff1f5;
+  --color-pm-sidebar: #e6e9ef;
+  --color-pm-border: #ccd0da;
+  --color-pm-accent: #8839ef;
+  --color-pm-accent-2: #ea76cb;
+  --color-pm-text: #4c4f69;
+  --color-pm-text-muted: #5f6278;
+  --color-pm-text-secondary: #565973;
+  --color-pm-hover: #e2e5ec;
+  --color-pm-row-active: #d9dde5;
+  --color-pm-surface: #e6e9ef;
+}
+
+/* Aurora — noite polar com cortinas verdes e violeta que derivam devagar. */
+[data-theme='aurora'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #07111a;
+  --color-pm-sidebar: #0a1621;
+  --color-pm-border: #1d3b4a;
+  --color-pm-accent: #5eead4;
+  --color-pm-accent-2: #a78bfa;
+  --color-pm-text: #e4f4f4;
+  --color-pm-text-muted: #7b98a6;
+  --color-pm-text-secondary: #abc8d0;
+  --color-pm-hover: #0f1f2c;
+  --color-pm-row-active: #16303f;
+  --color-pm-surface: #0c1a26;
+}
+
+/* Nebula — espaço profundo: nebulosa parada e estrelas em deriva lenta. */
+[data-theme='nebula'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #0a0a1c;
+  --color-pm-sidebar: #0d0d24;
+  --color-pm-border: #2c2a58;
+  --color-pm-accent: #8ab4ff;
+  --color-pm-accent-2: #f0a6ff;
+  --color-pm-text: #eaebff;
+  --color-pm-text-muted: #8a8cb8;
+  --color-pm-text-secondary: #b9bbe3;
+  --color-pm-hover: #141433;
+  --color-pm-row-active: #1f1f47;
+  --color-pm-surface: #101029;
+}
+
+/* Synthwave — pôr do sol dos anos 80 e a grade neon correndo até você. */
+[data-theme='synthwave'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #1a1030;
+  --color-pm-sidebar: #1f1338;
+  --color-pm-border: #4a2a6e;
+  --color-pm-accent: #ff7edb;
+  --color-pm-accent-2: #36f9f6;
+  --color-pm-text: #f7eaff;
+  --color-pm-text-muted: #a593c4;
+  --color-pm-text-secondary: #cdb8e6;
+  --color-pm-hover: #281a45;
+  --color-pm-row-active: #342156;
+  --color-pm-surface: #231640;
+}
+
+/* Matrix — terminal de fósforo verde com duas camadas de chuva de código. */
+[data-theme='matrix'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #030805;
+  --color-pm-sidebar: #050c07;
+  --color-pm-border: #14401f;
+  --color-pm-accent: #39ff6a;
+  --color-pm-accent-2: #b6ffca;
+  --color-pm-text: #d3f9da;
+  --color-pm-text-muted: #6b9c76;
+  --color-pm-text-secondary: #98d0a3;
+  --color-pm-hover: #0a1810;
+  --color-pm-row-active: #10261a;
+  --color-pm-surface: #07110a;
 }
 
 /* Reset para o Tauri */
@@ -289,21 +486,181 @@ html, body, #__next {
 
 }
 
-/* Futuristic: brilho neon sutil e animado atrás do app — os painéis (sidebar,
-   editor, resposta) continuam com fundo sólido por cima, então isso só
-   aparece nas frestas entre eles, sem comprometer a legibilidade do texto. */
-[data-theme='futuristic'] body {
-  background-image: linear-gradient(120deg, rgba(0,240,255,0.08), rgba(255,43,214,0.06), rgba(0,240,255,0.08));
-  background-size: 200% 200%;
-  animation: futuristic-glow 18s ease-in-out infinite;
+/* ── Fundo dos temas com arte ──────────────────────────────────────────
+   Cada tema descreve o seu por variáveis: --theme-art (camada parada ou que
+   respira) e --theme-fx (camada em movimento), com -inset e -anim opcionais, e
+   --theme-veil (quanto o painel cobre). A arte fica em z-index:-1 e a cor do
+   tema no <html>; o que está entre os dois fica transparente.
+   Tema novo com arte: entra na lista abaixo.
+   :not([data-skin]): o skin tem fundo próprio. :has(#app-root): as janelas do
+   gravador são transparentes e não podem ganhar arte.
+   Só opacity/transform são animados, e com steps(): animar
+   background-position repintava a janela inteira a cada quadro. */
+html:not([data-skin]):is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'], [data-theme='cyberpunk'], [data-theme='arasaka'], [data-theme='aurora'], [data-theme='nebula'], [data-theme='synthwave'], [data-theme='matrix']) {
+  :is(body, body > .bg-background, #app-root) {
+    background: none;
+  }
+  body:has(#app-root)::before,
+  body:has(#app-root)::after {
+    content: '';
+    position: fixed;
+    z-index: -1;
+    pointer-events: none;
+  }
+  body:has(#app-root)::before {
+    inset: var(--theme-art-inset, 0);
+    background: var(--theme-art);
+    animation: var(--theme-art-anim, none);
+  }
+  body:has(#app-root)::after {
+    inset: var(--theme-fx-inset, 0);
+    background: var(--theme-fx, none);
+    transform-origin: var(--theme-fx-origin, center);
+    animation: var(--theme-fx-anim, none);
+  }
+  :is(#sidebar-panel, #main-panel) {
+    background-color: color-mix(in srgb, var(--color-pm-bg) var(--theme-veil, 86%), transparent);
+  }
+  :is(#sidebar-panel, #main-panel) .bg-pm-bg:not(.sticky, .absolute, .fixed) {
+    background-color: transparent;
+  }
+  #sidebar-panel .bg-pm-sidebar.h-full {
+    background-color: transparent;
+  }
+  header[data-tauri-drag-region] {
+    background-color: color-mix(in srgb, var(--color-pm-bg) 62%, transparent);
+  }
 }
-@keyframes futuristic-glow {
-  0% { background-position: 0% 50%; }
-  50% { background-position: 100% 50%; }
-  100% { background-position: 0% 50%; }
+
+/* Acento neon ou pastel é claro demais pra texto branco. */
+.bg-pm-accent.text-white {
+  color: var(--color-pm-on-accent, #fff);
+}
+/* Faixa da aba ativa: segunda cor do tema, se ele tiver uma. */
+#tab-bar span.bg-\[\#047ae7\] {
+  background-color: var(--color-pm-accent-2, #047ae7);
+}
+
+/* Futuristic: névoa ciano de um lado, magenta do outro. */
+[data-theme='futuristic'] {
+  --theme-art-anim: theme-breathe 6s steps(60) infinite alternate;
+  --theme-art:
+    radial-gradient(ellipse 60% 70% at 0% 0%, rgb(0 240 255 / 0.38), transparent 70%),
+    radial-gradient(ellipse 60% 70% at 100% 100%, rgb(255 43 214 / 0.34), transparent 70%),
+    radial-gradient(ellipse 35% 30% at 100% 0%, rgb(255 43 214 / 0.3), transparent 70%);
+}
+
+/* Circuit Board: trilhas com curvas de 45°, vias douradas e um chip. */
+[data-theme='circuit'] {
+  --theme-art: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cg fill='none' stroke='%2300ff9d'%3E%3Cpath d='M0 40h50l20 20h60l20-20h90M0 120h30l30 30h70l30-30h80M0 200h90l20-20h40l20 20h70' stroke-opacity='.75'/%3E%3Cpath d='M30 0v72M210 240v-50l-16-16v-28M150 240v-14l-14-14M170 0v16l12 12v50' stroke-opacity='.45'/%3E%3Cpath d='M82 90h40v30H82zM88 90v-7m9 7v-7m9 7v-7m9 7v-7M88 120v7m9-7v7m9-7v7m9-7v7' stroke-opacity='.6'/%3E%3C/g%3E%3Cg fill='%23060a08' stroke='%23d4a94a' stroke-width='1.5'%3E%3Ccircle cx='30' cy='75' r='3'/%3E%3Ccircle cx='194' cy='143' r='3'/%3E%3Ccircle cx='134' cy='210' r='3'/%3E%3Ccircle cx='182' cy='81' r='3'/%3E%3C/g%3E%3C/svg%3E") 0 -24px;
+}
+
+/* Pulse: dois brilhos em cantos opostos. */
+[data-theme='pulse'] {
+  --theme-art-anim: theme-breathe 6s steps(60) infinite alternate;
+  --theme-art:
+    radial-gradient(circle at 0% 0%, rgb(155 109 255 / 0.75), transparent 50%),
+    radial-gradient(circle at 100% 100%, rgb(34 211 238 / 0.6), transparent 50%);
+}
+
+/* Cyberpunk: skyline com cartaz amarelo e letreiro magenta — grande no rodapé
+   e em miniatura na barra de título —, sob a névoa neon da cidade. */
+[data-theme='cyberpunk'] {
+  --theme-beam: #00f0ff;
+  --theme-city: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='160'%3E%3Cpath d='M0 160V80h50V48h40v40h60V30h34v44h60V56h48v34h50V20h30v60h66V44h44v40h60V34h36v52h62v74z' fill='%231f1146'/%3E%3Cpath d='M0 160V96h34V60h30v36h22V34h14V14h4v20h14v62h28V70h44v26h18V44l26-16v68h34V84h40V50h36v46h22V26h10V8h4v18h10v70h34V64h46v32h28V40h30v56h34V78h34v18h44v64z' fill='%230a0e1a' stroke='%238a35c9'/%3E%3Cg stroke-width='3' stroke-dasharray='3 4' fill='none'%3E%3Cpath d='M92 46h20M92 66h20M92 86h20M314 62h24M314 82h24M430 78h34' stroke='%2300f0ff'/%3E%3Cpath d='M40 72h20M40 92h20M214 60h16M214 80h16M370 40h16M370 60h16M370 80h16' stroke='%23fcee09'/%3E%3Cpath d='M152 84h32M568 90h24M274 94h30' stroke='%23ff2bd6'/%3E%3C/g%3E%3Cpath d='M156 70v-6m24 6v-6' stroke='%23fcee09'/%3E%3Crect x='148' y='44' width='40' height='20' fill='%23fcee09'/%3E%3Ctext x='168' y='60' font-size='16' font-weight='700' text-anchor='middle' fill='%230a0e1a'%3E%E9%9B%BB%3C/text%3E%3Crect x='503' y='46' width='20' height='42' fill='%230a0e1a' stroke='%23ff2bd6' stroke-width='1.5'/%3E%3Ctext x='513' y='64' font-size='15' text-anchor='middle' fill='%23ff2bd6'%3E%E6%AD%A6%3Ctspan x='513' dy='17'%3E%E5%A3%AB%3C/tspan%3E%3C/text%3E%3Cpath d='M326 24l8 5v9l-8 5-8-5v-9z' fill='none' stroke='%2300f0ff'/%3E%3Ccircle cx='102' cy='13' r='2' fill='%23ff3b3b'/%3E%3Ccircle cx='378' cy='8' r='2' fill='%23ff3b3b'/%3E%3C/svg%3E");
+  --theme-art:
+    var(--theme-city) 0 0 / auto 44px repeat-x,
+    var(--theme-city) 0 calc(100% - 24px) / auto 300px repeat-x,
+    linear-gradient(to top, rgb(255 43 214 / 0.4), rgb(90 31 122 / 0.35) 45%, transparent 80%);
+}
+
+/* Arasaka: HUD de cyberdeck em coral — mira, código de barras, binário e
+   武士 em contorno. */
+[data-theme='arasaka'] {
+  --theme-beam: var(--color-pm-accent);
+  --theme-art:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='44'%3E%3Cg fill='none' stroke='%23f05a5a'%3E%3Cpath d='M8 18V8h10M472 26v10h-10' stroke-width='2'/%3E%3Cpath d='M330 9v26m4-26v26m7-26v26m3-26v26m8-26v26m5-26v26m3-26v26m9-26v26m4-26v26' stroke-width='2' stroke-opacity='.55'/%3E%3C/g%3E%3Ctext x='400' y='26' font-family='monospace' font-size='9' fill='%23f05a5a' fill-opacity='.7'%3E01001101%3C/text%3E%3C/svg%3E") 0 0 repeat-x,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='300'%3E%3Cg fill='none' stroke='%23f05a5a'%3E%3Cpath d='M10 30V10h20M470 240v20h-20' stroke-width='2'/%3E%3Cpath d='M0 60L480 240' stroke-opacity='.3'/%3E%3Ccircle cx='110' cy='180' r='34' stroke-opacity='.6'/%3E%3Cpath d='M110 136v24m0 40v24m-44-44h24m40 0h24' stroke-opacity='.8'/%3E%3C/g%3E%3Ctext x='380' y='254' font-family='monospace' font-size='9' fill='%23f05a5a' fill-opacity='.7'%3E1010%3C/text%3E%3Ctext x='330' y='190' font-size='84' font-weight='700' text-anchor='middle' fill='none' stroke='%23f05a5a' stroke-width='1.5'%3E%E6%AD%A6%E5%A3%AB%3C/text%3E%3Ccircle cx='110' cy='180' r='3' fill='%23f59e0b'/%3E%3C/svg%3E") 0 100% repeat-x;
+}
+
+[data-theme='aurora'] {
+  --theme-art: linear-gradient(to top, rgb(94 234 212 / 0.12), transparent 50%);
+  --theme-fx:
+    radial-gradient(ellipse 45% 22% at 30% 28%, rgb(94 234 212 / 0.6), transparent 70%),
+    radial-gradient(ellipse 40% 26% at 68% 36%, rgb(167 139 250 / 0.6), transparent 70%),
+    radial-gradient(ellipse 50% 16% at 52% 66%, rgb(74 222 128 / 0.4), transparent 70%);
+  --theme-fx-inset: -20%;
+  --theme-fx-anim: theme-drift 18s steps(180) infinite alternate;
+}
+
+[data-theme='nebula'] {
+  --theme-art:
+    radial-gradient(ellipse 50% 45% at 75% 25%, rgb(140 90 255 / 0.5), transparent 70%),
+    radial-gradient(ellipse 45% 40% at 20% 80%, rgb(240 120 255 / 0.34), transparent 70%),
+    radial-gradient(ellipse 30% 30% at 55% 60%, rgb(90 150 255 / 0.3), transparent 70%);
+  --theme-fx: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='400'%3E%3Ccircle cx='3' cy='365' r='0.8' fill='%23fff' fill-opacity='0.86'/%3E%3Ccircle cx='212' cy='132' r='1.4' fill='%23f0a6ff' fill-opacity='0.77'/%3E%3Ccircle cx='272' cy='253' r='1.5' fill='%23fff' fill-opacity='0.69'/%3E%3Ccircle cx='281' cy='278' r='0.6' fill='%23f0a6ff' fill-opacity='0.73'/%3E%3Ccircle cx='366' cy='321' r='0.6' fill='%23cfe0ff' fill-opacity='0.96'/%3E%3Ccircle cx='274' cy='256' r='1.2' fill='%23f0a6ff' fill-opacity='0.95'/%3E%3Ccircle cx='149' cy='135' r='1.5' fill='%23fff' fill-opacity='0.58'/%3E%3Ccircle cx='120' cy='171' r='0.9' fill='%23f0a6ff' fill-opacity='0.78'/%3E%3Ccircle cx='290' cy='348' r='0.6' fill='%23fff' fill-opacity='0.78'/%3E%3Ccircle cx='203' cy='169' r='0.7' fill='%23f0a6ff' fill-opacity='0.53'/%3E%3Ccircle cx='146' cy='138' r='1.3' fill='%23f0a6ff' fill-opacity='0.76'/%3E%3Ccircle cx='68' cy='162' r='0.8' fill='%23cfe0ff' fill-opacity='0.71'/%3E%3Ccircle cx='134' cy='212' r='1.2' fill='%23fff' fill-opacity='0.95'/%3E%3Ccircle cx='183' cy='343' r='1.3' fill='%23cfe0ff' fill-opacity='0.76'/%3E%3Ccircle cx='201' cy='274' r='1.6' fill='%23cfe0ff' fill-opacity='0.85'/%3E%3Ccircle cx='101' cy='234' r='0.9' fill='%23fff' fill-opacity='0.70'/%3E%3Ccircle cx='316' cy='348' r='0.6' fill='%23f0a6ff' fill-opacity='0.54'/%3E%3Ccircle cx='163' cy='63' r='0.6' fill='%23f0a6ff' fill-opacity='0.61'/%3E%3Ccircle cx='252' cy='59' r='1.0' fill='%23cfe0ff' fill-opacity='0.57'/%3E%3Ccircle cx='366' cy='351' r='1.6' fill='%23f0a6ff' fill-opacity='0.95'/%3E%3Ccircle cx='302' cy='111' r='0.5' fill='%23fff' fill-opacity='0.54'/%3E%3Ccircle cx='3' cy='246' r='0.8' fill='%23f0a6ff' fill-opacity='0.74'/%3E%3Ccircle cx='273' cy='96' r='1.6' fill='%23fff' fill-opacity='0.69'/%3E%3Ccircle cx='355' cy='49' r='1.1' fill='%23fff' fill-opacity='0.96'/%3E%3Ccircle cx='253' cy='366' r='0.5' fill='%23f0a6ff' fill-opacity='0.59'/%3E%3Ccircle cx='384' cy='225' r='1.3' fill='%23fff' fill-opacity='0.61'/%3E%3Ccircle cx='85' cy='225' r='0.6' fill='%23f0a6ff' fill-opacity='0.85'/%3E%3Ccircle cx='284' cy='199' r='0.5' fill='%23fff' fill-opacity='0.96'/%3E%3Ccircle cx='54' cy='274' r='1.6' fill='%23fff' fill-opacity='0.94'/%3E%3Ccircle cx='342' cy='394' r='1.6' fill='%23f0a6ff' fill-opacity='0.71'/%3E%3Ccircle cx='100' cy='289' r='1.6' fill='%23cfe0ff' fill-opacity='0.62'/%3E%3Ccircle cx='162' cy='352' r='1.2' fill='%23cfe0ff' fill-opacity='0.81'/%3E%3Ccircle cx='292' cy='134' r='1.4' fill='%23cfe0ff' fill-opacity='0.60'/%3E%3Ccircle cx='125' cy='391' r='1.7' fill='%23cfe0ff' fill-opacity='0.94'/%3E%3Ccircle cx='364' cy='81' r='1.3' fill='%23fff' fill-opacity='0.75'/%3E%3Ccircle cx='222' cy='306' r='1.6' fill='%23cfe0ff' fill-opacity='0.59'/%3E%3Ccircle cx='178' cy='68' r='1.3' fill='%23cfe0ff' fill-opacity='0.78'/%3E%3Ccircle cx='202' cy='301' r='0.9' fill='%23f0a6ff' fill-opacity='0.51'/%3E%3Ccircle cx='120' cy='216' r='0.7' fill='%23f0a6ff' fill-opacity='0.65'/%3E%3Ccircle cx='95' cy='262' r='1.0' fill='%23fff' fill-opacity='0.89'/%3E%3Ccircle cx='327' cy='363' r='1.6' fill='%23f0a6ff' fill-opacity='0.98'/%3E%3Ccircle cx='12' cy='303' r='1.2' fill='%23f0a6ff' fill-opacity='0.95'/%3E%3Ccircle cx='17' cy='56' r='0.6' fill='%23fff' fill-opacity='0.54'/%3E%3Ccircle cx='6' cy='241' r='1.6' fill='%23fff' fill-opacity='0.57'/%3E%3Ccircle cx='82' cy='268' r='0.8' fill='%23cfe0ff' fill-opacity='1.00'/%3E%3Ccircle cx='169' cy='268' r='1.4' fill='%23cfe0ff' fill-opacity='0.71'/%3E%3C/svg%3E");
+  --theme-fx-inset: 0 -400px -400px 0;
+  --theme-fx-anim: theme-stars 60s steps(600) infinite;
+}
+
+[data-theme='synthwave'] {
+  --theme-veil: 80%;
+  --theme-art:
+    linear-gradient(#ff7edb 0 0) 0 62% / 100% 2px no-repeat,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='180'%3E%3Cdefs%3E%3ClinearGradient id='g' x2='0' y2='1'%3E%3Cstop stop-color='%23ffd86b'/%3E%3Cstop offset='.55' stop-color='%23ff7a9c'/%3E%3Cstop offset='1' stop-color='%23ff2f9e'/%3E%3C/linearGradient%3E%3CclipPath id='c'%3E%3Cpath d='M0 0h360v87H0zM0 93h360v19H0zM0 120h360v16H0zM0 146h360v11H0zM0 169h360v11H0z'/%3E%3C/clipPath%3E%3C/defs%3E%3Cpath fill='url(%23g)' clip-path='url(%23c)' d='M0 180a180 180 0 0 1 360 0z'/%3E%3C/svg%3E") 62% calc(62% - 68px) / 360px 180px no-repeat,
+    linear-gradient(to bottom, #1a1030, #3b1560 45%, #7a1f7a 62%, #1a0b2e 62%);
+  --theme-fx:
+    linear-gradient(to right, rgb(54 249 246 / 0.75) 1.5px, transparent 1.5px) 0 0 / 60px 60px,
+    linear-gradient(to bottom, rgb(255 126 219 / 0.85) 1.5px, transparent 1.5px) 0 0 / 60px 60px;
+  --theme-fx-inset: 62% -100% -120%;
+  --theme-fx-origin: 50% 0;
+  --theme-fx-anim: theme-floor 3s steps(45) infinite;
+}
+
+[data-theme='matrix'] {
+  --theme-veil: 89%;
+  --theme-art: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='420' height='600'%3E%3Cg font-family='monospace' font-size='15' text-anchor='middle' fill='%2339ff6a'%3E%3Ctext x='13' y='135' fill-opacity='0.05'%3E3%3C/text%3E%3Ctext x='13' y='155' fill-opacity='0.10'%3E9%3C/text%3E%3Ctext x='13' y='175' fill-opacity='0.15'%3E%E3%82%AB%3C/text%3E%3Ctext x='13' y='195' fill-opacity='0.20'%3E7%3C/text%3E%3Ctext x='13' y='215' fill-opacity='0.25'%3E%E3%83%84%3C/text%3E%3Ctext x='13' y='235' fill-opacity='0.30'%3E%E3%82%AA%3C/text%3E%3Ctext x='13' y='255' fill-opacity='0.35'%3E%E3%82%AF%3C/text%3E%3Ctext x='13' y='275' fill-opacity='0.40'%3E%E3%83%8B%3C/text%3E%3Ctext x='13' y='295' fill='%23d9ffe2'%3E%E3%82%AB%3C/text%3E%3Ctext x='39' y='175' fill-opacity='0.05'%3E%E3%83%8C%3C/text%3E%3Ctext x='39' y='195' fill-opacity='0.10'%3E%E3%83%88%3C/text%3E%3Ctext x='39' y='215' fill-opacity='0.15'%3E%E3%83%81%3C/text%3E%3Ctext x='39' y='235' fill-opacity='0.20'%3E9%3C/text%3E%3Ctext x='39' y='255' fill-opacity='0.25'%3E%E3%82%A6%3C/text%3E%3Ctext x='39' y='275' fill-opacity='0.30'%3E%E3%82%BD%3C/text%3E%3Ctext x='39' y='295' fill-opacity='0.35'%3E%E3%82%B7%3C/text%3E%3Ctext x='39' y='315' fill-opacity='0.40'%3E%E3%82%A2%3C/text%3E%3Ctext x='39' y='335' fill='%23d9ffe2'%3E%E3%82%A2%3C/text%3E%3Ctext x='66' y='55' fill-opacity='0.04'%3E%E3%82%B1%3C/text%3E%3Ctext x='66' y='75' fill-opacity='0.07'%3E7%3C/text%3E%3Ctext x='66' y='95' fill-opacity='0.11'%3E2%3C/text%3E%3Ctext x='66' y='115' fill-opacity='0.15'%3E1%3C/text%3E%3Ctext x='66' y='135' fill-opacity='0.19'%3E%E3%82%BF%3C/text%3E%3Ctext x='66' y='155' fill-opacity='0.23'%3E4%3C/text%3E%3Ctext x='66' y='175' fill-opacity='0.26'%3E8%3C/text%3E%3Ctext x='66' y='195' fill-opacity='0.30'%3E3%3C/text%3E%3Ctext x='66' y='215' fill-opacity='0.34'%3E%E3%83%8D%3C/text%3E%3Ctext x='66' y='235' fill-opacity='0.38'%3E%E3%83%8A%3C/text%3E%3Ctext x='66' y='255' fill-opacity='0.41'%3E%E3%82%B9%3C/text%3E%3Ctext x='66' y='275' fill='%23d9ffe2'%3E%E3%82%BD%3C/text%3E%3Ctext x='92' y='295' fill-opacity='0.03'%3E%E3%83%88%3C/text%3E%3Ctext x='92' y='315' fill-opacity='0.07'%3E0%3C/text%3E%3Ctext x='92' y='335' fill-opacity='0.10'%3E%E3%83%8D%3C/text%3E%3Ctext x='92' y='355' fill-opacity='0.14'%3E%E3%83%8C%3C/text%3E%3Ctext x='92' y='375' fill-opacity='0.17'%3E0%3C/text%3E%3Ctext x='92' y='395' fill-opacity='0.21'%3E5%3C/text%3E%3Ctext x='92' y='415' fill-opacity='0.24'%3E4%3C/text%3E%3Ctext x='92' y='435' fill-opacity='0.28'%3E9%3C/text%3E%3Ctext x='92' y='455' fill-opacity='0.31'%3E%E3%82%BF%3C/text%3E%3Ctext x='92' y='475' fill-opacity='0.35'%3E%E3%83%84%3C/text%3E%3Ctext x='92' y='495' fill-opacity='0.38'%3E8%3C/text%3E%3Ctext x='92' y='515' fill-opacity='0.42'%3E9%3C/text%3E%3Ctext x='92' y='535' fill='%23d9ffe2'%3E%E3%82%B9%3C/text%3E%3Ctext x='118' y='215' fill-opacity='0.05'%3E5%3C/text%3E%3Ctext x='118' y='235' fill-opacity='0.10'%3E%E3%83%8E%3C/text%3E%3Ctext x='118' y='255' fill-opacity='0.15'%3E0%3C/text%3E%3Ctext x='118' y='275' fill-opacity='0.20'%3E8%3C/text%3E%3Ctext x='118' y='295' fill-opacity='0.25'%3E2%3C/text%3E%3Ctext x='118' y='315' fill-opacity='0.30'%3E%E3%82%AF%3C/text%3E%3Ctext x='118' y='335' fill-opacity='0.35'%3E%E3%82%B1%3C/text%3E%3Ctext x='118' y='355' fill-opacity='0.40'%3E2%3C/text%3E%3Ctext x='118' y='375' fill='%23d9ffe2'%3E%E3%82%A8%3C/text%3E%3Ctext x='144' y='495' fill-opacity='0.03'%3E%E3%83%8C%3C/text%3E%3Ctext x='144' y='515' fill-opacity='0.05'%3E%E3%83%8E%3C/text%3E%3Ctext x='144' y='535' fill-opacity='0.08'%3E%E3%83%86%3C/text%3E%3Ctext x='144' y='555' fill-opacity='0.11'%3E%E3%82%BF%3C/text%3E%3Ctext x='144' y='575' fill-opacity='0.13'%3E5%3C/text%3E%3Ctext x='144' y='595' fill-opacity='0.16'%3E%E3%83%88%3C/text%3E%3Ctext x='144' y='15' fill-opacity='0.19'%3E5%3C/text%3E%3Ctext x='144' y='35' fill-opacity='0.21'%3E%E3%82%B3%3C/text%3E%3Ctext x='144' y='55' fill-opacity='0.24'%3E%E3%83%8E%3C/text%3E%3Ctext x='144' y='75' fill-opacity='0.26'%3E%E3%82%BF%3C/text%3E%3Ctext x='144' y='95' fill-opacity='0.29'%3E%E3%82%BB%3C/text%3E%3Ctext x='144' y='115' fill-opacity='0.32'%3E%E3%82%AD%3C/text%3E%3Ctext x='144' y='135' fill-opacity='0.34'%3E%E3%83%8A%3C/text%3E%3Ctext x='144' y='155' fill-opacity='0.37'%3E%E3%82%B1%3C/text%3E%3Ctext x='144' y='175' fill-opacity='0.40'%3E6%3C/text%3E%3Ctext x='144' y='195' fill-opacity='0.42'%3E3%3C/text%3E%3Ctext x='144' y='215' fill='%23d9ffe2'%3E%E3%82%B7%3C/text%3E%3Ctext x='171' y='535' fill-opacity='0.03'%3E%E3%82%AA%3C/text%3E%3Ctext x='171' y='555' fill-opacity='0.06'%3E%E3%82%B5%3C/text%3E%3Ctext x='171' y='575' fill-opacity='0.09'%3E7%3C/text%3E%3Ctext x='171' y='595' fill-opacity='0.12'%3E%E3%82%A2%3C/text%3E%3Ctext x='171' y='15' fill-opacity='0.15'%3E%E3%82%AA%3C/text%3E%3Ctext x='171' y='35' fill-opacity='0.18'%3E%E3%82%BB%3C/text%3E%3Ctext x='171' y='55' fill-opacity='0.21'%3E%E3%82%A2%3C/text%3E%3Ctext x='171' y='75' fill-opacity='0.24'%3E%E3%83%8E%3C/text%3E%3Ctext x='171' y='95' fill-opacity='0.27'%3E6%3C/text%3E%3Ctext x='171' y='115' fill-opacity='0.30'%3E%E3%82%AD%3C/text%3E%3Ctext x='171' y='135' fill-opacity='0.33'%3E%E3%82%AF%3C/text%3E%3Ctext x='171' y='155' fill-opacity='0.36'%3E8%3C/text%3E%3Ctext x='171' y='175' fill-opacity='0.39'%3E%E3%83%8E%3C/text%3E%3Ctext x='171' y='195' fill-opacity='0.42'%3E%E3%82%AD%3C/text%3E%3Ctext x='171' y='215' fill='%23d9ffe2'%3E%E3%82%AA%3C/text%3E%3Ctext x='197' y='15' fill-opacity='0.03'%3E3%3C/text%3E%3Ctext x='197' y='35' fill-opacity='0.06'%3E%E3%83%8A%3C/text%3E%3Ctext x='197' y='55' fill-opacity='0.10'%3E1%3C/text%3E%3Ctext x='197' y='75' fill-opacity='0.13'%3E%E3%82%AA%3C/text%3E%3Ctext x='197' y='95' fill-opacity='0.16'%3E%E3%82%B7%3C/text%3E%3Ctext x='197' y='115' fill-opacity='0.19'%3E0%3C/text%3E%3Ctext x='197' y='135' fill-opacity='0.23'%3E8%3C/text%3E%3Ctext x='197' y='155' fill-opacity='0.26'%3E%E3%83%88%3C/text%3E%3Ctext x='197' y='175' fill-opacity='0.29'%3E%E3%83%8A%3C/text%3E%3Ctext x='197' y='195' fill-opacity='0.32'%3E2%3C/text%3E%3Ctext x='197' y='215' fill-opacity='0.35'%3E%E3%83%8E%3C/text%3E%3Ctext x='197' y='235' fill-opacity='0.39'%3E0%3C/text%3E%3Ctext x='197' y='255' fill-opacity='0.42'%3E%E3%83%8A%3C/text%3E%3Ctext x='197' y='275' fill='%23d9ffe2'%3E%E3%82%A8%3C/text%3E%3Ctext x='223' y='375' fill-opacity='0.05'%3E%E3%82%AF%3C/text%3E%3Ctext x='223' y='395' fill-opacity='0.10'%3E%E3%83%8A%3C/text%3E%3Ctext x='223' y='415' fill-opacity='0.15'%3E%E3%82%B1%3C/text%3E%3Ctext x='223' y='435' fill-opacity='0.20'%3E%E3%82%AF%3C/text%3E%3Ctext x='223' y='455' fill-opacity='0.25'%3E%E3%83%8B%3C/text%3E%3Ctext x='223' y='475' fill-opacity='0.30'%3E%E3%83%8C%3C/text%3E%3Ctext x='223' y='495' fill-opacity='0.35'%3E3%3C/text%3E%3Ctext x='223' y='515' fill-opacity='0.40'%3E%E3%82%B1%3C/text%3E%3Ctext x='223' y='535' fill='%23d9ffe2'%3E6%3C/text%3E%3Ctext x='249' y='415' fill-opacity='0.05'%3E%E3%82%BD%3C/text%3E%3Ctext x='249' y='435' fill-opacity='0.10'%3E2%3C/text%3E%3Ctext x='249' y='455' fill-opacity='0.15'%3E%E3%83%8D%3C/text%3E%3Ctext x='249' y='475' fill-opacity='0.20'%3E3%3C/text%3E%3Ctext x='249' y='495' fill-opacity='0.25'%3E%E3%82%A8%3C/text%3E%3Ctext x='249' y='515' fill-opacity='0.30'%3E7%3C/text%3E%3Ctext x='249' y='535' fill-opacity='0.35'%3E%E3%83%84%3C/text%3E%3Ctext x='249' y='555' fill-opacity='0.40'%3E3%3C/text%3E%3Ctext x='249' y='575' fill='%23d9ffe2'%3E%E3%82%BD%3C/text%3E%3Ctext x='276' y='475' fill-opacity='0.03'%3E0%3C/text%3E%3Ctext x='276' y='495' fill-opacity='0.06'%3E6%3C/text%3E%3Ctext x='276' y='515' fill-opacity='0.08'%3E5%3C/text%3E%3Ctext x='276' y='535' fill-opacity='0.11'%3E%E3%82%AD%3C/text%3E%3Ctext x='276' y='555' fill-opacity='0.14'%3E0%3C/text%3E%3Ctext x='276' y='575' fill-opacity='0.17'%3E%E3%82%AB%3C/text%3E%3Ctext x='276' y='595' fill-opacity='0.20'%3E%E3%82%AA%3C/text%3E%3Ctext x='276' y='15' fill-opacity='0.23'%3E8%3C/text%3E%3Ctext x='276' y='35' fill-opacity='0.25'%3E8%3C/text%3E%3Ctext x='276' y='55' fill-opacity='0.28'%3E%E3%82%A4%3C/text%3E%3Ctext x='276' y='75' fill-opacity='0.31'%3E%E3%82%A6%3C/text%3E%3Ctext x='276' y='95' fill-opacity='0.34'%3E%E3%82%B3%3C/text%3E%3Ctext x='276' y='115' fill-opacity='0.37'%3E7%3C/text%3E%3Ctext x='276' y='135' fill-opacity='0.39'%3E5%3C/text%3E%3Ctext x='276' y='155' fill-opacity='0.42'%3E8%3C/text%3E%3Ctext x='276' y='175' fill='%23d9ffe2'%3E%E3%82%B3%3C/text%3E%3Ctext x='302' y='15' fill-opacity='0.05'%3E%E3%83%81%3C/text%3E%3Ctext x='302' y='35' fill-opacity='0.09'%3E%E3%83%88%3C/text%3E%3Ctext x='302' y='55' fill-opacity='0.14'%3E%E3%82%AA%3C/text%3E%3Ctext x='302' y='75' fill-opacity='0.18'%3E%E3%82%B7%3C/text%3E%3Ctext x='302' y='95' fill-opacity='0.23'%3E%E3%83%81%3C/text%3E%3Ctext x='302' y='115' fill-opacity='0.27'%3E%E3%82%AF%3C/text%3E%3Ctext x='302' y='135' fill-opacity='0.32'%3E%E3%82%A4%3C/text%3E%3Ctext x='302' y='155' fill-opacity='0.36'%3E%E3%82%A4%3C/text%3E%3Ctext x='302' y='175' fill-opacity='0.41'%3E%E3%82%A8%3C/text%3E%3Ctext x='302' y='195' fill='%23d9ffe2'%3E%E3%83%8C%3C/text%3E%3Ctext x='328' y='495' fill-opacity='0.03'%3E0%3C/text%3E%3Ctext x='328' y='515' fill-opacity='0.07'%3E%E3%83%84%3C/text%3E%3Ctext x='328' y='535' fill-opacity='0.10'%3E%E3%83%8E%3C/text%3E%3Ctext x='328' y='555' fill-opacity='0.14'%3E%E3%82%BB%3C/text%3E%3Ctext x='328' y='575' fill-opacity='0.17'%3E%E3%83%8B%3C/text%3E%3Ctext x='328' y='595' fill-opacity='0.21'%3E8%3C/text%3E%3Ctext x='328' y='15' fill-opacity='0.24'%3E1%3C/text%3E%3Ctext x='328' y='35' fill-opacity='0.28'%3E8%3C/text%3E%3Ctext x='328' y='55' fill-opacity='0.31'%3E%E3%83%8E%3C/text%3E%3Ctext x='328' y='75' fill-opacity='0.35'%3E%E3%83%8B%3C/text%3E%3Ctext x='328' y='95' fill-opacity='0.38'%3E3%3C/text%3E%3Ctext x='328' y='115' fill-opacity='0.42'%3E%E3%82%AB%3C/text%3E%3Ctext x='328' y='135' fill='%23d9ffe2'%3E%E3%82%A6%3C/text%3E%3Ctext x='354' y='395' fill-opacity='0.03'%3E%E3%82%BF%3C/text%3E%3Ctext x='354' y='415' fill-opacity='0.06'%3E%E3%83%88%3C/text%3E%3Ctext x='354' y='435' fill-opacity='0.09'%3E%E3%82%BB%3C/text%3E%3Ctext x='354' y='455' fill-opacity='0.12'%3E%E3%83%84%3C/text%3E%3Ctext x='354' y='475' fill-opacity='0.15'%3E%E3%82%AA%3C/text%3E%3Ctext x='354' y='495' fill-opacity='0.18'%3E%E3%82%A6%3C/text%3E%3Ctext x='354' y='515' fill-opacity='0.21'%3E%E3%82%A6%3C/text%3E%3Ctext x='354' y='535' fill-opacity='0.24'%3E%E3%82%B9%3C/text%3E%3Ctext x='354' y='555' fill-opacity='0.27'%3E%E3%82%B9%3C/text%3E%3Ctext x='354' y='575' fill-opacity='0.30'%3E%E3%82%AF%3C/text%3E%3Ctext x='354' y='595' fill-opacity='0.33'%3E%E3%83%8C%3C/text%3E%3Ctext x='354' y='15' fill-opacity='0.36'%3E%E3%82%AA%3C/text%3E%3Ctext x='354' y='35' fill-opacity='0.39'%3E%E3%82%A4%3C/text%3E%3Ctext x='354' y='55' fill-opacity='0.42'%3E%E3%82%A2%3C/text%3E%3Ctext x='354' y='75' fill='%23d9ffe2'%3E4%3C/text%3E%3Ctext x='381' y='35' fill-opacity='0.03'%3E1%3C/text%3E%3Ctext x='381' y='55' fill-opacity='0.06'%3E%E3%82%B7%3C/text%3E%3Ctext x='381' y='75' fill-opacity='0.08'%3E%E3%82%BD%3C/text%3E%3Ctext x='381' y='95' fill-opacity='0.11'%3E6%3C/text%3E%3Ctext x='381' y='115' fill-opacity='0.14'%3E2%3C/text%3E%3Ctext x='381' y='135' fill-opacity='0.17'%3E%E3%82%A2%3C/text%3E%3Ctext x='381' y='155' fill-opacity='0.20'%3E9%3C/text%3E%3Ctext x='381' y='175' fill-opacity='0.23'%3E%E3%82%AF%3C/text%3E%3Ctext x='381' y='195' fill-opacity='0.25'%3E%E3%83%8C%3C/text%3E%3Ctext x='381' y='215' fill-opacity='0.28'%3E%E3%82%BD%3C/text%3E%3Ctext x='381' y='235' fill-opacity='0.31'%3E%E3%82%A4%3C/text%3E%3Ctext x='381' y='255' fill-opacity='0.34'%3E%E3%82%AD%3C/text%3E%3Ctext x='381' y='275' fill-opacity='0.37'%3E1%3C/text%3E%3Ctext x='381' y='295' fill-opacity='0.39'%3E1%3C/text%3E%3Ctext x='381' y='315' fill-opacity='0.42'%3E%E3%82%B1%3C/text%3E%3Ctext x='381' y='335' fill='%23d9ffe2'%3E5%3C/text%3E%3Ctext x='407' y='195' fill-opacity='0.03'%3E%E3%83%81%3C/text%3E%3Ctext x='407' y='215' fill-opacity='0.06'%3E%E3%82%B5%3C/text%3E%3Ctext x='407' y='235' fill-opacity='0.08'%3E%E3%82%B1%3C/text%3E%3Ctext x='407' y='255' fill-opacity='0.11'%3E5%3C/text%3E%3Ctext x='407' y='275' fill-opacity='0.14'%3E5%3C/text%3E%3Ctext x='407' y='295' fill-opacity='0.17'%3E%E3%83%8D%3C/text%3E%3Ctext x='407' y='315' fill-opacity='0.20'%3E%E3%83%84%3C/text%3E%3Ctext x='407' y='335' fill-opacity='0.23'%3E5%3C/text%3E%3Ctext x='407' y='355' fill-opacity='0.25'%3E3%3C/text%3E%3Ctext x='407' y='375' fill-opacity='0.28'%3E3%3C/text%3E%3Ctext x='407' y='395' fill-opacity='0.31'%3E1%3C/text%3E%3Ctext x='407' y='415' fill-opacity='0.34'%3E8%3C/text%3E%3Ctext x='407' y='435' fill-opacity='0.37'%3E%E3%83%8E%3C/text%3E%3Ctext x='407' y='455' fill-opacity='0.39'%3E%E3%82%B3%3C/text%3E%3Ctext x='407' y='475' fill-opacity='0.42'%3E%E3%83%8E%3C/text%3E%3Ctext x='407' y='495' fill='%23d9ffe2'%3E%E3%82%B7%3C/text%3E%3C/g%3E%3C/svg%3E");
+  --theme-art-inset: -600px 0 0;
+  --theme-art-anim: theme-fall 14s steps(30) infinite;
+  --theme-fx: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='520' height='600'%3E%3Cg font-family='monospace' font-size='15' text-anchor='middle' fill='%2339ff6a'%3E%3Ctext x='24' y='95' fill-opacity='0.06'%3E4%3C/text%3E%3Ctext x='24' y='115' fill-opacity='0.12'%3E%E3%83%8D%3C/text%3E%3Ctext x='24' y='135' fill-opacity='0.18'%3E3%3C/text%3E%3Ctext x='24' y='155' fill-opacity='0.24'%3E%E3%83%81%3C/text%3E%3Ctext x='24' y='175' fill-opacity='0.30'%3E2%3C/text%3E%3Ctext x='24' y='195' fill-opacity='0.36'%3E4%3C/text%3E%3Ctext x='24' y='215' fill-opacity='0.42'%3E%E3%82%A4%3C/text%3E%3Ctext x='24' y='235' fill-opacity='0.47'%3E%E3%82%B1%3C/text%3E%3Ctext x='24' y='255' fill-opacity='0.53'%3E%E3%82%AD%3C/text%3E%3Ctext x='24' y='275' fill-opacity='0.59'%3E%E3%82%A2%3C/text%3E%3Ctext x='24' y='295' fill-opacity='0.65'%3E%E3%83%8A%3C/text%3E%3Ctext x='24' y='315' fill-opacity='0.71'%3E3%3C/text%3E%3Ctext x='24' y='335' fill-opacity='0.77'%3E%E3%83%8B%3C/text%3E%3Ctext x='24' y='355' fill-opacity='0.83'%3E4%3C/text%3E%3Ctext x='24' y='375' fill-opacity='0.89'%3E5%3C/text%3E%3Ctext x='24' y='395' fill='%23d9ffe2'%3E3%3C/text%3E%3Ctext x='71' y='335' fill-opacity='0.10'%3E%E3%83%81%3C/text%3E%3Ctext x='71' y='355' fill-opacity='0.19'%3E%E3%82%BB%3C/text%3E%3Ctext x='71' y='375' fill-opacity='0.28'%3E%E3%83%86%3C/text%3E%3Ctext x='71' y='395' fill-opacity='0.38'%3E1%3C/text%3E%3Ctext x='71' y='415' fill-opacity='0.47'%3E%E3%83%86%3C/text%3E%3Ctext x='71' y='435' fill-opacity='0.57'%3E%E3%82%BB%3C/text%3E%3Ctext x='71' y='455' fill-opacity='0.66'%3E%E3%83%84%3C/text%3E%3Ctext x='71' y='475' fill-opacity='0.76'%3E%E3%82%B1%3C/text%3E%3Ctext x='71' y='495' fill-opacity='0.85'%3E%E3%83%8E%3C/text%3E%3Ctext x='71' y='515' fill='%23d9ffe2'%3E2%3C/text%3E%3Ctext x='118' y='155' fill-opacity='0.09'%3E%E3%83%8B%3C/text%3E%3Ctext x='118' y='175' fill-opacity='0.17'%3E%E3%83%88%3C/text%3E%3Ctext x='118' y='195' fill-opacity='0.26'%3E7%3C/text%3E%3Ctext x='118' y='215' fill-opacity='0.35'%3E%E3%83%88%3C/text%3E%3Ctext x='118' y='235' fill-opacity='0.43'%3E%E3%82%B7%3C/text%3E%3Ctext x='118' y='255' fill-opacity='0.52'%3E%E3%83%8B%3C/text%3E%3Ctext x='118' y='275' fill-opacity='0.60'%3E%E3%83%8A%3C/text%3E%3Ctext x='118' y='295' fill-opacity='0.69'%3E%E3%83%8C%3C/text%3E%3Ctext x='118' y='315' fill-opacity='0.78'%3E%E3%83%88%3C/text%3E%3Ctext x='118' y='335' fill-opacity='0.86'%3E%E3%82%AB%3C/text%3E%3Ctext x='118' y='355' fill='%23d9ffe2'%3E%E3%82%AF%3C/text%3E%3Ctext x='165' y='215' fill-opacity='0.10'%3E%E3%83%8C%3C/text%3E%3Ctext x='165' y='235' fill-opacity='0.19'%3E5%3C/text%3E%3Ctext x='165' y='255' fill-opacity='0.28'%3E%E3%83%8C%3C/text%3E%3Ctext x='165' y='275' fill-opacity='0.38'%3E%E3%82%BB%3C/text%3E%3Ctext x='165' y='295' fill-opacity='0.47'%3E%E3%82%B9%3C/text%3E%3Ctext x='165' y='315' fill-opacity='0.57'%3E%E3%82%BB%3C/text%3E%3Ctext x='165' y='335' fill-opacity='0.66'%3E%E3%82%AA%3C/text%3E%3Ctext x='165' y='355' fill-opacity='0.76'%3E%E3%82%AB%3C/text%3E%3Ctext x='165' y='375' fill-opacity='0.85'%3E%E3%82%A4%3C/text%3E%3Ctext x='165' y='395' fill='%23d9ffe2'%3E%E3%83%81%3C/text%3E%3Ctext x='213' y='55' fill-opacity='0.08'%3E%E3%83%8C%3C/text%3E%3Ctext x='213' y='75' fill-opacity='0.16'%3E%E3%82%BD%3C/text%3E%3Ctext x='213' y='95' fill-opacity='0.24'%3E%E3%83%81%3C/text%3E%3Ctext x='213' y='115' fill-opacity='0.32'%3E%E3%82%A8%3C/text%3E%3Ctext x='213' y='135' fill-opacity='0.40'%3E4%3C/text%3E%3Ctext x='213' y='155' fill-opacity='0.47'%3E%E3%82%B3%3C/text%3E%3Ctext x='213' y='175' fill-opacity='0.55'%3E%E3%82%B5%3C/text%3E%3Ctext x='213' y='195' fill-opacity='0.63'%3E%E3%82%AA%3C/text%3E%3Ctext x='213' y='215' fill-opacity='0.71'%3E%E3%82%AF%3C/text%3E%3Ctext x='213' y='235' fill-opacity='0.79'%3E%E3%82%BF%3C/text%3E%3Ctext x='213' y='255' fill-opacity='0.87'%3E%E3%82%AD%3C/text%3E%3Ctext x='213' y='275' fill='%23d9ffe2'%3E%E3%83%8B%3C/text%3E%3Ctext x='260' y='455' fill-opacity='0.07'%3E2%3C/text%3E%3Ctext x='260' y='475' fill-opacity='0.14'%3E%E3%83%84%3C/text%3E%3Ctext x='260' y='495' fill-opacity='0.20'%3E5%3C/text%3E%3Ctext x='260' y='515' fill-opacity='0.27'%3E%E3%83%8D%3C/text%3E%3Ctext x='260' y='535' fill-opacity='0.34'%3E%E3%82%AA%3C/text%3E%3Ctext x='260' y='555' fill-opacity='0.41'%3E%E3%83%8B%3C/text%3E%3Ctext x='260' y='575' fill-opacity='0.47'%3E0%3C/text%3E%3Ctext x='260' y='595' fill-opacity='0.54'%3E6%3C/text%3E%3Ctext x='260' y='15' fill-opacity='0.61'%3E%E3%83%8A%3C/text%3E%3Ctext x='260' y='35' fill-opacity='0.68'%3E8%3C/text%3E%3Ctext x='260' y='55' fill-opacity='0.75'%3E%E3%82%B5%3C/text%3E%3Ctext x='260' y='75' fill-opacity='0.81'%3E9%3C/text%3E%3Ctext x='260' y='95' fill-opacity='0.88'%3E%E3%82%A4%3C/text%3E%3Ctext x='260' y='115' fill='%23d9ffe2'%3E%E3%82%A8%3C/text%3E%3Ctext x='307' y='515' fill-opacity='0.09'%3E6%3C/text%3E%3Ctext x='307' y='535' fill-opacity='0.17'%3E0%3C/text%3E%3Ctext x='307' y='555' fill-opacity='0.26'%3E%E3%83%88%3C/text%3E%3Ctext x='307' y='575' fill-opacity='0.35'%3E%E3%82%B1%3C/text%3E%3Ctext x='307' y='595' fill-opacity='0.43'%3E%E3%83%86%3C/text%3E%3Ctext x='307' y='15' fill-opacity='0.52'%3E2%3C/text%3E%3Ctext x='307' y='35' fill-opacity='0.60'%3E%E3%82%AD%3C/text%3E%3Ctext x='307' y='55' fill-opacity='0.69'%3E3%3C/text%3E%3Ctext x='307' y='75' fill-opacity='0.78'%3E%E3%83%8D%3C/text%3E%3Ctext x='307' y='95' fill-opacity='0.86'%3E%E3%83%8A%3C/text%3E%3Ctext x='307' y='115' fill='%23d9ffe2'%3E8%3C/text%3E%3Ctext x='355' y='15' fill-opacity='0.09'%3E0%3C/text%3E%3Ctext x='355' y='35' fill-opacity='0.17'%3E%E3%83%86%3C/text%3E%3Ctext x='355' y='55' fill-opacity='0.26'%3E%E3%83%8B%3C/text%3E%3Ctext x='355' y='75' fill-opacity='0.35'%3E%E3%83%8E%3C/text%3E%3Ctext x='355' y='95' fill-opacity='0.43'%3E%E3%83%8D%3C/text%3E%3Ctext x='355' y='115' fill-opacity='0.52'%3E%E3%82%A4%3C/text%3E%3Ctext x='355' y='135' fill-opacity='0.60'%3E%E3%83%8E%3C/text%3E%3Ctext x='355' y='155' fill-opacity='0.69'%3E9%3C/text%3E%3Ctext x='355' y='175' fill-opacity='0.78'%3E4%3C/text%3E%3Ctext x='355' y='195' fill-opacity='0.86'%3E%E3%83%8D%3C/text%3E%3Ctext x='355' y='215' fill='%23d9ffe2'%3E%E3%83%88%3C/text%3E%3Ctext x='402' y='375' fill-opacity='0.10'%3E%E3%83%88%3C/text%3E%3Ctext x='402' y='395' fill-opacity='0.19'%3E%E3%82%BF%3C/text%3E%3Ctext x='402' y='415' fill-opacity='0.28'%3E%E3%82%A2%3C/text%3E%3Ctext x='402' y='435' fill-opacity='0.38'%3E5%3C/text%3E%3Ctext x='402' y='455' fill-opacity='0.47'%3E%E3%83%8C%3C/text%3E%3Ctext x='402' y='475' fill-opacity='0.57'%3E9%3C/text%3E%3Ctext x='402' y='495' fill-opacity='0.66'%3E%E3%82%B5%3C/text%3E%3Ctext x='402' y='515' fill-opacity='0.76'%3E1%3C/text%3E%3Ctext x='402' y='535' fill-opacity='0.85'%3E7%3C/text%3E%3Ctext x='402' y='555' fill='%23d9ffe2'%3E%E3%83%88%3C/text%3E%3Ctext x='449' y='115' fill-opacity='0.07'%3E%E3%82%B1%3C/text%3E%3Ctext x='449' y='135' fill-opacity='0.14'%3E%E3%82%BF%3C/text%3E%3Ctext x='449' y='155' fill-opacity='0.20'%3E%E3%82%BF%3C/text%3E%3Ctext x='449' y='175' fill-opacity='0.27'%3E%E3%82%A4%3C/text%3E%3Ctext x='449' y='195' fill-opacity='0.34'%3E%E3%83%88%3C/text%3E%3Ctext x='449' y='215' fill-opacity='0.41'%3E2%3C/text%3E%3Ctext x='449' y='235' fill-opacity='0.47'%3E4%3C/text%3E%3Ctext x='449' y='255' fill-opacity='0.54'%3E%E3%82%A6%3C/text%3E%3Ctext x='449' y='275' fill-opacity='0.61'%3E%E3%82%B5%3C/text%3E%3Ctext x='449' y='295' fill-opacity='0.68'%3E%E3%83%8B%3C/text%3E%3Ctext x='449' y='315' fill-opacity='0.75'%3E%E3%82%BD%3C/text%3E%3Ctext x='449' y='335' fill-opacity='0.81'%3E%E3%82%B7%3C/text%3E%3Ctext x='449' y='355' fill-opacity='0.88'%3E%E3%82%B5%3C/text%3E%3Ctext x='449' y='375' fill='%23d9ffe2'%3E%E3%82%A6%3C/text%3E%3Ctext x='496' y='255' fill-opacity='0.08'%3E%E3%83%8C%3C/text%3E%3Ctext x='496' y='275' fill-opacity='0.16'%3E%E3%83%84%3C/text%3E%3Ctext x='496' y='295' fill-opacity='0.24'%3E%E3%83%88%3C/text%3E%3Ctext x='496' y='315' fill-opacity='0.32'%3E%E3%82%BF%3C/text%3E%3Ctext x='496' y='335' fill-opacity='0.40'%3E%E3%83%8B%3C/text%3E%3Ctext x='496' y='355' fill-opacity='0.47'%3E6%3C/text%3E%3Ctext x='496' y='375' fill-opacity='0.55'%3E8%3C/text%3E%3Ctext x='496' y='395' fill-opacity='0.63'%3E%E3%83%81%3C/text%3E%3Ctext x='496' y='415' fill-opacity='0.71'%3E4%3C/text%3E%3Ctext x='496' y='435' fill-opacity='0.79'%3E9%3C/text%3E%3Ctext x='496' y='455' fill-opacity='0.87'%3E%E3%83%8C%3C/text%3E%3Ctext x='496' y='475' fill='%23d9ffe2'%3E%E3%82%BD%3C/text%3E%3C/g%3E%3C/svg%3E");
+  --theme-fx-inset: -600px 0 0;
+  --theme-fx-anim: theme-fall 6s steps(30) infinite;
+}
+
+/* Cyberpunk e Arasaka: feixe de varredura de cima a baixo. */
+:is([data-theme='cyberpunk'], [data-theme='arasaka']) {
+  --theme-fx:
+    linear-gradient(var(--theme-beam) 0 0) 0 100% / 100% 1px no-repeat,
+    linear-gradient(to bottom, transparent, color-mix(in srgb, var(--theme-beam) 25%, transparent));
+  --theme-fx-inset: -140px 0 100%;
+  --theme-fx-anim: theme-scan 12s steps(120) infinite;
+}
+
+@keyframes theme-breathe {
+  from { opacity: 0.6; }
+  to { opacity: 1; }
+}
+@keyframes theme-scan {
+  to { transform: translateY(calc(100vh + 140px)); }
+}
+@keyframes theme-drift {
+  from { transform: translate(-7%, -3%) rotate(-5deg); }
+  to { transform: translate(7%, 4%) rotate(5deg) scale(1.2); }
+}
+/* As três abaixo andam exatamente um ladrilho, por isso o loop não tem emenda. */
+@keyframes theme-stars {
+  to { transform: translate(-400px, -400px); }
+}
+@keyframes theme-fall {
+  to { transform: translateY(600px); }
+}
+@keyframes theme-floor {
+  from { transform: perspective(260px) rotateX(68deg) translateY(-60px); }
+  to { transform: perspective(260px) rotateX(68deg) translateY(0); }
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-theme='futuristic'] body { animation: none; }
+  html:not([data-skin]) body::before { animation: none !important; }
+  html:not([data-skin]) body::after { display: none; }
 }
 
 button,

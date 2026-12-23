@@ -1,6 +1,6 @@
 // Catálogo de temas visuais, no estilo da tela "Themes" do Postman.
 //
-// Todos os 12 são reais agora — cada um tem uma paleta completa em
+// Todos são reais — cada um tem uma paleta completa em
 // globals.css (bloco [data-theme='<id>']) além das cores de preview daqui
 // (usadas só pelo mini-mockup do card). `implemented` continua existindo
 // como trava de segurança: se um tema for adicionado aqui no futuro sem
@@ -39,6 +39,8 @@ export interface ThemeDefinition {
   preview: ThemePreviewColors;
   /** true = realmente muda as cores do app; false = só aparece na grade */
   implemented: boolean;
+  /** Quanto o fundo se mexe; ausente = parado. */
+  motion?: 'subtle' | 'lively';
 }
 
 export const THEMES: ThemeDefinition[] = [
@@ -317,14 +319,202 @@ export const THEMES: ThemeDefinition[] = [
     name: 'Futuristic',
     mode: 'dark',
     implemented: true,
+    motion: 'subtle',
     preview: {
       windowBg: '#05070d',
-      titleBarBg: '#080b14',
+      titleBarBg: '#070a12',
       contentBg: '#05070d',
-      textBar: '#1b2740',
-      inputBorder: '#1b2740',
+      textBar: '#1b2f4d',
+      inputBorder: '#1b2f4d',
       accent: '#00f0ff',
       accentSecondary: '#ff2bd6',
+    },
+  },
+  {
+    id: 'circuit',
+    name: 'Circuit Board',
+    mode: 'dark',
+    implemented: true,
+    preview: {
+      windowBg: '#060a08',
+      titleBarBg: '#081009',
+      contentBg: '#060a08',
+      textBar: '#1c4a30',
+      inputBorder: '#1c4a30',
+      accent: '#00ff9d',
+      accentSecondary: '#d4a94a',
+    },
+  },
+  {
+    id: 'pulse',
+    name: 'Pulse',
+    mode: 'dark',
+    implemented: true,
+    motion: 'subtle',
+    preview: {
+      windowBg: '#0e0818',
+      titleBarBg: '#120a1f',
+      contentBg: '#0e0818',
+      textBar: '#35234f',
+      inputBorder: '#35234f',
+      accent: '#9b6dff',
+      accentSecondary: '#22d3ee',
+    },
+  },
+  {
+    id: 'cyberpunk',
+    name: 'Cyberpunk',
+    mode: 'dark',
+    implemented: true,
+    motion: 'lively',
+    preview: {
+      windowBg: '#0a0e1a',
+      titleBarBg: '#110f24',
+      contentBg: '#0a0e1a',
+      textBar: '#5a1f7a',
+      inputBorder: '#5a1f7a',
+      accent: '#fcee09',
+      accentSecondary: '#ff2bd6',
+    },
+  },
+  {
+    id: 'arasaka',
+    name: 'Arasaka',
+    mode: 'dark',
+    implemented: true,
+    motion: 'lively',
+    preview: {
+      windowBg: '#11080a',
+      titleBarBg: '#14090b',
+      contentBg: '#11080a',
+      textBar: '#7a2e31',
+      inputBorder: '#7a2e31',
+      accent: '#f05a5a',
+      accentSecondary: '#f59e0b',
+    },
+  },
+  {
+    id: 'rose-pine',
+    name: 'Rosé Pine',
+    mode: 'dark',
+    implemented: true,
+    preview: {
+      windowBg: '#191724',
+      titleBarBg: '#1f1d2e',
+      contentBg: '#191724',
+      textBar: '#403d52',
+      inputBorder: '#403d52',
+      accent: '#c4a7e7',
+      accentSecondary: '#ebbcba',
+    },
+  },
+  {
+    id: 'kanagawa',
+    name: 'Kanagawa',
+    mode: 'dark',
+    implemented: true,
+    preview: {
+      windowBg: '#1f1f28',
+      titleBarBg: '#16161d',
+      contentBg: '#1f1f28',
+      textBar: '#363646',
+      inputBorder: '#363646',
+      accent: '#7e9cd8',
+      accentSecondary: '#ffa066',
+    },
+  },
+  {
+    id: 'graphite',
+    name: 'Graphite',
+    mode: 'dark',
+    implemented: true,
+    preview: {
+      windowBg: '#101010',
+      titleBarBg: '#0b0b0b',
+      contentBg: '#101010',
+      textBar: '#2a2a2a',
+      inputBorder: '#2a2a2a',
+      accent: '#ffc799',
+      accentSecondary: '#99ffe4',
+    },
+  },
+  {
+    id: 'latte',
+    name: 'Catppuccin Latte',
+    mode: 'light',
+    implemented: true,
+    preview: {
+      windowBg: '#eff1f5',
+      titleBarBg: '#e6e9ef',
+      contentBg: '#eff1f5',
+      textBar: '#ccd0da',
+      inputBorder: '#ccd0da',
+      accent: '#8839ef',
+      accentSecondary: '#ea76cb',
+    },
+  },
+  {
+    id: 'aurora',
+    name: 'Aurora',
+    mode: 'dark',
+    implemented: true,
+    motion: 'subtle',
+    preview: {
+      windowBg: '#07111a',
+      titleBarBg: '#0a1621',
+      contentBg: '#07111a',
+      textBar: '#1d3b4a',
+      inputBorder: '#1d3b4a',
+      accent: '#5eead4',
+      accentSecondary: '#a78bfa',
+    },
+  },
+  {
+    id: 'nebula',
+    name: 'Nebula',
+    mode: 'dark',
+    implemented: true,
+    motion: 'subtle',
+    preview: {
+      windowBg: '#0a0a1c',
+      titleBarBg: '#0d0d24',
+      contentBg: '#0a0a1c',
+      textBar: '#2c2a58',
+      inputBorder: '#2c2a58',
+      accent: '#8ab4ff',
+      accentSecondary: '#f0a6ff',
+    },
+  },
+  {
+    id: 'synthwave',
+    name: 'Synthwave',
+    mode: 'dark',
+    implemented: true,
+    motion: 'lively',
+    preview: {
+      windowBg: '#1a1030',
+      titleBarBg: '#1f1338',
+      contentBg: '#1a1030',
+      textBar: '#4a2a6e',
+      inputBorder: '#4a2a6e',
+      accent: '#ff7edb',
+      accentSecondary: '#36f9f6',
+    },
+  },
+  {
+    id: 'matrix',
+    name: 'Matrix',
+    mode: 'dark',
+    implemented: true,
+    motion: 'lively',
+    preview: {
+      windowBg: '#030805',
+      titleBarBg: '#050c07',
+      contentBg: '#030805',
+      textBar: '#14401f',
+      inputBorder: '#14401f',
+      accent: '#39ff6a',
+      accentSecondary: '#b6ffca',
     },
   },
 ];

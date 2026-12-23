@@ -1,7 +1,7 @@
 // Registro de temas do Monaco Editor espelhando a paleta real do app (ver
 // [data-theme='...'] em globals.css). Antes disto, todos os editores só
 // trocavam entre os dois temas embutidos do Monaco ('vs' claro / 'vs-dark'
-// escuro), então os 12 temas da tela Themes viravam só 2 dentro do editor
+// escuro), então os temas da tela Themes viravam só 2 dentro do editor
 // (ex.: Dracula, Monokai, Ayu Dark e Night Owl Dark todos ficavam idênticos,
 // com o cinza padrão do vs-dark, em vez da cor de fundo real de cada um).
 //
@@ -76,6 +76,82 @@ const PALETTES: Record<string, MonacoThemePalette> = {
     mode: 'dark', bg: '#002b36', sidebar: '#00212b', border: '#0a4b5c',
     accent: '#2aa198', text: '#839496', textMuted: '#586e75', hover: '#073642', surface: '#00212b',
   },
+  nord: {
+    mode: 'dark', bg: '#2e3440', sidebar: '#2b303b', border: '#3b4252',
+    accent: '#88c0d0', text: '#d8dee9', textMuted: '#616e88', hover: '#353c4a', surface: '#2b303b',
+  },
+  'gruvbox-dark': {
+    mode: 'dark', bg: '#282828', sidebar: '#1d2021', border: '#3c3836',
+    accent: '#fe8019', text: '#ebdbb2', textMuted: '#928374', hover: '#32302f', surface: '#1d2021',
+  },
+  'tokyo-night': {
+    mode: 'dark', bg: '#1a1b26', sidebar: '#16161e', border: '#292e42',
+    accent: '#7aa2f7', text: '#c0caf5', textMuted: '#565f89', hover: '#1f2335', surface: '#16161e',
+  },
+  'catppuccin-mocha': {
+    mode: 'dark', bg: '#1e1e2e', sidebar: '#181825', border: '#313244',
+    accent: '#cba6f7', text: '#cdd6f4', textMuted: '#6c7086', hover: '#262638', surface: '#181825',
+  },
+  'one-dark': {
+    mode: 'dark', bg: '#282c34', sidebar: '#21252b', border: '#3e4451',
+    accent: '#61afef', text: '#abb2bf', textMuted: '#5c6370', hover: '#2c313a', surface: '#21252b',
+  },
+  'github-dark': {
+    mode: 'dark', bg: '#0d1117', sidebar: '#010409', border: '#30363d',
+    accent: '#58a6ff', text: '#e6edf3', textMuted: '#7d8590', hover: '#161b22', surface: '#161b22',
+  },
+  futuristic: {
+    mode: 'dark', bg: '#05070d', sidebar: '#070a12', border: '#1b2f4d',
+    accent: '#00f0ff', text: '#e6faff', textMuted: '#6d8fab', hover: '#0d1522', surface: '#080b14',
+  },
+  circuit: {
+    mode: 'dark', bg: '#060a08', sidebar: '#081009', border: '#1c4a30',
+    accent: '#00ff9d', text: '#d9ffe9', textMuted: '#739a84', hover: '#0d1a12', surface: '#0a120d',
+  },
+  pulse: {
+    mode: 'dark', bg: '#0e0818', sidebar: '#120a1f', border: '#35234f',
+    accent: '#9b6dff', text: '#ece6fa', textMuted: '#9186b0', hover: '#1a1029', surface: '#150d24',
+  },
+  cyberpunk: {
+    mode: 'dark', bg: '#0a0e1a', sidebar: '#110f24', border: '#5a1f7a',
+    accent: '#fcee09', text: '#eef2ff', textMuted: '#8a93b8', hover: '#191a35', surface: '#13122b',
+  },
+  arasaka: {
+    mode: 'dark', bg: '#11080a', sidebar: '#14090b', border: '#7a2e31',
+    accent: '#f05a5a', text: '#ffdcd7', textMuted: '#b87676', hover: '#1f0d10', surface: '#180b0d',
+  },
+  'rose-pine': {
+    mode: 'dark', bg: '#191724', sidebar: '#1f1d2e', border: '#403d52',
+    accent: '#c4a7e7', text: '#e0def4', textMuted: '#908caa', hover: '#21202e', surface: '#1f1d2e',
+  },
+  kanagawa: {
+    mode: 'dark', bg: '#1f1f28', sidebar: '#16161d', border: '#363646',
+    accent: '#7e9cd8', text: '#dcd7ba', textMuted: '#95928a', hover: '#2a2a37', surface: '#1a1a22',
+  },
+  graphite: {
+    mode: 'dark', bg: '#101010', sidebar: '#0b0b0b', border: '#2a2a2a',
+    accent: '#ffc799', text: '#f2f2f2', textMuted: '#8f8f8f', hover: '#1a1a1a', surface: '#161616',
+  },
+  latte: {
+    mode: 'light', bg: '#eff1f5', sidebar: '#e6e9ef', border: '#ccd0da',
+    accent: '#8839ef', text: '#4c4f69', textMuted: '#5f6278', hover: '#e2e5ec', surface: '#e6e9ef',
+  },
+  aurora: {
+    mode: 'dark', bg: '#07111a', sidebar: '#0a1621', border: '#1d3b4a',
+    accent: '#5eead4', text: '#e4f4f4', textMuted: '#7b98a6', hover: '#0f1f2c', surface: '#0c1a26',
+  },
+  nebula: {
+    mode: 'dark', bg: '#0a0a1c', sidebar: '#0d0d24', border: '#2c2a58',
+    accent: '#8ab4ff', text: '#eaebff', textMuted: '#8a8cb8', hover: '#141433', surface: '#101029',
+  },
+  synthwave: {
+    mode: 'dark', bg: '#1a1030', sidebar: '#1f1338', border: '#4a2a6e',
+    accent: '#ff7edb', text: '#f7eaff', textMuted: '#a593c4', hover: '#281a45', surface: '#231640',
+  },
+  matrix: {
+    mode: 'dark', bg: '#030805', sidebar: '#050c07', border: '#14401f',
+    accent: '#39ff6a', text: '#d3f9da', textMuted: '#6b9c76', hover: '#0a1810', surface: '#07110a',
+  },
 };
 
 const DEFAULT_PALETTE_ID = 'dark';
@@ -129,7 +205,7 @@ function buildThemeData(palette: MonacoThemePalette): MonacoEditorNS.IStandalone
 
 let registered = false;
 
-/** Registra todos os 12 temas Monaco de uma vez (idempotente — chame no
+/** Registra todos os temas Monaco de uma vez (idempotente — chame no
  * beforeMount de cada Editor/DiffEditor, é seguro chamar mais de uma vez). */
 export function registerDevflowMonacoThemes(monaco: Monaco): void {
   if (registered) return;

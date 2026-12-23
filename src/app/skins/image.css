@@ -1,0 +1,26 @@
+/* Skin Imagem de fundo: a imagem fica em z-index:-1 com opacidade ajustável
+   sobre a cor do tema (pintada no <html>). Tudo entre ela e o conteúdo fica
+   transparente; popups, sticky e diálogos continuam sólidos. Só vale quando há
+   imagem, então as janelas do gravador não são afetadas. */
+#skin-image-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-position: center;
+  background-size: cover;
+}
+
+html[data-skin='image']:has(#skin-image-backdrop) {
+  :is(body, body > .bg-background, #app-root) {
+    background: none;
+  }
+  :is(#sidebar-panel, #main-panel, header[data-tauri-drag-region]),
+  :is(#sidebar-panel, #main-panel) .bg-pm-bg:not(.sticky, .absolute, .fixed),
+  #sidebar-panel .bg-pm-sidebar.h-full {
+    background-color: transparent;
+  }
+  #main-panel :is(.monaco-editor, .monaco-editor-background, .monaco-editor .margin) {
+    background-color: transparent !important;
+  }
+}

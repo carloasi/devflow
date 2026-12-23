@@ -20,6 +20,11 @@ export const SKINS: SkinDefinition[] = [
     name: 'Cyberpunk',
     description: 'Cantos chanfrados, bordas neon e fonte tech — estilo cyberdeck.',
   },
+  {
+    id: 'image',
+    name: 'Imagem de fundo',
+    description: 'Uma imagem sua atrás do app, com as cores do tema escolhido.',
+  },
 ]
 
 export const DEFAULT_SKIN_ID = 'default'

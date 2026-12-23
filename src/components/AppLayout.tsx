@@ -46,6 +46,7 @@ import { errorCodesOf, expectedBehaviorTests, expectedResponseTests, replaceExpe
 import { useClaudeChat } from '@/claude/useClaudeChat';
 import { ClaudeChatPanel } from '@/claude/ClaudeChatPanel';
 import { CyberpunkHud } from '@/components/skins/CyberpunkHud';
+import { ImageBackdrop } from '@/components/skins/ImageBackdrop';
 import { recordNetlog } from '@/lib/netlogStore';
 import { useExtensionHost } from '@/extensions/useExtensionHost';
 import { ExtensionSlot } from '@/extensions/ExtensionSlot';
@@ -8833,6 +8834,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
       )}
 
       <CyberpunkHud onOpenRequest={handleOpenFromNetlog} />
+      <ImageBackdrop />
     </div>
   );
 }
