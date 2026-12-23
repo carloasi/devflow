@@ -1,5 +1,5 @@
 import type { DiffNode } from './collectionDiff';
-import { changedInSubtree, changedSinceBase, type NodeHashes } from './syncBase';
+import { changedInSubtree, changedSinceBase, movedSinceBase, type NodeHashes } from './syncBase';
 
 // ─────────────────────────────────────────────────────────────────────────
 // QUEM mexeu em cada item da tela de comparação.
@@ -55,14 +55,16 @@ export function classifyNode(node: DiffNode, base: NodeHashes | null): NodeStatu
   if (!base || node.kind === 'variable') return twoWay(node);
 
   const known = base[node.id] !== undefined;
+  const moved = () => movedSinceBase(base, node.id, node.ancestorIds.at(-1));
 
   if (node.change === 'added') {
     if (!known) {
       return status('github', 'newOnGithub', 'New on GitHub', 'Someone added this on GitHub — accepting adds it here.');
     }
     // A base conhece = já existiu aqui. Sumiu daqui, então foi apagado aqui.
-    // Mudança DENTRO dele lá também conta: trazer de volta é decisão.
-    const remoteChanged = changedSinceBase(base, node.id, node.remote) === true || changedInSubtree(base, node.remote);
+    // Mudança DENTRO dele lá também conta, e ter mudado de pasta lá (o colega
+    // o tirou da pasta que você apagou): trazer de volta é decisão.
+    const remoteChanged = moved() || changedSinceBase(base, node.id, node.remote) === true || changedInSubtree(base, node.remote);
     return remoteChanged
       ? status(
           'both',
@@ -89,7 +91,7 @@ export function classifyNode(node: DiffNode, base: NodeHashes | null): NodeStatu
     }
     // Inclui o que está DENTRO: apagar a pasta leva junto uma request
     // editada aqui, e isso não pode passar por 'só o GitHub mexeu'.
-    const localChanged = changedSinceBase(base, node.id, node.local) === true || changedInSubtree(base, node.local);
+    const localChanged = moved() || changedSinceBase(base, node.id, node.local) === true || changedInSubtree(base, node.local);
     return localChanged
       ? status(
           'both',

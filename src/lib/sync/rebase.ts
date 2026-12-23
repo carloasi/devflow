@@ -1,12 +1,12 @@
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import { applySelectedChanges } from '@/lib/applyDiff';
 import { sameContent } from '@/lib/canonicalCompare';
-import { diffTrees, fieldDiffs, type DiffNode, type FieldDiff } from '@/lib/collectionDiff';
+import { diffTrees, fieldDiffs, matchChildren, treeIds, type DiffNode, type FieldDiff } from '@/lib/collectionDiff';
 import { classifyNode } from '@/lib/diffOrigin';
 import { conflictingIds } from '@/lib/diffSelection';
 import { applyOverrides, type OverrideMap } from '@/lib/diffFields';
 import { changedSinceBase, type NodeHashes } from '@/lib/syncBase';
-import { fieldHashKey, fieldMergePlan, ORDER_FIELD, PARENT_FIELD } from './fieldMerge';
+import { fieldHashKey, fieldMergePlan, HERE_FIELD, ORDER_FIELD, PARENT_FIELD, ROOT_FIELD } from './fieldMerge';
 
 // ─────────────────────────────────────────────────────────────────────────
 // "Rebase" das collections na hora do push: leva só o que VOCÊ mudou.
@@ -50,6 +50,10 @@ export interface ChangeDetail {
 export interface RebaseResult {
   /** Árvore a enviar: a do GitHub com as suas mudanças por cima. */
   merged: CollectionItem[];
+  /** O GitHub e a base com os ids daqui, e as ligações entre eles (alignIds). */
+  remote: CollectionItem[];
+  base: NodeHashes | null;
+  links: NodeHashes;
   /** O diff completo entre local e GitHub (pra abrir a revisão, se precisar). */
   nodes: DiffNode[];
   /** Itens que mudaram dos dois lados (ou sem base) — pedem decisão humana. */
@@ -187,19 +191,133 @@ function withOwnContentOf(target: CollectionItem, source: CollectionItem): Colle
   return next;
 }
 
+export interface AlignedIds {
+  remote: CollectionItem[];
+  base: NodeHashes | null;
+  /** As ligações id do GitHub → id daqui, no formato da base (HERE_FIELD). */
+  links: NodeHashes;
+}
+
+/**
+ * O GitHub e a base com os ids DAQUI nos itens casados só pelo nome (apagado
+ * e recriado, ou criado em duas máquinas: um id em cada lado).
+ *
+ * A mescla mantém o id daqui e procura tudo pelo id. Com o de lá, a base
+ * parecia não conhecer o item, e qualquer mudança nele — sua ou do colega —
+ * virava conflito falso.
+ *
+ * Quem grava a base com isto grava também as `links` (alignedBaseUpdate).
+ */
+export function alignIds(
+  local: CollectionItem[],
+  remote: CollectionItem[],
+  base: NodeHashes | null
+): AlignedIds {
+  // 1. Os já ligados numa sincronização anterior.
+  const present = treeIds({ local, remote });
+  const known = new Map<string, string>();
+  const suffix = `#${HERE_FIELD}`;
+  for (const [key, here] of Object.entries(base ?? {})) {
+    if (!key.endsWith(suffix)) continue;
+    const there = key.slice(0, -suffix.length);
+    if (!present.local.has(there) && !present.remote.has(here)) known.set(there, here);
+  }
+  const linked = known.size > 0 ? remote.map(item => withIds(item, known)) : remote;
+
+  // 2. Os que casam pelo nome agora.
+  const whole = treeIds({ local, remote: linked });
+  const named = new Map<string, string>();
+  const pairUp = (mine: CollectionItem[], theirs: CollectionItem[]) => {
+    for (const pair of matchChildren(mine, theirs, whole)) {
+      if (!pair.local?.id || !pair.remote?.id || pair.local.id === pair.remote.id) continue;
+      named.set(pair.remote.id, pair.local.id);
+      pairUp(pair.local.item ?? [], pair.remote.item ?? []);
+    }
+  };
+  pairUp(local, linked);
+  // Dentro dos que têm o mesmo id, mesmo que estejam em pastas diferentes.
+  const remoteIndex = indexTree(linked);
+  for (const [id, { node }] of indexTree(local)) pairUp(node.item ?? [], remoteIndex.get(id)?.node.item ?? []);
+  if (known.size === 0 && named.size === 0) return { remote, base, links: {} };
+
+  const toLocal = new Map([...known].map(([there, here]) => [there, named.get(here) ?? here]));
+  for (const [there, here] of named) toLocal.set(there, here);
+  const links: NodeHashes = {};
+  for (const id of present.remote) {
+    const here = toLocal.get(id);
+    if (here) links[fieldHashKey(id, HERE_FIELD)] = here;
+  }
+  return { remote: remote.map(item => withIds(item, toLocal)), base: base && withRenamedIds(base, toLocal), links };
+}
+
+function withIds(item: CollectionItem, ids: ReadonlyMap<string, string>): CollectionItem {
+  return {
+    ...item,
+    id: ids.get(item.id) ?? item.id,
+    ...(item.item ? { item: item.item.map(child => withIds(child, ids)) } : {}),
+  };
+}
+
+/**
+ * O que gravar na base (`stored`) junto com `adopted`, calculado sobre as
+ * árvores alinhadas: ela passa inteira pros ids daqui, com as ligações.
+ */
+export function alignedBaseUpdate(
+  adopted: { hashes: NodeHashes; dropKeys?: string[] },
+  links: NodeHashes,
+  stored: NodeHashes | null
+): { hashes: NodeHashes; dropKeys: string[] } {
+  const gone = new Set(adopted.dropKeys);
+  const toLocal = new Map(Object.entries(links).map(([key, here]) => [key.split('#')[0], here]));
+  if (toLocal.size === 0) return { hashes: adopted.hashes, dropKeys: [...gone] };
+  const hashes: NodeHashes = {};
+  for (const [key, value] of Object.entries(withRenamedIds(stored ?? {}, toLocal))) {
+    if (stored?.[key] !== value && !gone.has(key)) hashes[key] = value;
+  }
+  // As chaves com o id de lá já foram pro daqui.
+  for (const key of Object.keys(stored ?? {})) {
+    if (toLocal.has(key.split('#')[0])) gone.add(key);
+  }
+  return { hashes: { ...hashes, ...links, ...adopted.hashes }, dropKeys: [...gone] };
+}
+
+/** A base com outros ids. A do próprio id novo, se já existir, é a que vale. */
+function withRenamedIds(base: NodeHashes, ids: ReadonlyMap<string, string>): NodeHashes {
+  const idOf = (id: string) => ids.get(id) ?? id;
+  const out: NodeHashes = {};
+  for (const [key, value] of Object.entries(base)) {
+    const at = key.indexOf('#');
+    const id = at < 0 ? key : key.slice(0, at);
+    const field = at < 0 ? '' : key.slice(at + 1);
+    if (field === HERE_FIELD) continue;
+    const next = idOf(id);
+    if (next !== id && base[next] !== undefined) continue;
+    // Pai, raiz e ordem guardam ids, não hashes.
+    out[next + key.slice(id.length)] =
+      field === PARENT_FIELD || field === ROOT_FIELD
+        ? idOf(value)
+        : field === ORDER_FIELD
+          ? value.replace(/"([^"\\]*)"/g, (_all, child: string) => JSON.stringify(idOf(child)))
+          : value;
+  }
+  return out;
+}
+
 export function rebaseCollections(
   local: CollectionItem[] | null | undefined,
   remote: CollectionItem[] | null | undefined,
-  base: NodeHashes | null,
+  originalBase: NodeHashes | null,
   pendingCollectionIds: ReadonlySet<string>
 ): RebaseResult {
   const localTree = local ?? [];
-  const remoteTree = remote ?? [];
+  const { remote: remoteTree, base, links } = alignIds(localTree, remote ?? [], originalBase);
   const result = mergeTrees(localTree, remoteTree, base, pendingCollectionIds);
 
   // ── Itens movidos de pasta (applyRemoteMoves) ─────────────────────────
   const moves = applyRemoteMoves(result.merged, localTree, remoteTree, base);
   reorderAfterMoves(result.merged, localTree, remoteTree, base);
+  result.base = base;
+  result.links = links;
   result.incoming += moves.incoming;
   result.keptMine += moves.keptMine;
   result.keptMineNames.push(...moves.keptMineNames);
@@ -212,6 +330,20 @@ export function rebaseCollections(
     result.conflictDetails.push(conflictDetail(node));
   }
   return result;
+}
+
+/**
+ * O que a revisão mostra — o diff e os conflitos de itens movidos —, com o
+ * GitHub e a base que ela usa daí em diante (ver alignIds).
+ */
+export function reviewInput(
+  local: CollectionItem[],
+  remote: CollectionItem[],
+  base: NodeHashes | null
+): AlignedIds & { nodes: DiffNode[] } {
+  const aligned = alignIds(local, remote, base);
+  const nodes = [...diffTrees(local, aligned.remote), ...movedConflicts(local, aligned.remote, aligned.base)];
+  return { ...aligned, nodes };
 }
 
 /** Os conflitos de itens movidos, pra somar aos nós do diff que a revisão mostra. */
@@ -365,7 +497,7 @@ function mergeTrees(
   }
 
   // Cópia própria: os ajustes abaixo mexem na árvore no lugar.
-  const merged: CollectionItem[] = structuredClone(applySelectedChanges(localTree, remoteTree, accepted, overrides));
+  const merged: CollectionItem[] = structuredClone(applySelectedChanges(localTree, remoteTree, accepted, overrides, within));
 
   // ── Ordem ────────────────────────────────────────────────────────────
   const placeOf = (tree: CollectionItem[]) => indexTree(tree);
@@ -377,7 +509,7 @@ function mergeTrees(
   }
 
   return {
-    merged, nodes, conflicts, incoming, outgoing, fieldMerged, keptMine: 0, keptMineNames: [],
+    merged, remote: remoteTree, base, links: {}, nodes, conflicts, incoming, outgoing, fieldMerged, keptMine: 0, keptMineNames: [],
     incomingDetails, outgoingDetails, conflictDetails,
   };
 }

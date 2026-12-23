@@ -309,8 +309,21 @@ export function dropReplaced(
 export function changedInSubtree(base: NodeHashes | null, node: CollectionItem | undefined): boolean {
   if (!base || !node?.item?.length) return false;
   return node.item.some(
-    child => changedSinceBase(base, child.id, child) !== false || changedInSubtree(base, child)
+    child =>
+      changedSinceBase(base, child.id, child) !== false ||
+      movedSinceBase(base, child.id, node.id) ||
+      changedInSubtree(base, child)
   );
+}
+
+/**
+ * O item mudou de pasta desde a base? O hash do item não inclui a pasta: sem
+ * olhar o pai, "tiraram a request da pasta que o outro apagou" passava por
+ * "intocado", e a exclusão da pasta levava a request junto.
+ */
+export function movedSinceBase(base: NodeHashes, nodeId: string, parentId: string | undefined): boolean {
+  const recorded = base[fieldHashKey(nodeId, PARENT_FIELD)];
+  return recorded !== undefined && recorded !== (parentId ?? '');
 }
 
 /** O nó mudou desde a base? `null` quando a base não o conhece. */

@@ -201,7 +201,7 @@ export function applyEnvironmentChanges(
         values[at] = {
           ...values[at],
           value: next,
-          description: remoteValue.description ?? values[at].description,
+          description: remoteValue.description,
           type: remoteValue.type ?? values[at].type,
           enabled: true,
         };
@@ -224,7 +224,7 @@ export function applyEnvironmentChanges(
         ? {
             ...values[at],
             value: String(disabled.value ?? ''),
-            description: disabled.description ?? values[at].description,
+            description: disabled.description,
             type: disabled.type ?? values[at].type,
             enabled: false,
           }

@@ -379,7 +379,11 @@ function mergeVariables(
 
   // Alguma variável deste environment mudou aqui desde a base?
   const changedHere = (env: Environment, baseId: string) =>
-    [...enabledByKey(env.values)].some(([key, value]) => base?.[varKey(baseId, key)] !== varHash(value));
+    // Token de sessão não conta: na base ele está vazio (não sobe), e com ele o
+    // environment que o colega apagou nunca saía daqui e voltava pro GitHub.
+    [...enabledByKey(env.values)].some(
+      ([key, value]) => !isSessionToken(key, value.value) && base?.[varKey(baseId, key)] !== varHash(value)
+    );
 
   const accepted = new Set<string>();
   let incoming = 0;
@@ -513,3 +517,22 @@ export function remoteEnvIdAdoption(
   return out;
 }
 
+
+/** O que muda na base quando environments daqui adotam o id de lá (remoteEnvIdAdoption). */
+export function envBaseWithNewIds(
+  base: NodeHashes | null,
+  adopted: ReadonlyMap<string, string>
+): { hashes: NodeHashes; dropKeys: string[] } {
+  const hashes: NodeHashes = {};
+  const dropKeys: string[] = [];
+  for (const [from, to] of adopted) {
+    // A base que já fala do id de lá (gravada num pull) é a que vale.
+    if (!base || base[envKey(to)] !== undefined) continue;
+    for (const [key, value] of Object.entries(base)) {
+      if (key !== envKey(from) && !key.startsWith(`${envKey(from)}:`)) continue;
+      hashes[envKey(to) + key.slice(envKey(from).length)] = value;
+      dropKeys.push(key);
+    }
+  }
+  return { hashes, dropKeys };
+}

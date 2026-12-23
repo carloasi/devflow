@@ -1,5 +1,5 @@
 import type { CollectionItem } from '@/app/types/CollectionItem';
-import { matchChildren } from './collectionDiff';
+import { matchChildren, treeIds, type TreeIds } from './collectionDiff';
 import { applyOverrides, type OverrideMap } from './diffFields';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -25,25 +25,28 @@ export function applySelectedChanges(
   // Valores que o usuário editou à mão na tela de comparação. Vencem sobre os
   // dois lados: o sentido de editar ali é justamente quando nem o local nem o
   // remoto estão certos sozinhos.
-  overrides: OverrideMap = {}
+  overrides: OverrideMap = {},
+  // As árvores inteiras, quando `local` e `remote` são um recorte (como no diffTrees).
+  whole: { local?: CollectionItem[] | null; remote?: CollectionItem[] | null } = { local, remote }
 ): CollectionItem[] {
-  return mergeChildren(local ?? [], remote ?? [], selected, overrides);
+  return mergeChildren(local ?? [], remote ?? [], selected, overrides, treeIds(whole));
 }
 
 function mergeChildren(
   localItems: CollectionItem[],
   remoteItems: CollectionItem[],
   selected: ReadonlySet<string>,
-  overrides: OverrideMap
+  overrides: OverrideMap,
+  ids: TreeIds
 ): CollectionItem[] {
-  const pairs = matchChildren(localItems, remoteItems);
+  const pairs = matchChildren(localItems, remoteItems, ids);
   const result: CollectionItem[] = [];
 
   // Primeira passada na ORDEM LOCAL: quem já estava aqui não muda de lugar
   // por causa de uma escolha que não era sobre ordem.
   for (const pair of pairs) {
     if (pair.local && pair.remote) {
-      result.push(mergeNode(pair.local, pair.remote, selected, overrides));
+      result.push(mergeNode(pair.local, pair.remote, selected, overrides, ids));
       continue;
     }
     if (pair.local) {
@@ -83,7 +86,8 @@ function mergeNode(
   local: CollectionItem,
   remote: CollectionItem,
   selected: ReadonlySet<string>,
-  overrides: OverrideMap
+  overrides: OverrideMap,
+  ids: TreeIds
 ): CollectionItem {
   const takeRemote = selected.has(local.id);
   // Os valores editados só valem no nó aceito. A tela marca o nó sozinha
@@ -105,13 +109,13 @@ function mergeNode(
 
   const hasChildren = (local.item?.length ?? 0) > 0 || (remote.item?.length ?? 0) > 0;
   if (hasChildren) {
-    merged.item = mergeChildren(local.item ?? [], remote.item ?? [], selected, overrides);
+    merged.item = mergeChildren(local.item ?? [], remote.item ?? [], selected, overrides, ids);
   }
 
   // Aceitar a ordem do remoto só vale quando o nó foi escolhido; senão a
   // mescla acima já preservou a sequência daqui.
   if (takeRemote && remote.item?.length) {
-    merged.item = reorderLike(merged.item ?? [], remote.item, local.item ?? []);
+    merged.item = reorderLike(merged.item ?? [], remote.item, local.item ?? [], ids);
   }
 
   return merged;
@@ -124,9 +128,10 @@ function mergeNode(
 function reorderLike(
   merged: CollectionItem[],
   remoteItems: CollectionItem[],
-  localItems: CollectionItem[]
+  localItems: CollectionItem[],
+  ids: TreeIds
 ): CollectionItem[] {
-  const pairs = matchChildren(localItems, remoteItems);
+  const pairs = matchChildren(localItems, remoteItems, ids);
   const positionByLocalId = new Map<string, number>();
   for (const pair of pairs) {
     if (pair.local && pair.remote) positionByLocalId.set(pair.local.id, pair.remoteIndex ?? 0);

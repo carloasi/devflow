@@ -157,10 +157,15 @@ type Pair = { local?: CollectionItem; remote?: CollectionItem; remoteIndex?: num
  * dois itens idênticos, um pra adicionar e um pra remover. Só vale quando o
  * nome é único dos dois lados: com nomes repetidos qualquer escolha seria
  * arbitrária, e errar o par é pior que mostrar adicionar+remover.
+ *
+ * E só quando nenhum dos dois existe em outra pasta do outro lado (`ids`, das
+ * árvores inteiras): esse foi MOVIDO, e casá-lo com outro item de mesmo nome
+ * trocava o conteúdo de duas requests diferentes.
  */
 export function matchChildren(
   localItems: CollectionItem[],
-  remoteItems: CollectionItem[]
+  remoteItems: CollectionItem[],
+  ids?: TreeIds
 ): Pair[] {
   const pairs: Pair[] = [];
   const usedRemote = new Set<string>();
@@ -188,8 +193,10 @@ export function matchChildren(
 
     const key = `${localItem.type}:${localItem.name}`;
     const unique = localNameCounts.get(key) === 1 && remoteNameCounts.get(key) === 1;
-    const byName = unique
-      ? remoteItems.find(r => !usedRemote.has(r.id) && r.type === localItem.type && r.name === localItem.name)
+    const byName = unique && !ids?.remote.has(localItem.id)
+      ? remoteItems.find(
+          r => !usedRemote.has(r.id) && !ids?.local.has(r.id) && r.type === localItem.type && r.name === localItem.name
+        )
       : undefined;
 
     if (byName) {
@@ -205,6 +212,16 @@ export function matchChildren(
   }
 
   return pairs;
+}
+
+/** Os ids das duas árvores inteiras. */
+export interface TreeIds {
+  local: ReadonlySet<string>;
+  remote: ReadonlySet<string>;
+}
+
+export function treeIds(whole: { local?: CollectionItem[] | null; remote?: CollectionItem[] | null }): TreeIds {
+  return { local: collectIds(whole.local), remote: collectIds(whole.remote) };
 }
 
 /** Ids de toda a árvore, não só do nível atual — ver walkPairs. */
@@ -230,22 +247,9 @@ export function diffTrees(
   // exatamente como apagar+criar de verdade, e aceitar a sugestão "segura"
   // (que não conta como conflito, já que o conteúdo em si não mudou)
   // desfazia a mudança de pasta sem aviso nenhum.
-  const localIds = collectIds(whole.local);
-  const remoteIds = collectIds(whole.remote);
-  walk(local ?? [], remote ?? [], [], null, localIds, remoteIds, out);
+  const ids = treeIds(whole);
+  walkPairs(matchChildren(local ?? [], remote ?? [], ids), [], null, [], ids, out);
   return out;
-}
-
-function walk(
-  localItems: CollectionItem[],
-  remoteItems: CollectionItem[],
-  parentPath: string[],
-  rootId: string | null,
-  localIds: ReadonlySet<string>,
-  remoteIds: ReadonlySet<string>,
-  out: DiffNode[]
-): void {
-  walkPairs(matchChildren(localItems, remoteItems), parentPath, rootId, [], localIds, remoteIds, out);
 }
 
 function walkPairs(
@@ -253,8 +257,7 @@ function walkPairs(
   parentPath: string[],
   rootId: string | null,
   ancestors: string[],
-  localIds: ReadonlySet<string>,
-  remoteIds: ReadonlySet<string>,
+  ids: TreeIds,
   out: DiffNode[]
 ): void {
   for (const pair of pairs) {
@@ -269,13 +272,13 @@ function walkPairs(
       // Existe também do lado remoto, só que embaixo de outro pai — mudou de
       // pasta, não foi apagado. Mostrar isso aqui como "removed" convidaria a
       // desfazer a mudança de pasta ao aceitar o lado remoto.
-      if (remoteIds.has(node.id)) continue;
+      if (ids.remote.has(node.id)) continue;
       out.push({ id: node.id, path, rootId: currentRoot, ancestorIds: ancestors, kind: node.type, change: 'removed', local: pair.local, fields: [] });
       continue;
     }
     if (!pair.local) {
       // Mesma ideia: existe localmente, só que em outra pasta.
-      if (localIds.has(node.id)) continue;
+      if (ids.local.has(node.id)) continue;
       out.push({ id: node.id, path, rootId: currentRoot, ancestorIds: ancestors, kind: node.type, change: 'added', remote: pair.remote, fields: [] });
       continue;
     }
@@ -283,7 +286,7 @@ function walkPairs(
     // O pareamento dos filhos é calculado aqui porque serve a duas coisas: a
     // reordenação da pasta e a descida recursiva. Calcular duas vezes seria
     // arriscar que as duas discordem.
-    const childPairs = matchChildren(pair.local.item ?? [], pair.remote.item ?? []);
+    const childPairs = matchChildren(pair.local.item ?? [], pair.remote.item ?? [], ids);
     const fields = fieldDiffs(pair.local, pair.remote);
     const reordered = orderDiff(childPairs);
     if (reordered) fields.push(reordered);
@@ -305,7 +308,7 @@ function walkPairs(
     // Desce sempre, mesmo quando o nó em si não mudou: a alteração pode estar
     // só lá embaixo, e uma pasta idêntica com request diferente dentro é o
     // caso mais comum de todos.
-    walkPairs(childPairs, path, currentRoot, [...ancestors, selfId], localIds, remoteIds, out);
+    walkPairs(childPairs, path, currentRoot, [...ancestors, selfId], ids, out);
   }
 }
 

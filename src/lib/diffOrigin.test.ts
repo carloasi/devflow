@@ -31,7 +31,7 @@ const node = (
 });
 
 // Estado da última sincronização: `a` e `b` com corpo "base".
-const base = nodeHashes([req('a', 'base'), req('b', 'base')]);
+const base = nodeHashes([{ id: 'c1', name: 'C', type: 'folder', item: [req('a', 'base'), req('b', 'base')] }]);
 
 describe('classifyNode', () => {
   describe('modified', () => {

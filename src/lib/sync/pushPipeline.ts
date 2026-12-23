@@ -3,7 +3,7 @@ import type { Environment } from '@/app/types/Environment';
 import { withoutSessionTokens } from '@/lib/jwt';
 import { adoptedRemoteBase, nodeHashes, type NodeHashes } from '@/lib/syncBase';
 import { adoptedRemoteEnvBase, ENV_BASE_PREFIX, environmentHashes, envVarsPrefix, rebaseEnvironments, type EnvRebaseResult } from './envMerge';
-import { rebaseCollections, type RebaseResult } from './rebase';
+import { alignedBaseUpdate, rebaseCollections, type RebaseResult } from './rebase';
 import { isInSubtree, linkedRoots, movedAcrossCollections, withSubtreeFrom } from './subtreePush';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -160,6 +160,8 @@ export function preparePush(input: PreparePushInput): PreparedPush {
 
   // ── Collections (mescla) ─────
   const rebase = rebaseCollections(local.collections, remote.collections, base, input.pendingCollectionIds);
+  // Com os ids daqui: casada só pelo nome, a collection de lá parecia outra.
+  const remoteCollections = rebase.remote;
   // Os environments só entram no push do workspace inteiro.
   const envResult = scope.kind === 'workspace' ? rebaseEnvironments(local.environments, remote.environments, base) : null;
   const envChanged = !!envResult && envResult.incoming > 0;
@@ -192,14 +194,14 @@ export function preparePush(input: PreparePushInput): PreparedPush {
     return {
       status: 'ready',
       localNext: { collections: collectionsChanged ? mergedTree : null, environments: envChanged ? environments : null },
-      baseAdopt: mergeBases(collectionsChanged ? adoptedRemoteBase(mergedTree, remote.collections, base) : NO_BASE, envAdopt),
+      baseAdopt: mergeBases(collectionsChanged ? alignedBaseUpdate(adoptedRemoteBase(mergedTree, remoteCollections, rebase.base), rebase.links, base) : NO_BASE, envAdopt),
       send: { collections: mergedTree, environments },
       report,
     };
   }
 
   // Movido AQUI pra outra collection (o que o colega moveu já está na mescla).
-  const crossed = movedAcrossCollections(mergedTree, remote.collections, scope.kind === 'item' ? scope.itemId : scope.rootId);
+  const crossed = movedAcrossCollections(mergedTree, remoteCollections, scope.kind === 'item' ? scope.itemId : scope.rootId);
   if (crossed) return { status: 'nothing', message: crossedMessage(crossed) };
 
   // Collection ou item: só a collection do alcance muda aqui — e as ligadas
@@ -207,7 +209,7 @@ export function preparePush(input: PreparePushInput): PreparedPush {
   // aqui nas duas).
   const localRoot = findById(local.collections, scope.rootId);
   const mergedRoot = findById(mergedTree, scope.rootId);
-  const remoteRoot = findById(remote.collections, scope.rootId);
+  const remoteRoot = findById(remoteCollections, scope.rootId);
   if (!localRoot) return { status: 'nothing', message: 'This collection no longer exists here — nothing was sent.' };
   // Apagada lá e intocada aqui: a mescla a tirou — é decisão pra revisão,
   // não pra um envio que a recriaria.
@@ -229,7 +231,7 @@ export function preparePush(input: PreparePushInput): PreparedPush {
   return {
     status: 'ready',
     localNext: { collections: rootChanged ? nextLocal : null, environments: null },
-    baseAdopt: rootChanged ? adoptedRemoteBase(mergedLinked, remote.collections.filter(inLinked), base) : NO_BASE,
+    baseAdopt: rootChanged ? alignedBaseUpdate(adoptedRemoteBase(mergedLinked, remoteCollections.filter(inLinked), rebase.base), rebase.links, base) : NO_BASE,
     send: { collections: [sent], environments: [] },
     report,
   };
@@ -245,6 +247,8 @@ export function baseAfterPush(input: {
   local: { collections: CollectionItem[]; environments: Environment[] };
   sent: { collections: CollectionItem[]; environments: Environment[] };
   base: NodeHashes | null;
+  /** A mescla que montou este envio (o relatório do preparePush). */
+  rebase?: RebaseResult | null;
   /** Arquivos apagados aqui que a pessoa manteve no GitHub. */
   keptStale?: boolean;
 }): { hashes: NodeHashes; replacePrefixes: string[]; replaceRoots: 'all' | string[]; dropKeys: string[] } {
@@ -267,7 +271,11 @@ export function baseAfterPush(input: {
       // Vira base só o que ficou igual dos dois lados: um conflito FORA do
       // item (ignorado por este envio) não pode passar por sincronizado.
       const localRoot = findById(input.local.collections, scope.rootId);
-      const adopted = adoptedRemoteBase(localRoot ? [localRoot] : [], sent.collections, input.base);
+      const adopted = alignedBaseUpdate(
+        adoptedRemoteBase(localRoot ? [localRoot] : [], sent.collections, input.rebase?.base ?? input.base),
+        input.rebase?.links ?? {},
+        input.base
+      );
       return { hashes: adopted.hashes, replacePrefixes: [], replaceRoots: [], dropKeys: adopted.dropKeys };
     }
     case 'environment':

@@ -65,6 +65,12 @@ export const ORDER_FIELD = '~order';
  * que deixaram de existir nela.
  */
 export const ROOT_FIELD = '~root';
+/**
+ * Na base, sob o id do GITHUB: o id que o mesmo item tem aqui, quando os dois
+ * foram casados só pelo nome (lib/sync/rebase alignIds). Sem guardar isto, a
+ * ligação se perdia assim que um dos lados apagasse, movesse ou renomeasse.
+ */
+export const HERE_FIELD = '~here';
 
 /** Chave do hash de um campo na base. `#` não aparece num id de nó. */
 export function fieldHashKey(nodeId: string, field: string): string {

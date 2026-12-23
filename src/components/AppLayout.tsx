@@ -157,7 +157,7 @@ import { applySelectedChanges } from '@/lib/applyDiff';
 import { diffEnvironments, applyEnvironmentChanges } from '@/lib/environmentDiff';
 import { nodeHashes, recordSyncBase, loadSyncBase, clearSyncBase, reviewedBase, matchesSyncBase, adoptedRemoteBase, pendingChanges as pendingChangesSince, type NodeHashes } from '@/lib/syncBase';
 import type { PendingDetail } from '@/components/collection-tree/CollectionTree';
-import { applyReview, movedConflicts, rebaseCollections } from '@/lib/sync/rebase';
+import { alignedBaseUpdate, alignIds, applyReview, rebaseCollections, reviewInput } from '@/lib/sync/rebase';
 import { buildRemoteChangePreview, commitChangeItems, detailItems } from '@/lib/sync/remoteChangeAlert';
 import { reloadedTab, tabsAfterSync } from '@/lib/sync/openTabsRefresh';
 import { editedSince, sessionBases, sessionTabsOnTree } from '@/lib/openTabContent';
@@ -194,7 +194,7 @@ import { collectionStillIncoming, environmentsSeenAfterDiscard, envPendingAfterD
 import { asCancelled, SyncCancelledError, isSyncCancelRequested, requestSyncCancel, resetSyncCancel, SYNC_CANCELLED_MESSAGE, throwIfSyncCancelled, captureSyncStatus, withoutActions, markResumeAfterReview, openSyncCenter, reportSyncStatus, setKnownConflicts, setSyncCenterBusy, takeResumeAfterReview, type SyncAction, type SyncActionResult, type SyncActionScope, type SyncCenterTab } from '@/lib/sync/syncCenterStore';
 import { SyncCenter } from '@/components/SyncCenter/SyncCenter';
 import { isInSubtree, movedAcrossCollections, withSubtreeFrom } from '@/lib/sync/subtreePush';
-import { adoptedRemoteEnvBase, ENV_BASE_PREFIX, environmentHashes, envVarsPrefix, rebaseEnvironments, remoteEnvIdAdoption, withNamesAndDisabled } from '@/lib/sync/envMerge';
+import { adoptedRemoteEnvBase, ENV_BASE_PREFIX, environmentHashes, envBaseWithNewIds, envVarsPrefix, rebaseEnvironments, remoteEnvIdAdoption, withNamesAndDisabled } from '@/lib/sync/envMerge';
 
 // Grava na base o que o merge automático do push acabou de trazer pra cá
 // (ver adoptedRemoteBase / adoptedRemoteEnvBase).
@@ -1167,6 +1167,8 @@ export default function AppLayout() {
   const [diffTarget, setDiffTarget] = useState<'collections' | 'environments'>('collections');
   // Base da última sincronização, para separar quem mexeu no quê.
   const [diffBase, setDiffBase] = useState<NodeHashes | null>(null);
+  // Itens casados só pelo nome: id do GitHub → id daqui (lib/sync/rebase alignIds).
+  const [diffLinks, setDiffLinks] = useState<NodeHashes>({});
 
   // Estado da árvore na última vez em que o pendente foi calculado. Comparar
   // contra isto é o que diz QUAIS collections mudaram — ver
@@ -1918,6 +1920,9 @@ const adoptRemoteEnvIdsHere = useCallback(async (workspaceName: string, remoteEn
   suppressEnvPendingMarkRef.current = true;
   environmentsRef.current = next;
   setEnvironments(next);
+  // A base vai junto: sem ela toda variável parecia "sem base, fica a sua", e o
+  // envio seguinte gravava os valores velhos por cima dos do colega.
+  await recordAdoptedBase(workspaceName, envBaseWithNewIds(await loadSyncBase(workspaceName), remap));
   await saveWorkspaceEnvironments(workspaceName, next);
   const pendingEnvs = readPendingPush(workspaceName).environments;
   const moved = pendingEnvs.filter(id => remap.has(id));
@@ -4807,7 +4812,11 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     // ainda não ter vindo, e esta revisão mostraria a árvore de antes dela.
     const collections = collectionsRef.current;
     const imported = importData(rawCollections);
-    const remoteTree = backfillExampleRequests(imported.collections ?? []);
+    const fetchedTree = backfillExampleRequests(imported.collections ?? []);
+    const { nodes, remote: remoteTree, base: reviewBase, links } =
+      base === 'snapshot'
+        ? { nodes: diffTrees(collections, fetchedTree), remote: fetchedTree, base: null, links: {} }
+        : reviewInput(collections, fetchedTree, base);
     const comparison = compareWorkspaces(collections, remoteTree);
 
     const names = new Map<string, string>();
@@ -4815,9 +4824,6 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       if (c?.id) names.set(c.id, c.name);
     }
     const summary = describeComparison(comparison, id => names.get(id));
-
-    const nodes = diffTrees(collections, remoteTree);
-    if (base !== 'snapshot') nodes.push(...movedConflicts(collections, remoteTree, base));
 
     // Guarda o diff e abre a tela de revisão. A frase de status continua
     // existindo pra quem fecha a janela sem decidir nada.
@@ -4827,7 +4833,8 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     setDiffTarget('collections');
     setDiffReviewScope('collections');
     // Junto com os nós: a seleção inicial da revisão sai dela.
-    setDiffBase(base === 'snapshot' ? null : base);
+    setDiffBase(reviewBase);
+    setDiffLinks(links);
     if (nodes.length > 0) {
       // Veio de um conflito de push (não do "Check remote updates" manual):
       // marca pra handleApplyDiff reenviar o push inteiro depois da mescla.
@@ -4855,9 +4862,9 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     base: NodeHashes | null,
   ) => {
     const imported = importData(rawRemoteCollections);
-    const remoteTree = backfillExampleRequests(imported.collections ?? []);
     const localTree = (localCollections as CollectionItem[]) ?? [];
-    const nodes = [...diffTrees(localTree, remoteTree), ...movedConflicts(localTree, remoteTree, base)];
+    const { nodes, remote: remoteTree, base: reviewBase, links } =
+      reviewInput(localTree, backfillExampleRequests(imported.collections ?? []), base);
     if (nodes.length === 0) return false;
 
     const names = new Map<string, string>();
@@ -4870,7 +4877,8 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     setDiffRemoteTree(remoteTree);
     setDiffTarget('collections');
     setDiffReviewScope('collections');
-    setDiffBase(base);
+    setDiffBase(reviewBase);
+    setDiffLinks(links);
     setDiffLocalOverride({ collections: localTree, environments: (localEnvironments as Environment[]) ?? [] });
     setPushWorkspaceAfterDiff(workspaceName);
     openReviewDialog();
@@ -5164,7 +5172,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     const overview = withContentPreviews(
       buildSyncOverview(merge.result, merge.envResult, merge.baseItemOf, merge.markers),
       collectionsRef.current,
-      merge.remoteTree
+      merge.result.remote
     );
     // "Não sincronizado" aceso sem nada a enviar (marcado antes de os tokens
     // de sessão ficarem de fora, ou por uma edição que já subiu por outro
@@ -5227,21 +5235,23 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
         return { result: 'done', messages: [{ type: 'success', message: syncText.scDiscarded(target.label), action: undo }] };
       }
 
-      const { tree, action } = discardLocalChange(collectionsRef.current, peek.remoteTree, target.itemId!);
+      const base = await loadSyncBase(workspace);
+      const aligned = alignIds(collectionsRef.current, peek.remoteTree, base);
+      const { tree, action } = discardLocalChange(collectionsRef.current, aligned.remote, target.itemId!);
       if (action === 'none') return failed(syncText.scDiscardNothing(target.label));
       const rootOf = (forest: CollectionItem[]) =>
         forest.find(c => c.id === target.itemId || !!findNodeById([c], target.itemId!));
-      const rootId = (rootOf(collectionsRef.current) ?? rootOf(peek.remoteTree))?.id;
+      const rootId = (rootOf(collectionsRef.current) ?? rootOf(aligned.remote))?.id;
 
       suppressPendingMarkRef.current = true;
       collectionsRef.current = tree;
       setCollections(tree);
       await saveWorkspaceCollections(workspace, tree);
       // O que ficou igual ao GitHub vira base (mesma razão do environment acima).
-      await recordAdoptedBase(workspace, adoptedRemoteBase(tree, peek.remoteTree, await loadSyncBase(workspace)));
+      await recordAdoptedBase(workspace, alignedBaseUpdate(adoptedRemoteBase(tree, aligned.remote, aligned.base), aligned.links, base));
       // Pendência da collection: continua só se ainda sobrar diferença nela.
       if (rootId) {
-        const pending = pendingAfterDiscard(tree, peek.remoteTree, rootId);
+        const pending = pendingAfterDiscard(tree, aligned.remote, rootId);
         if (pending === 'mark') markCollectionsPendingPush(workspace, [rootId]);
         else if (pending === 'clear') clearCollectionsPendingPush(workspace, [rootId]);
         setPendingPush(readPendingPush(workspace));
@@ -5524,7 +5534,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       // não tem id pra reaparecer na comparação, então é preservada.
       const hadRemovals = readPendingPush(workspace).requiresFullPush;
       clearCollectionsPendingPush(workspace, [...new Set([...result.merged, ...remoteTree].map(c => c.id))]);
-      const still = compareWorkspaces(result.merged, remoteTree);
+      const still = compareWorkspaces(result.merged, result.remote);
       const stillIds = [...still.modified, ...still.onlyLocal];
       if (stillIds.length > 0) markCollectionsPendingPush(workspace, stillIds);
       if (hadRemovals) markFullPushRequired(workspace);
@@ -5532,7 +5542,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
 
       // O GitHub que acabou de ser visto vira a base (mesma regra da revisão),
       // substituindo a anterior — o que sumiu de lá sai da base.
-      void recordSyncBase(workspace, nodeHashes(remoteTree), [], 'all');
+      void recordSyncBase(workspace, { ...nodeHashes(result.remote), ...result.links }, [], 'all');
       await githubSyncRef.current?.markReviewed(workspace, 'collections').catch(() => undefined);
 
       const total = incoming + envResult.incoming;
@@ -5843,7 +5853,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       // O GitHub revisado vira a base ANTES do envio (como no workspace
       // aberto, abaixo): é ela que faz o decidido subir sem perguntar de novo.
       const reviewed = reviewedBase(diffRemoteTree, 'all');
-      await recordSyncBase(pendingWorkspace, reviewed.hashes, [], reviewed.replaceRoots);
+      await recordSyncBase(pendingWorkspace, { ...reviewed.hashes, ...diffLinks }, [], reviewed.replaceRoots);
       try {
         await runPushRef.current?.({ workspace: pendingWorkspace, scope: { kind: 'workspace' }, mode: 'normal', lockToken });
       } catch {
@@ -5929,7 +5939,11 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     // dois lados passam a divergir. Gravar a MESCLA diria que o que você
     // recusou já está lá.
     const reviewed = reviewedBase(diffRemoteTree, scope);
-    await recordSyncBase(workspace, reviewed.hashes, [], reviewed.replaceRoots);
+    const update =
+      scope === 'all'
+        ? { hashes: { ...reviewed.hashes, ...diffLinks }, dropKeys: [] }
+        : alignedBaseUpdate(reviewed, diffLinks, await loadSyncBase(workspace));
+    await recordSyncBase(workspace, update.hashes, [], reviewed.replaceRoots, update.dropKeys);
     if (hadRemovals) markFullPushRequired(workspace);
     setPendingPush(readPendingPush(workspace));
 
@@ -5991,7 +6005,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     // `diffTarget`, `environments` e `diffRemoteEnvs` entram de verdade: sem
     // eles o callback aplicaria o ramo de environment com dados congelados da
     // primeira renderização — e escreveria valores velhos por cima dos atuais.
-  }, [collections, diffRemoteTree, diffTarget, environments, diffRemoteEnvs, setEnvironments, pushAfterDiff, pushAllAfterDiff, pushWorkspaceAfterDiff, pushItemAfterDiff, diffLocalOverride, pendingEnvReview, openEnvironmentReview, diffReviewScope, diffSnapshotLabel, diffNodes, diffBase, takeUndoSnapshot, undoLastPull, syncText, setPushAfterDiff, setPushAllAfterDiff, setPushItemAfterDiff, setPushWorkspaceAfterDiff]);
+  }, [collections, diffRemoteTree, diffTarget, environments, diffRemoteEnvs, setEnvironments, pushAfterDiff, pushAllAfterDiff, pushWorkspaceAfterDiff, pushItemAfterDiff, diffLocalOverride, pendingEnvReview, openEnvironmentReview, diffReviewScope, diffSnapshotLabel, diffNodes, diffBase, diffLinks, takeUndoSnapshot, undoLastPull, syncText, setPushAfterDiff, setPushAllAfterDiff, setPushItemAfterDiff, setPushWorkspaceAfterDiff]);
 
   // Aplicar a revisão de um pull é a parte que GRAVA: a árvore e a base da
   // sincronização daqui. A revisão fica aberta o tempo que a pessoa quiser,
@@ -6126,15 +6140,13 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       // Do ref, pelo mesmo motivo de handleCompareRemote.
       const collections = collectionsRef.current;
       const imported = importData(remote.collections);
-      const remoteTree = backfillExampleRequests(imported.collections ?? []);
+      const fetchedTree = backfillExampleRequests(imported.collections ?? []);
       // Recorta pela SUBÁRVORE: numa Sprint com cinco User Stories, trazer a
       // atualização de uma sem mexer nas outras é o caso comum. Numa
       // collection raiz o recorte coincide com ela inteira.
-      const base = await loadSyncBase(workspace);
-      const nodes = filterSubtree(
-        [...diffTrees(collections, remoteTree), ...movedConflicts(collections, remoteTree, base)],
-        item.id
-      );
+      const { nodes: allNodes, remote: remoteTree, base, links } =
+        reviewInput(collections, fetchedTree, await loadSyncBase(workspace));
+      const nodes = filterSubtree(allNodes, item.id);
 
       if (nodes.length === 0) {
         // A revisão não abre: o envio que esperava por ela (pushAfterDiff /
@@ -6162,6 +6174,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       // foi visto — não dá pra chamá-lo de sincronizado.
       setDiffReviewScope(collections.some(c => c.id === item.id) ? { rootIds: [item.id] } : null);
       setDiffBase(base);
+      setDiffLinks(links);
       openReviewDialog();
     } catch (e) {
       toast.error('Could not read GitHub', {
@@ -6276,7 +6289,11 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     // collection, com as suas mudanças, continua como estava.
     await recordAdoptedBase(
       workspace,
-      adoptedRemoteBase(nextRoot ? [nextRoot] : [], remoteRoot ? [remoteRoot] : [], base)
+      alignedBaseUpdate(
+        adoptedRemoteBase(nextRoot ? [nextRoot] : [], [rootOf(result.remote)].filter(root => !!root), result.base),
+        result.links,
+        base
+      )
     );
     // As abas abertas do item recebido são recarregadas pelo efeito de
     // `collections` (suppressPendingMarkRef acima), como num pull.
@@ -6389,9 +6406,10 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
         if (await forgetBaseOfOtherRemote(workspace, remote)) {
           reportSyncStatus('info', `"${workspace}" has no synced files in this repository — nothing was removed here, and everything counts as yours to push.`);
         }
-        const base = await loadSyncBase(workspace);
-        // Casados só pelo nome: o daqui adota o id de lá antes do merge.
+        // Casados só pelo nome: o daqui adota o id de lá antes do merge — e
+        // antes de ler a base, que muda junto.
         if (isCurrent) await adoptRemoteEnvIdsHere(workspace, remoteEnvs);
+        const base = await loadSyncBase(workspace);
 
         // A árvore DAQUI de agora (depois das esperas).
         const stored = isCurrent ? null : await loadWorkspaceLocalData(workspace);
@@ -6621,7 +6639,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     const isCurrent = workspace === selectedWorkspaceRef.current;
     const keptStale = input.keptStale.length > 0;
 
-    const after = baseAfterPush({ scope, local: input.sentLocal, sent, base: input.base, keptStale });
+    const after = baseAfterPush({ scope, local: input.sentLocal, sent, base: input.base, rebase: input.report.rebase, keptStale });
     await recordSyncBase(workspace, after.hashes, after.replacePrefixes, after.replaceRoots, after.dropKeys);
 
     // Pendência: só o que ainda difere do que subiu (editado durante o envio,
