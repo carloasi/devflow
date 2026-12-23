@@ -8,6 +8,7 @@ import { buildRequestHeaders, requestHasBody } from '@/lib/defaultHeaders';
 import { resolveAfterPreRequest } from '@/lib/preRequestResolution';
 import { resolveVariables } from '@/lib/resolveVariables';
 import { outcomeFailed } from './runVerdict';
+import { shareValues } from './runMemory';
 import { tryBuildGraphQLRequestBody } from '@/lib/graphqlBody';
 import { buildRequestUrl } from '@/components/helper/buildFinalUrl';
 import { requestVariableUses, templateNames } from '@/lib/missingVariables';
@@ -383,8 +384,9 @@ export async function runCollectionRequest(
   // ainda vale isso (padrão 5 min, bom pro Runner). O teste de carga pede a
   // duração do teste: o token é usado por todos os VUs até o fim.
   // cookieJar: id de um run com cookies só dele ("Run again in…"). Ausente = o
-  // pote comum do app, como o Send.
-  options: { requestId?: string; bodyOverride?: string; signal?: AbortSignal; minTokenValiditySeconds?: number; approveUrl?: ApproveUrl; cookieJar?: string } = {}
+  // pote comum do app, como o Send. cookieJarFromApp: esse pote parte dos cookies
+  // que o app já tem (linha da tabela de dados), sem gravar neles.
+  options: { requestId?: string; bodyOverride?: string; signal?: AbortSignal; minTokenValiditySeconds?: number; approveUrl?: ApproveUrl; cookieJar?: string; cookieJarFromApp?: boolean } = {}
 ): Promise<RunItemOutcome> {
   const req = applyBodyOverride(item, options.bodyOverride).request;
 
@@ -504,7 +506,7 @@ export async function runCollectionRequest(
         },
       });
       if (options.signal?.aborted) return cancelledOutcome();
-      if (preResult?.env) currentEnv = preResult.env;
+      if (preResult?.env) currentEnv = shareValues(envMap, preResult.env);
       if (preResult?.tests?.length) preTests = preResult.tests.map(t => ({ ...t, phase: 'pre-request' as const }));
       // pm.execution.skipRequest(): não envia — e o que o script gravou vale
       // pros passos seguintes, como no Postman.
@@ -618,7 +620,7 @@ export async function runCollectionRequest(
       method: finalMethod, url: finalUrl, body: finalBody || null, headersInput: finalHeaders,
       requestId: options.requestId ?? null,
       ...(allowedOrigins ? { allowedOrigins } : {}),
-      ...(options.cookieJar ? { cookieJar: options.cookieJar } : {}),
+      ...(options.cookieJar ? { cookieJar: options.cookieJar, cookieJarFromApp: !!options.cookieJarFromApp } : {}),
     });
   } catch (err: any) {
     const msg = typeof err === 'string' ? err : err?.message || 'Failed to fetch';
@@ -663,13 +665,14 @@ export async function runCollectionRequest(
         script: req.scripts.postResponse,
         context: {
           env: currentEnv,
-          response: result,
+          // Sem o corpo: ele já vai em responseBody.
+          response: { status: result.status, headers: result.headers },
           responseBody,
           request: { method: finalMethod, url: finalUrl, headers: finalHeaders, body: finalBody },
           responseTime,
         },
       });
-      if (postResult?.env) currentEnv = postResult.env;
+      if (postResult?.env) currentEnv = shareValues(currentEnv, postResult.env);
       if (postResult?.setVariables?.length) {
         variablesSet.push(...postResult.setVariables.map(v => ({ ...v, phase: 'post-response' as const })));
       }

@@ -23,6 +23,9 @@ const invoke = vi.fn(async (cmd: string, args: any) => {
   return undefined;
 });
 let tokens = 0;
+// O arquivo roda sem navegador; a validade dos tokens fica no localStorage.
+const stored = new Map<string, string>();
+vi.stubGlobal('localStorage', { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => { stored.set(k, v); } });
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (cmd: string, args: any) => invoke(cmd, args) }));
 
 import { REQUEST_CANCELLED, runCollectionRequest } from './runCollectionRequest';
@@ -93,6 +96,8 @@ describe('passo de token (OAuth2)', () => {
     // Token que não veio desta sessão: não dá pra saber a validade.
     await runCollectionRequest(tokenStep, { ...first.envAfter, tk: 'colado' });
     expect(logins()).toHaveLength(3);
+    // Só a validade é guardada, nunca o token.
+    expect([...stored.values()].join()).not.toContain('opaco-');
   });
 });
 

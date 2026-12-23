@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { AuthorizationDetails } from '@/app/types/AuthorizationDetails';
 import type { RequestDetails } from '@/app/types/CollectionItem';
+import { hashText } from './contentHash';
 import { executeOAuth2Flow, OAuth2CancelledError } from './executeOAuth2Flow';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -89,11 +90,28 @@ export function readOAuth2Config(
 
 type TokenAnswer = { access_token?: string; expires_in?: number | null; error?: string; error_description?: string };
 
-// Validade dos tokens obtidos nesta sessão: um token opaco (não JWT) não diz a
-// dele, e sem isto cada run e cada linha de dados abria o login de novo.
-// shortcut: só em memória, o primeiro run depois de reabrir o app faz login;
-// gravar junto do environment se isso incomodar.
-const issuedExpiry = new Map<string, number>();
+// Validade dos tokens obtidos pelo app: um token opaco (não JWT) não diz a dele,
+// e sem isto cada run e cada linha de dados abria o login de novo. Guarda só um
+// hash de 32 bits e o tamanho, nunca o token.
+const EXPIRY_KEY = 'devflow_token_expiry';
+const tokenKey = (token: string) => `${hashText(token)}:${token.length}`;
+
+function issuedExpiries(): Record<string, number> {
+  try {
+    return JSON.parse(localStorage.getItem(EXPIRY_KEY) ?? '{}') ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function rememberExpiry(token: string, expiresAt: number) {
+  try {
+    const valid = Object.entries(issuedExpiries()).filter(([, at]) => at > Date.now());
+    localStorage.setItem(EXPIRY_KEY, JSON.stringify({ ...Object.fromEntries(valid), [tokenKey(token)]: expiresAt }));
+  } catch {
+    // Sem storage: o próximo uso faz login de novo.
+  }
+}
 
 /** O Cancel: a chamada no Rust não para, mas ninguém mais espera por ela. */
 function orCancelled<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -126,13 +144,13 @@ export async function requestOAuth2AccessToken(config: OAuth2Config, signal?: Ab
   if (!tokenData.access_token) {
     throw new Error(tokenData.error_description || tokenData.error || 'The provider refused the authorization.');
   }
-  if (tokenData.expires_in) issuedExpiry.set(tokenData.access_token, Date.now() + tokenData.expires_in * 1000);
+  if (tokenData.expires_in) rememberExpiry(tokenData.access_token, Date.now() + tokenData.expires_in * 1000);
   return tokenData.access_token;
 }
 
 export interface TokenInfo {
   // false: não é JWT legível (opaco) — só dá pra dizer que existe e, se foi
-  // obtido nesta sessão, até quando vale.
+  // obtido pelo app, até quando vale.
   readable: boolean;
   expiresAt?: string;
   expiresInSeconds?: number;
@@ -164,10 +182,10 @@ export function describeToken(token: string, now = Date.now()): TokenInfo {
   const claims = decodeJwtPayload(token);
   const expiry = (at: number | undefined) =>
     at ? { expiresAt: new Date(at).toISOString(), expiresInSeconds: Math.round((at - now) / 1000) } : {};
-  if (!claims) return { readable: false, ...expiry(issuedExpiry.get(token)) };
+  if (!claims) return { readable: false, ...expiry(issuedExpiries()[tokenKey(token)]) };
 
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
-  const exp = typeof claims.exp === 'number' ? claims.exp * 1000 : issuedExpiry.get(token);
+  const exp = typeof claims.exp === 'number' ? claims.exp * 1000 : issuedExpiries()[tokenKey(token)];
   const scp = str(claims.scp);
 
   return {

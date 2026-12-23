@@ -81,7 +81,7 @@ export function earlierPasses(previous: RunEntry | undefined): Pick<RunEntry, 'e
 /** "×3 · 2 failed", contando a volta atual; vazio quando o passo rodou uma vez só. */
 export function passesLabel(entry: RunEntry): string {
   if (!entry.earlier) return '';
-  const passes = entry.earlier.passes + (entry.outcome && !entry.outcome.skipped ? 1 : 0);
+  const passes = entry.earlier.passes + (entry.state === 'running' || (entry.outcome && !entry.outcome.skipped) ? 1 : 0);
   // Rodando, o resultado na linha ainda é o da volta anterior, já contada.
   const failed = entry.earlier.failed + (entry.state !== 'running' && hasFailureReason(entry) ? 1 : 0);
   return `×${passes}${failed > 0 ? ` · ${failed} failed` : ''}`;

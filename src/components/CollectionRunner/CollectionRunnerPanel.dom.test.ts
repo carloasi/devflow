@@ -81,6 +81,7 @@ vi.mock('./runCollectionRequest', async original => {
 });
 
 import { CollectionRunnerPanel } from './CollectionRunnerPanel';
+import { runCollectionRequest } from './runCollectionRequest';
 import type { CollectionItem } from '@/app/types/CollectionItem';
 
 const req = (id: string, name: string) =>
@@ -1907,6 +1908,152 @@ describe('Runner: laço com setNextRequest e "Stop entire run"', () => {
     expect(calls).toEqual(['Order']);
     expect(document.body.textContent).toContain('the rest stayed pending');
     expect(document.body.textContent).not.toContain('the other flows continued');
+  });
+});
+
+describe('Runner: limpeza depois do Stop', () => {
+  const settle = async () => { for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); }); };
+
+  it('oferece os passos "Always run" que faltaram e manda só eles, com o que o run deixou', async () => {
+    localStorage.setItem('devflow_runner_options', JSON.stringify({ isolated: true }));
+    await render();
+    const cancelRow = [...document.querySelectorAll<HTMLElement>('div.group')].find(d => d.textContent?.includes('Cancel'));
+    await act(async () => cancelRow!.querySelector<HTMLButtonElement>('button[title^="Mark as cleanup"]')!.click());
+    let release!: () => void;
+    gateOf = { Order: new Promise<void>(r => { release = r; }) };
+    try {
+      await act(async () => { byText('Run').click(); });
+      await settle();
+      expect(byText('Run cleanup')).toBeUndefined();
+      await act(async () => byText('Stop').click());
+      release();
+      gateOf = {};
+      await settle();
+      expect(calls).toEqual(['Order']);
+      expect(document.body.textContent).toContain('Stopped before 1 cleanup step');
+      await act(async () => byText('Run cleanup').click());
+      await settle();
+      expect(calls).toEqual(['Order', 'Cancel']);
+      // Isolado: o id criado pelo Order só existe no run.
+      expect(envs[1].set_Order).toBe('1');
+      expect(document.getElementById('runner-row-c-1')!.textContent).toContain('cleanup');
+      expect(byText('Run cleanup')).toBeUndefined();
+    } finally {
+      gateOf = {};
+    }
+  });
+
+  it('passo cancelado no ar não passa nada adiante; o que a pessoa corrigiu depois do Stop, sim', async () => {
+    localStorage.setItem('devflow_runner_options', JSON.stringify({ isolated: true }));
+    await render();
+    const cancelRow = [...document.querySelectorAll<HTMLElement>('div.group')].find(d => d.textContent?.includes('Cancel'));
+    await act(async () => cancelRow!.querySelector<HTMLButtonElement>('button[title^="Mark as cleanup"]')!.click());
+    // O Pay grava no Pre-request e é interrompido no ar.
+    extraOf = { Pay: { status: 'error', errorMessage: 'Request cancelled by user', envAfter: { set_Order: 'do passo cancelado' } } };
+    let release!: () => void;
+    gateOf = { Pay: new Promise<void>(r => { release = r; }) };
+    try {
+      await act(async () => { byText('Run').click(); });
+      await settle();
+      await act(async () => byText('Stop').click());
+      release();
+      gateOf = {};
+      await settle();
+      envValues[0] = { key: 'base', value: 'corrigido', enabled: true };
+      await render();
+      await act(async () => byText('Run cleanup').click());
+      await settle();
+      expect(calls).toEqual(['Order', 'Pay', 'Cancel']);
+      expect(envs[2]).toMatchObject({ set_Order: '1', base: 'corrigido' });
+    } finally {
+      gateOf = {};
+    }
+  });
+
+  it('Stop sem passo de limpeza marcado não oferece nada', async () => {
+    await render();
+    let release!: () => void;
+    gateOf = { Order: new Promise<void>(r => { release = r; }) };
+    try {
+      await act(async () => { byText('Run').click(); });
+      await settle();
+      await act(async () => byText('Stop').click());
+      release();
+      await settle();
+      expect(byText('Run cleanup')).toBeUndefined();
+    } finally {
+      gateOf = {};
+    }
+  });
+});
+
+describe('Runner: polling no Run do flow', () => {
+  it('conta as voltas e as que falharam, como no Run de cima', async () => {
+    localStorage.setItem('devflow_runner_options', JSON.stringify({ stopOnFailure: false }));
+    let n = 0;
+    extraOf = {};
+    Object.defineProperty(extraOf, 'Order', { enumerable: true, get: () => (++n <= 2 ? { httpStatus: 500, nextRequest: 'Order' } : {}) });
+    await render({
+      id: 'us', name: 'US', type: 'folder',
+      item: [
+        { id: 'f1', name: 'Um', type: 'folder', item: [req('a', 'Order')] },
+        { id: 'f2', name: 'Dois', type: 'folder', item: [req('b', 'Pay')] },
+      ],
+    } as unknown as CollectionItem);
+    await act(async () => document.querySelector<HTMLButtonElement>('button[title="Run only this flow now"]')!.click());
+    for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); });
+    expect(calls).toEqual(['Order', 'Order', 'Order']);
+    expect(document.getElementById('runner-row-a-1')!.textContent).toContain('×3 · 2 failed');
+  });
+});
+
+describe('Runner: cookies por linha da tabela de dados', () => {
+  const settle = async () => { for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); }); };
+  const jars = () => vi.mocked(runCollectionRequest).mock.calls.slice(from).map(([, , options]) => options!);
+  let from = 0;
+  const two = { ...flow, item: [req('a', 'Order'), req('b', 'Pay')] } as CollectionItem;
+  const hereButton = (id: string) => document.getElementById(id)!.querySelector<HTMLButtonElement>('button[title^="Run from here"]')!;
+
+  it('cada linha tem os seus, partindo dos do app; Run from here no meio segue com os da linha', async () => {
+    await render(two);
+    await act(async () => byText('Choose file').click());
+    await settle();
+    from = vi.mocked(runCollectionRequest).mock.calls.length;
+    await run();
+    await settle();
+    const first = jars();
+    expect(first).toHaveLength(6);
+    expect(first.every(o => o.cookieJar && o.cookieJarFromApp)).toBe(true);
+    // Os dois passos da linha juntos; três linhas, três potes.
+    expect([0, 2, 4].every(i => first[i].cookieJar === first[i + 1].cookieJar)).toBe(true);
+    expect(new Set(first.map(o => o.cookieJar)).size).toBe(3);
+
+    from += 6;
+    await act(async () => hereButton('runner-row-b-2').click());
+    await settle();
+    const again = jars();
+    expect(again).toHaveLength(3);
+    // O Pay da linha 2 continua a sessão dela; a linha 3, refeita do início, recomeça.
+    expect(again[0].cookieJar).toBe(first[2].cookieJar);
+    expect(again[1].cookieJar).toBe(again[2].cookieJar);
+    expect(first.map(o => o.cookieJar)).not.toContain(again[1].cookieJar);
+  });
+
+  it('Isolated: um pote pro run inteiro, partindo dos cookies do app', async () => {
+    localStorage.setItem('devflow_runner_options', JSON.stringify({ isolated: true }));
+    from = vi.mocked(runCollectionRequest).mock.calls.length;
+    await render(two);
+    await run();
+    expect(jars()).toHaveLength(2);
+    expect(jars()[0]).toMatchObject({ cookieJar: jars()[1].cookieJar, cookieJarFromApp: true });
+  });
+
+  it('sem tabela, os cookies são os do app, como no Send', async () => {
+    from = vi.mocked(runCollectionRequest).mock.calls.length;
+    await render(two);
+    await run();
+    expect(jars()).toHaveLength(2);
+    expect(jars().every(o => o.cookieJar === undefined)).toBe(true);
   });
 });
 

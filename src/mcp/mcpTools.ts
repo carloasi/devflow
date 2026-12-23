@@ -389,11 +389,11 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         stopOnFailure: {
           type: 'boolean',
-          description: 'Stop the flow at the first failed step (default false). Its cleanup steps (alwaysRun) still run; with several flows (subfolders), only the failing one stops.',
+          description: 'Stop the flow at the first failed step (default false). Its cleanup steps (alwaysRun) still run; with several flows (subfolders), only the failing one stops (all, with "Stop entire run" on in the Runner).',
         },
         isolated: {
           type: 'boolean',
-          description: 'What the scripts set lives only during this run (the environment keeps only a new sign-in token). Default: the Isolated option of the DevFlow Runner.',
+          description: 'What the scripts set, and new cookies, live only during this run (the environment keeps only a new sign-in token). Default: the Isolated option of the DevFlow Runner.',
         },
         alwaysRun: {
           type: 'array',
@@ -1329,17 +1329,17 @@ function invokeQuietly(command: string, args: Record<string, unknown>): void {
   }
 }
 
-async function sendCancellable(ctx: McpContext, item: CollectionItem, env: Record<string, string>, cookieJar?: string): Promise<RunItemOutcome> {
+async function sendCancellable(ctx: McpContext, item: CollectionItem, env: Record<string, string>, cookies: { cookieJar?: string; cookieJarFromApp?: boolean } = {}): Promise<RunItemOutcome> {
   const signal = ctx.signal;
   // De novo aqui (já perguntado no começo do run): pega o script trocado no meio dele.
   await ctx.guard?.approveScripts([item]);
   const approveUrl = ctx.guard?.approveUrl;
-  if (!signal) return runCollectionRequest(item, env, { approveUrl, cookieJar });
+  if (!signal) return runCollectionRequest(item, env, { approveUrl, ...cookies });
   const requestId = crypto.randomUUID();
   const cancel = () => cancelHttpRequest(requestId);
   signal.addEventListener('abort', cancel);
   try {
-    return await runCollectionRequest(item, env, { requestId, signal, approveUrl, cookieJar });
+    return await runCollectionRequest(item, env, { requestId, signal, approveUrl, ...cookies });
   } finally {
     signal.removeEventListener('abort', cancel);
   }
@@ -2735,7 +2735,9 @@ async function runTool(
       // (antes o agente gravava no environment mesmo com a opção ligada).
       // Comparando, sempre isolado e com cookies próprios, como o "Run again in…".
       const isolated = reference ? true : typeof args.isolated === 'boolean' ? args.isolated : loadRunnerOptions().isolated;
-      const cookieJar = reference ? crypto.randomUUID() : undefined;
+      // Isolado sem comparar: parte dos cookies do app, sem gravar neles.
+      const cookies = isolated ? { cookieJar: crypto.randomUUID(), cookieJarFromApp: !reference } : {};
+      const stopAll = !!args.stopOnFailure && loadRunnerOptions().stopAllOnFailure;
       const cleanupOutcomes: { name: string; outcome: RunItemOutcome }[] = [];
       // Mesmas regras do laço da tela (runFlowRules): com vários flows
       // (subpastas), cada um é independente — o setNextRequest salta dentro
@@ -2760,7 +2762,7 @@ async function runTool(
       const executed: { item: CollectionItem; outcome: RunItemOutcome; cleanup?: boolean; startedAt: string; finishedAt: string }[] = [];
       const runStep = async (req: CollectionItem, cleanup = false) => {
         const startedAt = new Date().toISOString();
-        const outcome = await runWithRetry(() => sendCancellable(ctx, req, envMap, cookieJar), retries, { shouldStop: () => !!ctx.signal?.aborted, retryPut: loadRunnerOptions().retryPut });
+        const outcome = await runWithRetry(() => sendCancellable(ctx, req, envMap, cookies), retries, { shouldStop: () => !!ctx.signal?.aborted, retryPut: loadRunnerOptions().retryPut });
         executed.push({ item: req, outcome, cleanup, startedAt, finishedAt: new Date().toISOString() });
         // Passo a passo, como o Runner: se o fluxo parar no meio, o que os
         // passos anteriores gravaram (o token, um id) já está no environment.
@@ -2828,7 +2830,7 @@ async function runTool(
             if (isCleanupOf(later, req)) await runCleanup(later);
           }
           // Só um flow para; a falha de um passo da raiz para o run.
-          if (multiFlow && flowOf(req) !== '' && end < requests.length) {
+          if (!stopAll && multiFlow && flowOf(req) !== '' && end < requests.length) {
             index = end - 1;
             continue;
           }

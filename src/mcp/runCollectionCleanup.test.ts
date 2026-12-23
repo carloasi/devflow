@@ -97,6 +97,23 @@ describe('run_collection: mesmas regras da tela (flows, setNextRequest, Isolated
     expect(calls).toEqual(['Create', 'Cleanup', 'Create', 'Cleanup']);
   });
 
+  it('com "Stop entire run" ligado no Runner, a falha de um flow para todos', async () => {
+    reset();
+    statusById = { o1: 400 };
+    localStorage.setItem('devflow_runner_options', JSON.stringify({ stopAllOnFailure: true }));
+    try {
+      await executeMcpTool('run_collection', { folderId: 'us', stopOnFailure: true, alwaysRun: [2, 4] }, ctxWith(twoFlows()));
+      expect(calls).toEqual(['Create', 'Cleanup']);
+      // Sem stopOnFailure, a opção da tela não para nada.
+      reset();
+      statusById = { o1: 400 };
+      await executeMcpTool('run_collection', { folderId: 'us', confirmRerun: true }, ctxWith(twoFlows()));
+      expect(calls).toHaveLength(4);
+    } finally {
+      localStorage.removeItem('devflow_runner_options');
+    }
+  });
+
   it('setNextRequest(null) encerra o flow; setNextRequest("nome") volta dentro do flow', async () => {
     reset();
     const f = folder([req('a', 'Login'), req('b', 'Status'), req('c', 'Pay'), req('d', 'Done')]);

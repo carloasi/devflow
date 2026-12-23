@@ -17,7 +17,7 @@ import { outcomeFailed } from './runVerdict';
 // sido processado criaria dado em dobro.
 // ─────────────────────────────────────────────────────────────────────────
 
-const NETWORK_ERROR = /timed?\s*out|timeout|connection|connect|dns|reset|refused|unreachable|EOF|error sending request|os error/i;
+const NETWORK_ERROR = /timed?\s*out|timeout|connection|connect|dns|reset|refused|unreachable|EOF|error sending request|could not send the request|os error/i;
 const GATEWAY_STATUS = new Set([429, 502, 503, 504]);
 /** Teto da espera pedida por um 429 (Retry-After): mais que isso, falha. */
 export const MAX_RETRY_AFTER_MS = 30_000;
@@ -40,18 +40,18 @@ export function retryDelayMs(o: RunItemOutcome, attempt: number, now = Date.now(
 // pedido ou o pagamento sem a resposta voltar. Neles só conta como
 // transitório o que comprovadamente NÃO saiu: o DNS não resolveu, a conexão
 // foi recusada, o host não é alcançável.
-const NOT_SENT = /dns|failed to lookup|refused|unreachable|error trying to connect|tcp connect/i;
+const NOT_SENT = /dns|failed to lookup|refused|unreachable|error trying to connect|tcp connect|could not connect to the server/i;
 const UNSAFE_TO_REPEAT = new Set(['POST', 'PATCH']);
 // Tempo esgotado, nas mensagens do lib.rs: pode ter sido esperando a resposta.
-// (A de sem limite configurado cita "DNS" só como palpite.) E a resposta que
-// caiu no meio: o serviço já tinha respondido, seja qual for a causa.
-const MAY_HAVE_ARRIVED = /^((Connection|Request) timed out|Could not read the response body)/i;
+// (A de sem limite configurado cita "DNS" só como palpite.) Também não contam
+// como "não saiu", seja qual for a causa: a resposta que caiu no meio, a conexão
+// já aberta que caiu no envio e a falha depois de um redirect (o primeiro
+// servidor já tinha recebido).
+const MAY_HAVE_ARRIVED = /^((Connection|Request) timed out|Could not (read the response body|send the request|[^\n—]* after a redirect))/i;
 
 /**
  * A mensagem sem a URL, que o lib.rs inclui: um POST em /payments/refused ou
  * num host com "dns" parecia não ter saído, e um GET em /cancel, cancelado.
- * shortcut: um POST redirecionado para um host fora do ar ainda parece não ter
- * saído; se acontecer, o lib.rs precisa informar o redirecionamento.
  */
 function messageWithoutUrl(o: RunItemOutcome): string {
   const message = o.errorMessage ?? '';

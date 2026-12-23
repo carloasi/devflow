@@ -3673,7 +3673,8 @@ const handleSendRequest = useCallback(async (mode: SendMode = 'send') => {
           script: tab.scripts.postResponse,
           context: {
             env: envMap,
-            response: result,
+            // Sem o corpo: ele já vai em responseBody.
+            response: { status: result.status, headers: result.headers },
             responseBody,
             request: { method: finalMethod, url: finalUrl, headers: finalHeaders, body: finalBody },
             responseTime: Math.round(reqEnd - reqStart),

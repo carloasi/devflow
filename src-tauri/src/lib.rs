@@ -76,24 +76,91 @@ impl Default for CookieJarState {
     }
 }
 
+/// Os cookies com que uma request sai: os próprios e, por baixo, os de uma base
+/// só de leitura. O pote comum do app é o caso sem base; uma linha da tabela de
+/// dados parte dos cookies do app e guarda os dela à parte.
+#[derive(Clone)]
+struct LayeredJar(std::sync::Arc<LayeredJarInner>);
+
+struct LayeredJarInner {
+    own: std::sync::Arc<reqwest::cookie::Jar>,
+    base: Option<std::sync::Arc<reqwest::cookie::Jar>>,
+    /// (domínio, nome) do que já foi gravado ou apagado aqui: esconde o da base.
+    /// Sem isto, a sessão antiga do app voltava depois de um logout.
+    touched: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+}
+
+impl LayeredJar {
+    fn new(own: std::sync::Arc<reqwest::cookie::Jar>, base: Option<std::sync::Arc<reqwest::cookie::Jar>>) -> Self {
+        Self(std::sync::Arc::new(LayeredJarInner { own, base, touched: Default::default() }))
+    }
+}
+
+impl reqwest::cookie::CookieStore for LayeredJarInner {
+    fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &reqwest::Url) {
+        let headers: Vec<&HeaderValue> = headers.collect();
+        if self.base.is_some() {
+            if let Ok(mut touched) = self.touched.lock() {
+                for text in headers.iter().filter_map(|h| h.to_str().ok()) {
+                    let name = text.split(['=', ';']).next().unwrap_or("").trim().to_string();
+                    let domain = text
+                        .split(';')
+                        .skip(1)
+                        .filter_map(|attr| attr.split_once('='))
+                        .find(|(key, _)| key.trim().eq_ignore_ascii_case("domain"))
+                        .map(|(_, value)| value.trim().trim_start_matches('.').to_ascii_lowercase())
+                        .filter(|domain| !domain.is_empty())
+                        .unwrap_or_else(|| url.host_str().unwrap_or("").to_string());
+                    touched.insert((domain, name));
+                }
+            }
+        }
+        self.own.set_cookies(&mut headers.into_iter(), url);
+    }
+
+    fn cookies(&self, url: &reqwest::Url) -> Option<HeaderValue> {
+        let own = self.own.cookies(url);
+        let Some(inherited) = self.base.as_ref().and_then(|base| base.cookies(url)) else {
+            return own;
+        };
+        let touched = self.touched.lock().ok()?;
+        let host = url.host_str().unwrap_or("");
+        let hidden = |name: &str| {
+            touched.iter().any(|(domain, n)| {
+                n == name && (host == domain || host.strip_suffix(domain.as_str()).is_some_and(|rest| rest.ends_with('.')))
+            })
+        };
+        let mut pairs: Vec<&str> = own.as_ref().and_then(|h| h.to_str().ok()).into_iter().collect();
+        pairs.extend(
+            inherited.to_str().ok()?.split("; ").filter(|pair| !hidden(pair.split('=').next().unwrap_or(""))),
+        );
+        if pairs.is_empty() {
+            return None;
+        }
+        HeaderValue::from_str(&pairs.join("; ")).ok()
+    }
+}
+
 /// Pote de cookies de UM run do Runner que não pode ver os cookies dos outros
 /// ("Run again in…": o mesmo flow em outro environment). Com o pote comum, a
 /// sessão aberta no primeiro environment ia junto no segundo quando os dois
 /// usam o mesmo domínio.
 ///
-/// Guarda os dos últimos runs usados (do mais antigo ao mais recente): a tela e
-/// o agente podem estar comparando ao mesmo tempo.
+/// Guarda os últimos usados (do mais antigo ao mais recente): a tela e o agente
+/// podem estar comparando ao mesmo tempo, e cada linha da tabela de dados tem o
+/// seu, que o Send da linha usa depois do run.
 #[derive(Default)]
-struct RunCookieJarState(std::sync::Mutex<Vec<(String, std::sync::Arc<reqwest::cookie::Jar>)>>);
+struct RunCookieJarState(std::sync::Mutex<Vec<(String, LayeredJar)>>);
 
-const MAX_RUN_JARS: usize = 8;
+const MAX_RUN_JARS: usize = 200;
 
 impl RunCookieJarState {
-    fn jar(&self, id: &str) -> Result<std::sync::Arc<reqwest::cookie::Jar>, String> {
+    /// `base`: os cookies de que um pote novo parte; ignorada se ele já existe.
+    fn jar(&self, id: &str, base: Option<std::sync::Arc<reqwest::cookie::Jar>>) -> Result<LayeredJar, String> {
         let mut guard = self.0.lock().map_err(|e| e.to_string())?;
         let jar = match guard.iter().position(|(current, _)| current == id) {
             Some(at) => guard.remove(at).1,
-            None => std::sync::Arc::new(reqwest::cookie::Jar::default()),
+            None => LayeredJar::new(Default::default(), base),
         };
         guard.push((id.to_string(), jar.clone()));
         if guard.len() > MAX_RUN_JARS {
@@ -112,18 +179,55 @@ mod run_cookie_jar_tests {
     fn each_run_has_its_own_cookies() {
         let state = RunCookieJarState::default();
         let url: reqwest::Url = "https://api.test/".parse().unwrap();
-        state.jar("run-1").unwrap().add_cookie_str("session=a", &url);
+        state.jar("run-1", None).unwrap().0.own.add_cookie_str("session=a", &url);
         // Os passos do mesmo run veem o cookie do login.
-        assert!(state.jar("run-1").unwrap().cookies(&url).is_some());
+        assert!(state.jar("run-1", None).unwrap().0.cookies(&url).is_some());
         // Outro run, mesmo domínio: começa sem nenhum.
-        assert!(state.jar("run-2").unwrap().cookies(&url).is_none());
+        assert!(state.jar("run-2", None).unwrap().0.cookies(&url).is_none());
         // E o primeiro, ainda no ar, continua com a sessão dele.
-        assert!(state.jar("run-1").unwrap().cookies(&url).is_some());
+        assert!(state.jar("run-1", None).unwrap().0.cookies(&url).is_some());
         // Só os últimos ficam: o que não é usado há mais tempo sai.
         for i in 0..super::MAX_RUN_JARS {
-            state.jar(&format!("other-{i}")).unwrap();
+            state.jar(&format!("other-{i}"), None).unwrap();
         }
-        assert!(state.jar("run-1").unwrap().cookies(&url).is_none());
+        assert!(state.jar("run-1", None).unwrap().0.cookies(&url).is_none());
+    }
+
+    #[test]
+    fn a_data_row_starts_from_the_app_cookies_and_keeps_its_own() {
+        let url: reqwest::Url = "https://api.test/".parse().unwrap();
+        let other: reqwest::Url = "https://other.test/".parse().unwrap();
+        let app = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        app.add_cookie_str("session=app", &url);
+        app.add_cookie_str("lang=pt", &url);
+        app.add_cookie_str("session=other", &other);
+        let state = RunCookieJarState::default();
+        let row = |id: &str| state.jar(id, Some(app.clone())).unwrap();
+        let sent = |id: &str, url: &reqwest::Url| {
+            row(id).0.cookies(url).map(|h| h.to_str().unwrap().to_string()).unwrap_or_default()
+        };
+        let receive = |id: &str, header: &'static str| {
+            row(id).0.set_cookies(&mut [reqwest::header::HeaderValue::from_static(header)].iter(), &url);
+        };
+        assert!(sent("row-1", &url).contains("session=app"));
+
+        receive("row-1", "session=row1; Path=/");
+        assert_eq!(sent("row-1", &url), "session=row1; lang=pt");
+        // Mesmo nome em outro servidor: continua o do app.
+        assert_eq!(sent("row-1", &other), "session=other");
+        // A linha seguinte e o app não veem a sessão da primeira.
+        assert!(sent("row-2", &url).contains("session=app"));
+        assert!(app.cookies(&url).unwrap().to_str().unwrap().contains("session=app"));
+
+        // Logout na linha: a sessão do app não volta.
+        receive("row-1", "session=; Path=/; Max-Age=0");
+        assert_eq!(sent("row-1", &url), "lang=pt");
+        // Cookie do domínio pai vale (e se apaga) nos subdomínios.
+        let parent: reqwest::Url = "https://a.api.test/".parse().unwrap();
+        app.add_cookie_str("sso=app; Domain=api.test", &parent);
+        assert!(sent("row-2", &parent).contains("sso=app"));
+        receive("row-2", "sso=; Domain=.api.test; Path=/; Max-Age=0");
+        assert!(!sent("row-2", &parent).contains("sso"));
     }
 }
 
@@ -820,8 +924,9 @@ fn run_script(
 
     Ok(ScriptContext {
         env: final_env,
-        response_body: context.response_body,
-        response: context.response,
+        // Quem chamou já tem a resposta: devolvê-la a fazia atravessar de novo.
+        response_body: None,
+        response: None,
         request: Some(final_request),
         response_time: context.response_time,
         tests: final_tests,
@@ -1489,12 +1594,15 @@ async fn make_http_request(
     allowed_origins: Option<Vec<String>>,
     // Id do run com cookies só dele (ver RunCookieJarState). Ausente = o pote comum.
     cookie_jar: Option<String>,
+    // Esse pote parte dos cookies do app (linha da tabela de dados).
+    cookie_jar_from_app: Option<bool>,
 ) -> Result<HttpResponse, String> {
     // Clona só o Arc: o pote em si é o mesmo entre as requests, que é o
     // ponto. O lock é solto antes do await — guard de Mutex não é Send.
+    let app_jar = cookies.0.lock().map_err(|e| e.to_string())?.clone();
     let jar = match cookie_jar {
-        Some(id) => run_cookies.jar(&id)?,
-        None => cookies.0.lock().map_err(|e| e.to_string())?.clone(),
+        Some(id) => run_cookies.jar(&id, cookie_jar_from_app.unwrap_or(false).then_some(app_jar))?,
+        None => LayeredJar::new(app_jar, None),
     };
     let Some(request_id) = request_id else {
         return perform_http_request_with_jar(state, timeout_state, jar, method, url, body, headers_input, allowed_origins).await;
@@ -1552,6 +1660,196 @@ pub(crate) fn allowed_redirects(allowed: Vec<String>) -> reqwest::redirect::Poli
     })
 }
 
+/// Um cliente por pote de cookies, reusado entre os envios: um novo a cada
+/// request abria outra conexão (TCP e TLS), e o tempo medido saía maior. Parado
+/// por mais de CLIENT_IDLE, é refeito: o proxy e a VPN podem ter mudado, e ele só
+/// os lê ao nascer.
+struct CachedClient {
+    verify_ssl: bool,
+    allowed_origins: Option<Vec<String>>,
+    /// Segurar o Arc garante que o endereço comparado não é de outro pote.
+    cookies: std::sync::Arc<reqwest::cookie::Jar>,
+    client: reqwest::Client,
+    used: Instant,
+}
+
+tokio::task_local! {
+    /// O envio em andamento passou por um redirect: o erro do reqwest não diz.
+    static REDIRECTED: std::cell::Cell<bool>;
+}
+
+static HTTP_CLIENTS: Mutex<Vec<CachedClient>> = Mutex::new(Vec::new());
+const CLIENT_IDLE: Duration = Duration::from_secs(30);
+const MAX_CLIENTS: usize = 16;
+
+fn http_client(verify_ssl: bool, allowed_origins: Option<Vec<String>>, jar: LayeredJar) -> Result<reqwest::Client, String> {
+    let mut clients = HTTP_CLIENTS.lock().map_err(|e| e.to_string())?;
+    clients.retain(|c| c.used.elapsed() < CLIENT_IDLE);
+    if let Some(found) = clients.iter_mut().find(|c| {
+        c.verify_ssl == verify_ssl && c.allowed_origins == allowed_origins && Arc::ptr_eq(&c.cookies, &jar.0.own)
+    }) {
+        found.used = Instant::now();
+        return Ok(found.client.clone());
+    }
+    let cookies = jar.0.own.clone();
+    let mut builder = reqwest::Client::builder()
+        .danger_accept_invalid_certs(!verify_ssl)
+        // Menos que o keep-alive curto de alguns servidores (Node: 5 s): reusar uma
+        // conexão que eles estão fechando faria o POST falhar.
+        .pool_idle_timeout(Duration::from_secs(4))
+        .cookie_provider(jar.0);
+    // A política padrão do reqwest, ou a das execuções de um agente.
+    let policy = allowed_origins.clone().map_or_else(reqwest::redirect::Policy::default, allowed_redirects);
+    builder = builder.redirect(reqwest::redirect::Policy::custom(move |attempt| {
+        let _ = REDIRECTED.try_with(|redirected| redirected.set(true));
+        policy.redirect(attempt)
+    }));
+    let client = builder.build().map_err(|e| e.to_string())?;
+    if clients.len() >= MAX_CLIENTS {
+        clients.remove(0);
+    }
+    clients.push(CachedClient { verify_ssl, allowed_origins, cookies, client: client.clone(), used: Instant::now() });
+    Ok(client)
+}
+
+/// A URL como vai para o log local: sem query, fragmento e usuário:senha, onde
+/// costumam ir tokens.
+fn log_url(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or("");
+    let start = url.find("://").map_or(0, |i| i + 3);
+    let end = url[start..].find('/').map_or(url.len(), |i| start + i);
+    match url[start..end].rfind('@') {
+        Some(at) => format!("{}{}", &url[..start], &url[start + at + 1..]),
+        None => url.to_string(),
+    }
+}
+
+fn push_causes(message: &mut String, e: &reqwest::Error) {
+    let mut source = std::error::Error::source(e);
+    while let Some(s) = source {
+        message.push_str(&format!("\n   Cause: {s}"));
+        source = s.source();
+    }
+}
+
+async fn send_noting_redirect(request: reqwest::RequestBuilder) -> (Result<reqwest::Response, reqwest::Error>, bool) {
+    REDIRECTED
+        .scope(std::cell::Cell::new(false), async {
+            let sent = request.send().await;
+            (sent, REDIRECTED.with(std::cell::Cell::get))
+        })
+        .await
+}
+
+/// O envio que não teve resposta. A primeira linha diz o que houve (é a única que
+/// cabe na lista); as causas vêm depois. O Retry do Runner (runRetry.ts) lê este
+/// texto para saber se a request chegou a sair.
+fn send_error(e: &reqwest::Error, method: &str, url: &str, timeout_ms: u64, redirected: bool) -> String {
+    if e.is_timeout() {
+        // Com timeout_ms = 0 nenhum limite foi configurado, e mesmo assim o
+        // reqwest reporta is_timeout() para estouros da camada de rede: não culpar
+        // uma configuração que não existe.
+        return if timeout_ms == 0 {
+            format!("Connection timed out — no request timeout is configured, so this came from the network (host unreachable, DNS or VPN) — {method} {url}")
+        } else {
+            format!("Request timed out after {timeout_ms}ms (configured in Settings > Network) — {method} {url}")
+        };
+    }
+    let what = if e.is_builder() {
+        "The request is not valid"
+    } else if e.is_redirect() {
+        "Could not follow the redirect"
+    } else if e.is_connect() {
+        "Could not connect to the server"
+    } else {
+        "Could not send the request"
+    };
+    // Depois de um redirect, o primeiro servidor já tinha recebido a request.
+    let mut err = format!("{what}{} — {method} {url}", if redirected { " after a redirect" } else { "" });
+    push_causes(&mut err, e);
+    err
+}
+
+#[cfg(test)]
+mod send_tests {
+    use super::{http_client, log_url, send_error, send_noting_redirect, LayeredJar};
+    use std::io::{Read, Write};
+
+    /// Responde cada conexão com o texto dado e devolve quantas recebeu.
+    fn serve(response: String) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = connections.clone();
+        std::thread::spawn(move || {
+            for mut socket in listener.incoming().flatten() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let response = response.clone();
+                std::thread::spawn(move || {
+                    while matches!(socket.read(&mut [0; 2048]), Ok(n) if n > 0) {
+                        let _ = socket.write_all(response.as_bytes());
+                    }
+                });
+            }
+        });
+        (url, connections)
+    }
+
+    fn dead_url() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/", listener.local_addr().unwrap())
+    }
+
+    // Os textos daqui são os que runRetrySafety.test.ts usa.
+    #[test]
+    fn says_what_failed_and_whether_it_was_after_a_redirect() {
+        let dead = dead_url();
+        let (redirects, _) = serve(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {dead}\r\nContent-Length: 0\r\n\r\n"));
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let client = http_client(true, None, LayeredJar::new(Default::default(), None)).unwrap();
+            let failure = |method: &'static str, url: String| {
+                let request = client.request(method.parse().unwrap(), &url);
+                async move {
+                    let (sent, redirected) = send_noting_redirect(request).await;
+                    send_error(&sent.unwrap_err(), method, &url, 0, redirected)
+                }
+            };
+            let message = failure("POST", dead.clone()).await;
+            assert!(message.starts_with("Could not connect to the server — POST"), "{message}");
+            let message = failure("POST", redirects.clone()).await;
+            assert!(message.starts_with("Could not connect to the server after a redirect — POST"), "{message}");
+            let message = failure("GET", "sem-esquema/x".into()).await;
+            assert!(message.starts_with("The request is not valid — GET"), "{message}");
+        });
+    }
+
+    #[test]
+    fn the_same_cookies_share_the_connection_and_others_do_not() {
+        let (url, connections) = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".into());
+        let app = std::sync::Arc::new(reqwest::cookie::Jar::default());
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let send = |jar: LayeredJar| {
+                let client = http_client(true, None, jar).unwrap();
+                let url = url.clone();
+                async move { client.get(url).send().await.unwrap().text().await.unwrap() }
+            };
+            for _ in 0..3 {
+                send(LayeredJar::new(app.clone(), None)).await;
+            }
+            assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 1);
+            send(LayeredJar::new(Default::default(), Some(app.clone()))).await;
+            assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 2);
+        });
+    }
+
+    #[test]
+    fn the_log_never_has_the_query_or_the_password() {
+        assert_eq!(log_url("https://u:p@api.test/x?api_key=1#t"), "https://api.test/x");
+        assert_eq!(log_url("https://api.test?key=1"), "https://api.test");
+        assert_eq!(log_url("api/x@y?key=1"), "api/x@y");
+    }
+}
+
 /// A resposta começou a chegar e o corpo não veio inteiro. Leva as causas: é
 /// nelas que o Retry do Runner reconhece uma queda de conexão, e o texto do
 /// reqwest sozinho ("error decoding response body") não diz o que houve.
@@ -1561,12 +1859,8 @@ fn body_read_error(e: &reqwest::Error, status: u16, method: &str, url: &str, tim
     } else {
         format!("Could not read the response body (HTTP {status}) — {method} {url}")
     };
-    let mut source = std::error::Error::source(e);
-    while let Some(s) = source {
-        err.push_str(&format!("\n   Causa: {s}"));
-        source = s.source();
-    }
-    eprintln!("❌ [HTTP] {err}");
+    push_causes(&mut err, e);
+    eprintln!("[HTTP] {}", err.replace(url, &log_url(url)));
     err
 }
 
@@ -1600,7 +1894,7 @@ mod body_read_error_tests {
 pub(crate) async fn perform_http_request_with_jar(
     state: tauri::State<'_, SslVerifyState>,
     timeout_state: tauri::State<'_, RequestTimeoutState>,
-    jar: std::sync::Arc<reqwest::cookie::Jar>,
+    jar: LayeredJar,
     method: String,
     url: String,
     body: Option<String>,
@@ -1614,25 +1908,18 @@ pub(crate) async fn perform_http_request_with_jar(
     // comportamento antigo de esperar indefinidamente se o usuário zerar.
     let timeout_ms = timeout_state.0.load(Ordering::Relaxed);
 
-    let mut client_builder = reqwest::Client::builder()
-        .danger_accept_invalid_certs(!verify_ssl)
-        .cookie_provider(jar);
-    if let Some(allowed) = allowed_origins {
-        client_builder = client_builder.redirect(allowed_redirects(allowed));
-    }
-    if timeout_ms > 0 {
-        client_builder = client_builder.timeout(Duration::from_millis(timeout_ms));
-    }
-    let client = client_builder.build().map_err(|e| e.to_string())?;
+    let client = http_client(verify_ssl, allowed_origins, jar)?;
 
     let reqwest_method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())
         .map_err(|e| {
-            let err = format!("❌ [HTTP] Método inválido '{}': {}", method, e);
-            eprintln!("{}", err);
-            "Método HTTP inválido".to_string()
+            eprintln!("[HTTP] Invalid method '{}': {}", method, e);
+            format!("Invalid HTTP method: {method}")
         })?;
 
     let mut request_builder = client.request(reqwest_method, &url);
+    if timeout_ms > 0 {
+        request_builder = request_builder.timeout(Duration::from_millis(timeout_ms));
+    }
 
     if let Some(h_map) = headers_input {
         let mut headers = HeaderMap::new();
@@ -1641,14 +1928,14 @@ pub(crate) async fn perform_http_request_with_jar(
                 continue;
             }
             let name = HeaderName::from_bytes(k.as_bytes()).map_err(|e| {
-                let err = format!("❌ [HTTP] Nome de header inválido: {} ({})", k, e);
+                let err = format!("Invalid header name: {} ({})", k, e);
                 eprintln!("{}", err);
                 err
             })?;
             // Sem o valor na mensagem: ele pode ser um token, e o erro vai para a
             // tela e o console.
             let val = header_value(&v).ok_or_else(|| {
-                let err = format!("❌ [HTTP] Valor de header inválido para {}: tem quebra de linha ou outro caractere de controle no meio", k);
+                let err = format!("Invalid value for the header {}: it has a line break or another control character in the middle", k);
                 eprintln!("{}", err);
                 err
             })?;
@@ -1658,60 +1945,18 @@ pub(crate) async fn perform_http_request_with_jar(
     }
 
     if let Some(b) = body {
-        println!("   📦 Body enviado: {} bytes", b.len());
         request_builder = request_builder.body(b);
     } else {
         let m = method.to_uppercase();
         if m == "POST" || m == "PUT" || m == "DELETE" || m == "PATCH" {
-            println!("   ⚠️ [HTTP] Injetando Content-Length: 0 (Necessário para métodos de escrita sem body)");
             request_builder = request_builder.header(reqwest::header::CONTENT_LENGTH, 0);
         }
     }
 
-    let response = request_builder.send().await.map_err(|e| {
-        // Timeout tem uma mensagem PRÓPRIA, curta e no início da string — o
-        // painel de erro na UI mostra só a 1ª linha truncada, então o motivo
-        // "genérico" com debug/causa detalhados (que continua sendo logado
-        // no console via eprintln, pra debug) ficaria cortado antes de
-        // explicar o que aconteceu.
-        if e.is_timeout() {
-            // Com timeout_ms = 0 nenhum limite foi configurado (ver acima), e
-            // mesmo assim o reqwest reporta is_timeout() para estouros da
-            // camada de rede — conexão, DNS, handshake. A mensagem antiga
-            // dizia "timed out after 0ms (configured in Settings)", culpando
-            // um limite inexistente e mandando o usuário mexer numa
-            // configuração que não tem nada a ver.
-            let err = if timeout_ms == 0 {
-                format!(
-                    "Connection timed out — no request timeout is configured, so this came from the network (host unreachable, DNS or VPN) — {} {}",
-                    method, url
-                )
-            } else {
-                format!(
-                    "Request timed out after {}ms (configured in Settings > Network) — {} {}",
-                    timeout_ms, method, url
-                )
-            };
-            eprintln!("⏱️ [HTTP] {}", err);
-            return err;
-        }
-
-        let mut err = format!(
-            "❌ [HTTP] Falha ao enviar requisição {} {} (após {:?})\n   Debug: {:?}",
-            method, url, start_time.elapsed(), e
-        );
-
-        if e.is_connect() {
-            err.push_str("\n   Tipo: erro de CONEXÃO (DNS/TCP/TLS)");
-        }
-
-        let mut source = std::error::Error::source(&e);
-        while let Some(s) = source {
-            err.push_str(&format!("\n   Causa: {}", s));
-            source = s.source();
-        }
-
-        eprintln!("{}", err);
+    let (sent, redirected) = send_noting_redirect(request_builder).await;
+    let response = sent.map_err(|e| {
+        let err = send_error(&e, &method, &url, timeout_ms, redirected);
+        eprintln!("[HTTP] {}", err.replace(&url, &log_url(&url)));
         err
     })?;
 
@@ -1738,7 +1983,7 @@ pub(crate) async fn perform_http_request_with_jar(
 
     println!(
         "Request to {} finished. Status: {} (Took {:?})",
-        url,
+        log_url(&url),
         status,
         start_time.elapsed()
     );

@@ -27,6 +27,7 @@ import { requestHasBody } from '@/lib/defaultHeaders'
 import { matchesStepQuery } from './stepQuery'
 import { hasFailureReason, failureReason, isExpectedErrorStatus, outcomeFailed, earlierPasses, passesLabel } from './runVerdict'
 import { junitRequestsOf } from './runJUnit'
+import { dropOldBodies } from './runMemory'
 import { ColorPicker, FAILED_COLOR, ReportsMenu, RunTimeline, requestColors } from './RunFooterParts'
 import { cleanupBelongs, makeSameUnit, MAX_NEXT_REQUEST_JUMPS, nextRequestTarget, jumpLoopError, jumpTargetError, withJumpError } from './runFlowRules'
 import { buildEnvMap } from '@/lib/envMap';
@@ -329,6 +330,13 @@ function ensureLineFlashStyle() {
 }
 
 // Linha que veio de uma tabela de dados (run atual ou restaurado).
+// Lista longa: o navegador só desenha as linhas à vista. A paleta de cor abre pra
+// fora da linha, e aí ela volta a ser desenhada inteira.
+const LONG_LIST_ROW = '[content-visibility:auto] [contain-intrinsic-size:auto_36px] has-[[data-reports-open]]:[content-visibility:visible]'
+
+// As iterações começam em 1.
+const ISOLATED_JAR = 0
+
 const isRowEntry = (entry: Pick<RunEntry, 'rowIndex' | 'rowLabel'>) => entry.rowIndex !== undefined || !!entry.rowLabel
 
 // Linha do arquivo de dados de uma entrada: o índice guardado (linhas
@@ -411,12 +419,29 @@ export function CollectionRunnerPanel({
   // Pote de cookies do run que está na tela (ver RunCookieJarState em lib.rs):
   // próprio no segundo run e nos dois do "Run and compare…". Vazio = o do app.
   const compareJarRef = useRef<string>('')
+  // Tabela de dados: um pote por linha (iteração), como as variáveis. A sessão
+  // que um caso abriu não pode fazer o seguinte passar, ou falhar. Isolado sem
+  // tabela: um pro run inteiro (ISOLATED_JAR).
+  const rowJarsRef = useRef(new Map<number, string>())
+  const startJars = (compareJar: string) => {
+    compareJarRef.current = compareJar
+    rowJarsRef.current = new Map()
+  }
+  /** Os cookies com que o passo sai; `runJar` = o pote do run comparado. */
+  const jarOf = (entry: RunEntry, runJar: string | undefined, isolated: boolean) => {
+    if (!isRowEntry(entry) && (runJar || !isolated)) return { cookieJar: runJar }
+    const key = isRowEntry(entry) ? entry.iteration : ISOLATED_JAR
+    const jar = rowJarsRef.current.get(key) ?? crypto.randomUUID()
+    rowJarsRef.current.set(key, jar)
+    // Comparando, os dois lados começam sem cookie nenhum.
+    return { cookieJar: jar, cookieJarFromApp: !runJar }
+  }
   // Passos abertos na comparação: ficam aqui pra ir a Results e voltar sem
   // perder o lugar.
   const [compareOpenKeys, setCompareOpenKeys] = useState<Set<string>>(new Set())
   const leaveCompare = () => {
     setCompareOpenKeys(new Set())
-    compareJarRef.current = ''
+    startJars('')
     setCompareBase(null)
     setCompareEnvId(null)
     setResultView('results')
@@ -515,6 +540,8 @@ export function CollectionRunnerPanel({
   const [stoppedOnFailure, setStoppedOnFailure] = useState<string[] | null>(null)
   // Aquele run parou inteiro ("Stop entire run"): a opção pode mudar depois.
   const [stoppedEntireRun, setStoppedEntireRun] = useState(false)
+  // O run da tela terminou num Stop: oferece rodar a limpeza que faltou.
+  const [stoppedByUser, setStoppedByUser] = useState(false)
   // Um run desta pasta feito por fora (o agente, pelo MCP) com o Runner aberto:
   // o que está na tela ficou velho. Guardar por cima dele — remover ou reenviar
   // um passo do antigo — apagava o run novo, e o get_last_run respondia sobre o
@@ -751,10 +778,11 @@ export function CollectionRunnerPanel({
     entry: RunEntry,
     previousEntry: RunEntry | undefined,
     baseEnvMap: Record<string, string>,
-    row: Record<string, string> | undefined
+    row: Record<string, string> | undefined,
+    isolated = isolatedRun
   ) => {
     const fromRun = previousEntry?.outcome?.envAfter
-    if (fromRun && isolatedRun && (!isRowEntry(entry) || previousEntry!.iteration === entry.iteration)) {
+    if (fromRun && isolated && (!isRowEntry(entry) || previousEntry!.iteration === entry.iteration)) {
       return isolatedStartEnv(fromRun, baseEnvMap)
     }
     if (fromRun && row && isRowEntry(entry) && previousEntry!.iteration === entry.iteration) {
@@ -949,9 +977,9 @@ export function CollectionRunnerPanel({
   // principal (`busy`/`entries`), por isso dá pra rodar mais de um ao mesmo
   // tempo e a lista inteira continua na tela.
   type QuickResult =
-    | { state: 'running'; startedAt: string }
+    | { state: 'running'; startedAt: string; earlier?: RunEntry['earlier'] }
     // Sem horário: passo pulado por um setNextRequest, que não foi enviado.
-    | { state: 'success' | 'error'; outcome: RunItemOutcome; startedAt?: string; finishedAt?: string }
+    | { state: 'success' | 'error'; outcome: RunItemOutcome; startedAt?: string; finishedAt?: string; earlier?: RunEntry['earlier'] }
   const [quickResults, setQuickResults] = useState<Record<string, QuickResult>>({})
   // Envios avulsos no ar, por request: pro Stop (e o fechar do painel)
   // cancelarem. Quem não está mais aqui foi abandonado: o painel fechou.
@@ -966,16 +994,22 @@ export function CollectionRunnerPanel({
   }
   // startedAt/finishedAt: pra linha do tempo (buildWaterfall) mostrar o
   // tempo de cada request, igual na tela de depois do run.
-  const quickRunOne = async (req: CollectionItem, envMap: Record<string, string>): Promise<RunItemOutcome> => {
+  const quickRunOne = async (
+    req: CollectionItem,
+    envMap: Record<string, string>,
+    earlier: Pick<RunEntry, 'earlier'> = {},
+    // Isolado: os cookies deste envio (ou do flow) não vão pro app.
+    isolatedJar: string = crypto.randomUUID()
+  ): Promise<RunItemOutcome> => {
     const startedAt = new Date().toISOString()
     const send = { requestId: crypto.randomUUID(), abort: new AbortController() }
     const { signal } = send.abort
     quickSendsRef.current.set(req.id, send)
-    setQuickResults(prev => ({ ...prev, [req.id]: { state: 'running', startedAt } }))
+    setQuickResults(prev => ({ ...prev, [req.id]: { state: 'running', startedAt, ...earlier } }))
     let outcome: RunItemOutcome
     try {
       outcome = await runWithRetry(
-        () => runCollectionRequest(req, envMap, { requestId: send.requestId, bodyOverride: bodyOverrideFor(req), signal }),
+        () => runCollectionRequest(req, envMap, { requestId: send.requestId, bodyOverride: bodyOverrideFor(req), signal, ...(isolatedRun ? { cookieJar: isolatedJar, cookieJarFromApp: true } : {}) }),
         options.retries,
         { shouldStop: () => signal.aborted, retryPut: options.retryPut, wait: ms => waitUnless(ms, () => signal.aborted) }
       )
@@ -988,7 +1022,7 @@ export function CollectionRunnerPanel({
     // Parado antes da resposta: nada do envio vai pro environment.
     const cancelled = signal.aborted && outcome.status === 'error' && outcome.errorMessage === REQUEST_CANCELLED
     if (cancelled) outcome = { ...outcome, errorMessage: 'Cancelled (Stop)', envAfter: envMap }
-    const finished = { state: outcome.status, outcome, startedAt, finishedAt: new Date().toISOString() }
+    const finished = { state: outcome.status, outcome, startedAt, finishedAt: new Date().toISOString(), ...earlier }
     setQuickResults(prev => ({ ...prev, [req.id]: finished }))
     if (cancelled) return outcome
     if (runEnvId && !isolatedRun) patchEnvironmentVariables(runEnvId, envMap, outcome.envAfter)
@@ -1022,9 +1056,18 @@ export function CollectionRunnerPanel({
     const baseEnv = environments.find(e => e.id === runEnvId)
     let envMap = buildEnvMap(baseEnv?.values)
     let jumps = 0
+    // A última volta de cada passo, pra contar as de um setNextRequest em laço.
+    const passes = new Map<string, RunEntry>()
+    const notePass = (req: CollectionItem, outcome: RunItemOutcome) => {
+      const earlier = earlierPasses(passes.get(req.id))
+      passes.set(req.id, { id: req.id, itemId: req.id, iteration: 1, name: req.name, state: outcome.status, outcome, ...earlier })
+      return earlier
+    }
+    const flowJar = crypto.randomUUID()
     const runStep = async (req: CollectionItem) => {
       ctrl.itemId = req.id
-      const outcome = await quickRunOne(req, envMap)
+      const outcome = await quickRunOne(req, envMap, earlierPasses(passes.get(req.id)), flowJar)
+      notePass(req, outcome)
       ctrl.itemId = null
       envMap = outcome.envAfter
       return outcome
@@ -1064,7 +1107,8 @@ export function CollectionRunnerPanel({
             itemId: skipped.id, status: 'success', responseTime: 0, tests: [], envAfter: envMap,
             logs: [], variablesSet: [], skipped: true, skipReason: 'setNextRequest',
           }
-          setQuickResults(prev => ({ ...prev, [skipped.id]: { state: 'success', outcome } }))
+          const earlier = notePass(skipped, outcome)
+          setQuickResults(prev => ({ ...prev, [skipped.id]: { state: 'success', outcome, ...earlier } }))
         }
       }
       if (ends) break
@@ -1303,8 +1347,9 @@ export function CollectionRunnerPanel({
   }
 
   const showStoredRun = (stored: StoredRun, base: StoredRun | null) => {
+    setStoppedByUser(false)
     if (base && !stored.truncated) {
-      compareJarRef.current = crypto.randomUUID()
+      startJars(crypto.randomUUID())
       setCompareBase(base)
       setCompareEnvId(stored.environmentId ?? null)
     }
@@ -1549,6 +1594,7 @@ export function CollectionRunnerPanel({
     const ctx = runContextRef.current
     if (!ctx || ctx.finished) return null
     ctx.finished = true
+    setStoppedByUser(stopRef.current)
     setRunning(false)
     setPaused(false)
     setPausing(false)
@@ -1661,7 +1707,7 @@ export function CollectionRunnerPanel({
             currentRequestIdRef.current = requestId
             const abort = new AbortController()
             runAbortRef.current = abort
-            return runCollectionRequest(reqItem, envMap, { requestId, bodyOverride: bodyOverrideFor(reqItem), signal: abort.signal, cookieJar: ctx.cookieJar })
+            return runCollectionRequest(reqItem, envMap, { requestId, bodyOverride: bodyOverrideFor(reqItem), signal: abort.signal, ...jarOf(entry, ctx.cookieJar, ctx.options.isolated) })
           },
           ctx.options.retries,
           { shouldStop: () => stopRef.current || abandoned(), wait: async ms => { await waitInterruptible(ms) }, retryPut: ctx.options.retryPut }
@@ -1686,7 +1732,8 @@ export function CollectionRunnerPanel({
         startedAt,
         finishedAt,
         environmentId: ctx.envId,
-        outcome: { ...outcome, errorMessage: 'Cancelled (Stop)' },
+        // Nem o que o Pre-request gravou: a limpeza e o Run from here partem daqui.
+        outcome: { ...outcome, errorMessage: 'Cancelled (Stop)', envAfter: envMap },
       }
       ctx.finalized.set(entry.id, cancelled)
       setEntries(prev => prev.map(e => (e.id === entry.id ? cancelled : e)))
@@ -1695,7 +1742,8 @@ export function CollectionRunnerPanel({
 
     const done: RunEntry = { ...entry, ...extra, state: outcome.status, outcome, startedAt, finishedAt, environmentId: ctx.envId }
     ctx.finalized.set(entry.id, done)
-    setEntries(prev => prev.map(e => (e.id === entry.id ? done : e)))
+    const trimmed = dropOldBodies(ctx.finalized, entry.id)
+    setEntries(prev => prev.map(e => (e.id === entry.id ? done : trimmed.get(e.id) ?? e)))
     if (ctx.envId && !ctx.options.isolated) {
       patchEnvironmentVariables(ctx.envId, envMap, outcome.envAfter)
       noteRunWrite(ctx, envMap, outcome.envAfter)
@@ -2054,7 +2102,7 @@ export function CollectionRunnerPanel({
     const runStartedAt = new Date().toISOString()
     const environmentName = baseEnv?.name
 
-    compareJarRef.current = pair ? crypto.randomUUID() : ''
+    startJars(pair ? crypto.randomUUID() : '')
     runContextRef.current = {
       runEntries,
       selected,
@@ -2202,7 +2250,7 @@ export function CollectionRunnerPanel({
     freshEditsRef.current = {}
     const baseEnvMap = buildEnvMap(env.values)
     runStartEnvRef.current = baseEnvMap
-    compareJarRef.current = crypto.randomUUID()
+    startJars(crypto.randomUUID())
     const runStartedAt = new Date().toISOString()
     runContextRef.current = {
       runEntries,
@@ -2355,6 +2403,11 @@ export function CollectionRunnerPanel({
     // gravaram — parte do que o passo anterior (mesma linha) deixou.
     const startEntry = runEntries[startIdx]
     const previousEntry = lastRanBefore(startIdx)
+    // A linha retomada no meio segue com a sessão que já abriu; as refeitas
+    // desde o primeiro passo recomeçam.
+    const resumedRow = runEntries[startIdx - 1]?.iteration
+    for (const e of runEntries.slice(startIdx)) if (e.iteration !== resumedRow) rowJarsRef.current.delete(e.iteration)
+    if (startIdx === 0) rowJarsRef.current.delete(ISOLATED_JAR)
     // Sem tabela, o run isolado segue com o environment de uma iteração pra
     // outra — o passo anterior vale mesmo sendo de outra iteração (o token dela).
     const startEnvMap = startEnvFor(startEntry, previousEntry, baseEnvMap, rows ? rows[rowIndexOf(startEntry)] : undefined)
@@ -2436,7 +2489,7 @@ export function CollectionRunnerPanel({
           stepRequestIdRef.current = requestId
           const abort = new AbortController()
           stepAbortRef.current = abort
-          return runCollectionRequest(reqItem, envMap, { requestId, bodyOverride: bodyOverrideFor(reqItem), signal: abort.signal, cookieJar: compareJarRef.current || undefined })
+          return runCollectionRequest(reqItem, envMap, { requestId, bodyOverride: bodyOverrideFor(reqItem), signal: abort.signal, ...jarOf(entry, compareJarRef.current || undefined, isolatedRun) })
         },
         options.retries,
         {
@@ -2513,6 +2566,50 @@ export function CollectionRunnerPanel({
     }
   }
 
+  // Depois de um Stop: os passos de limpeza ("Always run") que faltaram, só dos
+  // flows e linhas que chegaram a mandar algo.
+  const cleanupLeft = (() => {
+    const ctx = runContextRef.current
+    if (!stoppedByUser || !ctx?.finished || busy || paused) return []
+    const flowOf = (e: RunEntry) => ctx.flowGroups.get(e.itemId)?.id ?? ''
+    const multi = new Set(ctx.runEntries.map(flowOf)).size > 1
+    const sent = entries.filter(e => e.outcome && !e.outcome.skipped)
+    return entries.filter(
+      e => e.state === 'pending' && ctx.alwaysRun.has(e.itemId) &&
+        sent.some(s => s.iteration === e.iteration && cleanupBelongs(flowOf, multi, e, s))
+    )
+  })()
+  const handleRunCleanup = async () => {
+    const ctx = runContextRef.current
+    if (!ctx || cleanupLeft.length === 0) return
+    ctx.finished = false
+    stopRef.current = false
+    pauseRef.current = false
+    setRunning(true)
+    const saved = ctx.envId ? buildEnvMap(environments.find(e => e.id === ctx.envId)?.values) : undefined
+    let envMap: Record<string, string> = {}
+    let iteration: number | undefined
+    for (const entry of cleanupLeft) {
+      // Parte do que o último passo enviado deixou (o da linha, com tabela): é
+      // lá que está a reserva a cancelar. Com o que a pessoa corrigiu depois do
+      // Stop, como no Run from here.
+      const last = [...ctx.finalized.values()]
+        .filter(e => e.finishedAt && (!isRowEntry(entry) || e.iteration === entry.iteration))
+        .reduce<RunEntry | undefined>((a, b) => (a && a.finishedAt! > b.finishedAt! ? a : b), undefined)
+      if (iteration === undefined || (ctx.rows && iteration !== entry.iteration)) {
+        envMap = saved
+          ? startEnvFor(entry, last, saved, ctx.rows?.[rowIndexOf(entry)], ctx.options.isolated)
+          : last?.outcome?.envAfter ?? ctx.envMap
+      }
+      iteration = entry.iteration
+      const result = await runOneEntry(ctx, entry, envMap, { cleanup: true })
+      if (runContextRef.current !== ctx) return
+      envMap = result.envMap
+      if (result.cancelled || stopRef.current) break
+    }
+    finishRun()
+  }
+
   const handleStop = () => {
     stopRef.current = true
     pauseRef.current = false
@@ -2571,10 +2668,12 @@ export function CollectionRunnerPanel({
       state: !q ? 'pending' : q.state === 'running' ? 'running' : q.outcome.status,
       outcome: q && q.state !== 'running' ? q.outcome : undefined,
       startedAt: q?.startedAt,
+      earlier: q?.earlier,
       finishedAt: q && q.state !== 'running' ? q.finishedAt : undefined,
     }
   }), [requests, quickResults])
   const listEntries = entries.length > 0 ? entries : previewEntries
+  const longList = listEntries.length > 200
 
   // Filtro e busca só mudam o que se VÊ; o run, o placar e os exports
   // continuam com tudo.
@@ -2860,7 +2959,9 @@ export function CollectionRunnerPanel({
       setFocusedEntryId(id)
       if (layout === 'side') setDetailId(id)
       document.getElementById(`runner-row-${id}`)?.scrollIntoView({ block: 'nearest' })
-    } else if (e.key === 'Enter' && focusedEntryId && !/^(BUTTON|A|SUMMARY)$/.test(target.tagName)) {
+      // A seta clicada fica com o foco: o Enter vale pra linha em que as setas
+      // do teclado estão, e não pra dela.
+    } else if (e.key === 'Enter' && focusedEntryId && (!/^(BUTTON|A|SUMMARY)$/.test(target.tagName) || target.dataset.rowToggle)) {
       e.preventDefault()
       toggleExpanded(focusedEntryId)
     }
@@ -3086,6 +3187,7 @@ export function CollectionRunnerPanel({
             onClick={reloadAllSteps}
             onDoubleClick={e => e.stopPropagation()}
             disabled={busy}
+            aria-label="Reload all the steps"
             title={
               removed.size > 0
                 ? `Reload all the steps of the folder (${removed.size} removed come back)`
@@ -3106,6 +3208,7 @@ export function CollectionRunnerPanel({
           </button>
           <button
             onClick={onClose}
+            aria-label="Close"
             className="h-7 w-7 flex items-center justify-center rounded-md text-pm-text-muted hover:text-pm-text hover:bg-pm-hover transition-colors cursor-pointer"
           >
             <X size={15} />
@@ -3227,6 +3330,7 @@ export function CollectionRunnerPanel({
                 <label className="text-[11px] text-pm-text-muted">Environment</label>
                 <select
                   value={runEnvId ?? ''}
+                  aria-label="Environment"
                   disabled={running || paused || !!compareBase}
                   title={compareBase ? 'The environment of the second run being compared — click Edit steps to choose another one' : undefined}
                   onChange={e => setRunEnvId(e.target.value || null)}
@@ -3307,6 +3411,7 @@ export function CollectionRunnerPanel({
                       min={0}
                       step={50}
                       value={delayMs}
+                      aria-label="Delay between requests, in milliseconds"
                       disabled={running || paused}
                       onChange={e => setDelayMs(Math.max(0, Number(e.target.value) || 0))}
                       className="w-16 h-7 px-2 rounded-md bg-pm-surface border border-pm-border text-xs text-pm-text outline-none focus:border-[#f26b3a]/60 disabled:opacity-50"
@@ -3354,6 +3459,7 @@ export function CollectionRunnerPanel({
                     <label className="text-[11px] text-pm-text-muted">Retry</label>
                     <select
                       value={options.retries}
+                      aria-label="Retry"
                       disabled={running || paused}
                       onChange={e => setOptions({ retries: Number(e.target.value) })}
                       className="h-7 px-1.5 rounded-md bg-pm-surface border border-pm-border text-xs text-pm-text outline-none focus:border-[#f26b3a]/60 disabled:opacity-50"
@@ -3380,7 +3486,7 @@ export function CollectionRunnerPanel({
                   </div>
                   <label
                     className="flex items-center gap-1.5 text-[11px] text-pm-text-muted cursor-pointer"
-                    title="Variables set by the scripts count only during this run — the saved environment does not change (except the token a token step gets, so the next run reuses it instead of signing in again)"
+                    title="Variables set by the scripts count only during this run — the saved environment does not change (except the token a token step gets, so the next run reuses it instead of signing in again). Cookies the run receives are not kept either"
                   >
                     <input
                       type="checkbox"
@@ -3480,6 +3586,12 @@ export function CollectionRunnerPanel({
                   </button>
                 )}
               </div>
+            </div>
+
+            {/* Leitor de tela: o fim do run, que só aparecia nas cores da lista. */}
+            <div role="status" className="sr-only">
+              {!busy && !paused && !restoredAt && entries.length > 0 &&
+                `Run finished: ${summary.done} of ${summary.total} done, ${summary.failedRequests} failed`}
             </div>
 
             {newerRun && !busy && !paused && (
@@ -3670,6 +3782,21 @@ export function CollectionRunnerPanel({
                     return ` — ${cleanupRan ? 'cleanup steps (Always run) ran; ' : ''}${others}`
                   })()}
                 </span>
+              </div>
+            )}
+            {cleanupLeft.length > 0 && (
+              <div className="shrink-0 flex items-center gap-2 px-4 py-1.5 border-b border-pm-border bg-pm-hover/40 text-[11px] text-pm-text-muted">
+                <ShieldCheck size={11} className="shrink-0 text-[#4ff09d]" />
+                <span className="truncate" title={cleanupLeft.map(e => e.name).join(', ')}>
+                  Stopped before {cleanupLeft.length} cleanup step{cleanupLeft.length === 1 ? '' : 's'} (Always run)
+                </span>
+                <button
+                  onClick={() => void handleRunCleanup()}
+                  title="Send only the cleanup steps, with the values this run left"
+                  className="ml-auto shrink-0 cursor-pointer text-[#f26b3a] hover:text-[#ff8a5c]"
+                >
+                  Run cleanup
+                </button>
               </div>
             )}
             {pairNextEnvId && (running || paused) && (
@@ -3947,7 +4074,7 @@ export function CollectionRunnerPanel({
                                   const inFlow = new Set(flowSteps.map(r => r.id))
                                   setChecked(() => Object.fromEntries(requests.map(r => [r.id, inFlow.has(r.id)])))
                                 }}
-                                className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold text-pm-text-muted opacity-0 cursor-pointer hover:bg-pm-hover hover:text-pm-text group-hover:opacity-100"
+                                className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold text-pm-text-muted opacity-0 cursor-pointer hover:bg-pm-hover hover:text-pm-text group-hover:opacity-100 focus-visible:opacity-100"
                               >
                                 Only
                               </button>
@@ -3956,7 +4083,7 @@ export function CollectionRunnerPanel({
                                 title="Run only this flow now"
                                 disabled={flowChecked === 0 || flowSending}
                                 onClick={() => void rowActions.current.flowRun(flow.id, flowSteps.filter(r => checked[r.id]))}
-                                className={`shrink-0 flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#f26b3a] opacity-0 hover:bg-pm-hover group-hover:opacity-100 ${
+                                className={`shrink-0 flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#f26b3a] opacity-0 hover:bg-pm-hover group-hover:opacity-100 focus-visible:opacity-100 ${
                                   flowChecked === 0 || flowSending ? 'cursor-not-allowed !opacity-40' : 'cursor-pointer'
                                 }`}
                               >
@@ -4025,7 +4152,7 @@ export function CollectionRunnerPanel({
                         onMouseDown={() => setFocusedEntryId(entry.id)}
                         className={`group rounded-md border ${
                           failed ? 'bg-[#2a1414]/40 border-red-900/40' : 'bg-pm-hover/50 border-pm-border/70'
-                        } scroll-mt-8 ${focusedEntryId === entry.id || isCurrent ? 'ring-1 ring-[#f26b3a]/60' : ''}`}
+                        } ${longList && !isExpanded ? LONG_LIST_ROW : ''} scroll-mt-8 ${focusedEntryId === entry.id || isCurrent ? 'ring-1 ring-[#f26b3a]/60' : ''}`}
                         aria-current={isCurrent ? 'true' : undefined}
                       >
                         <div
@@ -4037,6 +4164,7 @@ export function CollectionRunnerPanel({
                             <input
                               type="checkbox"
                               checked={!!checked[entry.itemId]}
+                              aria-label={`Run ${entry.name}`}
                               disabled={!runsHere(source)}
                               title={runsHere(source) ? undefined : 'The Runner does not run gRPC yet — invoke it from its own tab'}
                               onClick={e => e.stopPropagation()}
@@ -4305,7 +4433,7 @@ export function CollectionRunnerPanel({
                                   : (paused ? 'Resume from here — restart from this request' : 'Run from here — redo this request and everything after it') +
                                     (bodyEdited ? ' (with the edited payload)' : '')
                               }
-                              className="shrink-0 opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-[#f26b3a] transition-opacity cursor-pointer disabled:cursor-not-allowed disabled:hover:text-pm-text-muted"
+                              className="shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-pm-text-muted hover:text-[#f26b3a] transition-opacity cursor-pointer disabled:cursor-not-allowed disabled:hover:text-pm-text-muted"
                             >
                               <RotateCw size={12} />
                             </button>
@@ -4328,7 +4456,7 @@ export function CollectionRunnerPanel({
                               // Com o flow rodando, ele mesmo vai mandar (ou já mandou) este passo.
                               disabled={!!flow && runningFlows.has(flow.id)}
                               title="Run only this request now, with the current environment"
-                              className="shrink-0 opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-[#f26b3a] transition-opacity cursor-pointer disabled:cursor-not-allowed"
+                              className="shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-pm-text-muted hover:text-[#f26b3a] transition-opacity cursor-pointer disabled:cursor-not-allowed"
                             >
                               <Play size={12} />
                             </button>
@@ -4338,7 +4466,7 @@ export function CollectionRunnerPanel({
                               <button
                                 onClick={e => { e.stopPropagation(); setStepDelay(entry.itemId, delayMs > 0 ? delayMs : 1000) }}
                                 title="Wait a specific time after this request"
-                                className="shrink-0 opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-pm-text transition-opacity cursor-pointer"
+                                className="shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-pm-text-muted hover:text-pm-text transition-opacity cursor-pointer"
                               >
                                 <Timer size={12} />
                               </button>
@@ -4354,6 +4482,7 @@ export function CollectionRunnerPanel({
                                   min={0}
                                   step={100}
                                   value={stepDelay}
+                                  aria-label={`Wait after ${entry.name}, in milliseconds`}
                                   onChange={e => setStepDelay(entry.itemId, Math.max(0, Number(e.target.value) || 0))}
                                   className="w-12 bg-transparent py-0.5 text-right text-[11px] tabular-nums text-pm-text outline-none"
                                 />
@@ -4377,7 +4506,7 @@ export function CollectionRunnerPanel({
                                   : 'Mark as cleanup: always run, even when the run stops on a failure before it'
                               }
                               className={`shrink-0 transition-opacity cursor-pointer ${
-                                alwaysRun.has(entry.itemId) ? 'text-[#4ff09d]' : 'opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-pm-text'
+                                alwaysRun.has(entry.itemId) ? 'text-[#4ff09d]' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-pm-text-muted hover:text-pm-text'
                               }`}
                             >
                               <ShieldCheck size={13} />
@@ -4388,16 +4517,17 @@ export function CollectionRunnerPanel({
                               onClick={e => { e.stopPropagation(); rowActions.current.remove(entry.itemId) }}
                               aria-label={`Remove ${entry.name} from this run`}
                               title="Remove from this run — the request stays in the collection (Refresh brings it back)"
-                              className="shrink-0 opacity-0 group-hover:opacity-100 text-pm-text-muted hover:text-[#ff7b7b] transition-opacity cursor-pointer"
+                              className="shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-pm-text-muted hover:text-[#ff7b7b] transition-opacity cursor-pointer"
                             >
                               <X size={12} />
                             </button>
                           )}
                           </span>
                           {canExpand && (
-                            <span className="shrink-0 text-pm-text-muted">
+                            // O clique é o da linha (sobe até ela); o botão dá foco e nome.
+                            <button type="button" data-row-toggle="true" onFocus={() => setFocusedEntryId(entry.id)} aria-expanded={isExpanded} aria-label={`Details of ${entry.name}`} className="shrink-0 cursor-pointer text-pm-text-muted">
                               {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                            </span>
+                            </button>
                           )}
                         </div>
 

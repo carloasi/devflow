@@ -1,6 +1,8 @@
 // ─────────────────────────────────────────────────────────────────────────
 // Opções do Runner que valem entre sessões — e que o run_collection do MCP
-// também lê, pra que o agente rode do mesmo jeito que a tela.
+// também lê, pra que o agente rode do mesmo jeito que a tela (menos o
+// stopOnFailure, que lá é desligado por padrão: numa suíte de casos, o agente
+// quer o resultado de todos).
 //
 // - stopOnFailure: para no primeiro passo que falha (o resto fica pendente,
 //   menos os passos de limpeza).

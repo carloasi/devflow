@@ -58,8 +58,7 @@ describe('Retry não se engana com a URL nem com o palpite do timeout', () => {
     isTransientFailure(outcome({ status: 'error', sentMethod, resolvedUrl, errorMessage }));
   const timeout = (method: string, url: string) => `Request timed out after 30000ms (configured in Settings > Network) — ${method} ${url}`;
   const sendError = (method: string, url: string, source: string, connect: boolean) =>
-    `❌ [HTTP] Falha ao enviar requisição ${method} ${url} (após 1.2ms)\n   Debug: reqwest::Error { kind: Request, url: "${encodeURI(url)}", source: ${source} }` +
-    (connect ? '\n   Tipo: erro de CONEXÃO (DNS/TCP/TLS)' : '');
+    `${connect ? 'Could not connect to the server' : 'Could not send the request'} — ${method} ${url}\n   Cause: ${source}`;
 
   it.each([
     'https://api/payments/refused', 'https://dns.azul.com/orders', 'http://api/x?reason=host unreachable', 'api/dns/orders',
@@ -78,11 +77,20 @@ describe('Retry não se engana com a URL nem com o palpite do timeout', () => {
   // Textos do lib.rs (body_read_error) e do Windows em português.
   it('conexão que cai no meio da resposta: GET é refeito, POST não', () => {
     const dropped = (m: string) =>
-      `Could not read the response body (HTTP 200) — ${m} https://api/orders\n   Causa: error reading a body from connection\n   Causa: Foi forçado o cancelamento de uma conexão existente pelo host remoto. (os error 10054)`;
+      `Could not read the response body (HTTP 200) — ${m} https://api/orders\n   Cause: error reading a body from connection\n   Cause: Foi forçado o cancelamento de uma conexão existente pelo host remoto. (os error 10054)`;
     expect(failed('GET', 'https://api/orders', dropped('GET'))).toBe(true);
     expect(failed('POST', 'https://api/orders', dropped('POST'))).toBe(false);
-    expect(failed('POST', 'https://api/orders', 'Could not read the response body (HTTP 201) — POST https://api/orders\n   Causa: unreachable network (os error 10051)')).toBe(false);
+    expect(failed('POST', 'https://api/orders', 'Could not read the response body (HTTP 201) — POST https://api/orders\n   Cause: unreachable network (os error 10051)')).toBe(false);
     expect(failed('GET', 'https://api/orders', REQUEST_CANCELLED)).toBe(false);
+  });
+
+  it('falha depois de um redirect: o primeiro servidor já recebeu o POST', () => {
+    const url = 'https://api/orders';
+    const redirected = (m: string) => `Could not connect to the server after a redirect — ${m} ${url}\n   Cause: tcp connect error\n   Cause: Connection refused (os error 10061)`;
+    expect(failed('POST', url, redirected('POST'))).toBe(false);
+    expect(failed('GET', url, redirected('GET'))).toBe(true);
+    // URL inválida não melhora tentando de novo.
+    expect(failed('GET', 'api/x', 'The request is not valid — GET api/x\n   Cause: relative URL without a base')).toBe(false);
   });
 
   it('GET com "cancel" na URL é refeito como qualquer outro', () => {
