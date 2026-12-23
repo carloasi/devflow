@@ -1,19 +1,66 @@
 /* Skin Gamer — launcher de jogo: painéis de vidro escuro em cartões, luz neon
    no painel em uso e faixa RGB em cima e embaixo. Fundo, texto e acento
-   continuam do tema de cor. A nave e os invasores são a arte do tema Gamer
-   (globals.css); no lugar dos ícones soltos entra uma luz ambiente. O
-   [data-skin] repetido faz estas variáveis vencerem as do tema. */
-html[data-skin='gamer'][data-skin] {
+   continuam do tema de cor, e um tema animado traz a arte dele. */
+html[data-skin='gamer'] {
   --gm-violet: #a24bff;
   --gm-cyan: #2de2ff;
   --gm-pink: #ff2bd6;
   --gm-line: color-mix(in srgb, var(--color-pm-text) 11%, transparent);
+}
 
+/* Arte do tema Gamer, que é também a do skin quando o tema de cor não tem uma
+   (o :where() e a ordem estão explicados em globals.css). */
+:where(html[data-skin='gamer']),
+[data-theme='gamer'] {
+  --theme-rgb: linear-gradient(to right, #ff2d55, #b02dff, #2d6bff, #2de2ff, #2dff88, #ffd92d, #ff2d55);
+  --theme-veil: 76%;
+  --theme-header: linear-gradient(transparent 4px, color-mix(in srgb, var(--color-pm-bg) 62%, transparent) 4px);
+  --theme-art:
+    var(--theme-rgb) 0 0 / 480px 4px repeat-x,
+    var(--theme-rgb) 0 100% / 480px 4px repeat-x,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='960' height='28' shape-rendering='crispEdges'%3E%3Cpath transform='translate(120 3) scale(3)' fill='%232de2ff' d='M0 0h2v1h-2zM0 1h4v1h-4zM1 2h6v1h-6zM0 3h6v1h-6zM7 3h2v1h-2zM1 4h6v1h-6zM0 5h4v1h-4zM0 6h2v1h-2z'/%3E%3Cpath fill='%23ffd92d' d='M168 12h12v3h-12zM216 12h12v3h-12z'/%3E%3Cpath transform='translate(300 2) scale(3)' fill='%23ff2bd6' d='M0 0h1v1h-1zM3 0h3v1h-3zM8 0h1v1h-1zM1 1h7v1h-7zM0 2h2v1h-2zM3 2h3v1h-3zM7 2h2v1h-2zM0 3h9v1h-9zM0 4h1v1h-1zM2 4h5v1h-5zM8 4h1v1h-1zM0 5h1v1h-1zM2 5h1v1h-1zM6 5h1v1h-1zM8 5h1v1h-1zM2 6h1v1h-1zM6 6h1v1h-1zM1 7h2v1h-2zM6 7h2v1h-2z'/%3E%3Cpath transform='translate(348 2) scale(3)' fill='%23b05cff' d='M0 0h1v1h-1zM3 0h3v1h-3zM8 0h1v1h-1zM1 1h7v1h-7zM0 2h2v1h-2zM3 2h3v1h-3zM7 2h2v1h-2zM0 3h9v1h-9zM0 4h1v1h-1zM2 4h5v1h-5zM8 4h1v1h-1zM0 5h1v1h-1zM2 5h1v1h-1zM6 5h1v1h-1zM8 5h1v1h-1zM2 6h1v1h-1zM6 6h1v1h-1zM1 7h2v1h-2zM6 7h2v1h-2z'/%3E%3Cpath transform='translate(396 2) scale(3)' fill='%232dff88' d='M0 0h1v1h-1zM3 0h3v1h-3zM8 0h1v1h-1zM1 1h7v1h-7zM0 2h2v1h-2zM3 2h3v1h-3zM7 2h2v1h-2zM0 3h9v1h-9zM0 4h1v1h-1zM2 4h5v1h-5zM8 4h1v1h-1zM0 5h1v1h-1zM2 5h1v1h-1zM6 5h1v1h-1zM8 5h1v1h-1zM2 6h1v1h-1zM6 6h1v1h-1zM1 7h2v1h-2zM6 7h2v1h-2z'/%3E%3C/svg%3E") 0 calc(100% - 34px) repeat-x;
+  --theme-art-inset: 0 0 0 -960px;
+  --theme-art-anim: theme-run 32s steps(320) infinite;
+  --theme-fx: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='720' height='560' shape-rendering='crispEdges'%3E%3Cg opacity='.6'%3E%3Cpath transform='translate(90 90) scale(4)' fill='%23ab7bff' d='M2 0h3v1h-3zM8 0h3v1h-3zM1 1h11v1h-11zM0 2h2v1h-2zM3 2h6v1h-6zM10 2h3v1h-3zM0 3h1v1h-1zM4 3h4v1h-4zM9 3h1v1h-1zM11 3h2v1h-2zM0 4h2v1h-2zM3 4h6v1h-6zM10 4h3v1h-3zM0 5h13v1h-13zM0 6h4v1h-4zM9 6h4v1h-4zM0 7h3v1h-3zM10 7h3v1h-3zM1 8h1v1h-1zM11 8h1v1h-1z'/%3E%3Cpath transform='translate(430 60) scale(3)' fill='%23ffd23d' d='M2 0h4v1h-4zM1 1h6v1h-6zM0 2h3v1h-3zM5 2h3v1h-3zM0 3h3v1h-3zM4 3h4v1h-4zM0 4h3v1h-3zM4 4h4v1h-4zM0 5h3v1h-3zM5 5h3v1h-3zM1 6h6v1h-6zM2 7h4v1h-4z'/%3E%3Cpath transform='translate(600 240) scale(3)' fill='%23ff4d7d' d='M1 0h2v1h-2zM6 0h2v1h-2zM0 1h4v1h-4zM5 1h4v1h-4zM0 2h1v1h-1zM2 2h7v1h-7zM0 3h9v1h-9zM1 4h7v1h-7zM2 5h5v1h-5zM3 6h3v1h-3zM4 7h1v1h-1z'/%3E%3Cpath transform='translate(250 300) scale(3)' fill='%234dc9ff' d='M7 0h2v1h-2zM6 1h3v1h-3zM5 2h3v1h-3zM4 3h3v1h-3zM0 4h1v1h-1zM3 4h3v1h-3zM0 5h5v1h-5zM1 6h3v1h-3zM0 7h2v1h-2zM3 7h2v1h-2zM0 8h2v1h-2zM4 8h1v1h-1z'/%3E%3Cpath transform='translate(480 430) scale(3)' fill='%233dffa2' d='M2 0h3v1h-3zM3 1h1v1h-1zM2 2h1v1h-1zM4 2h1v1h-1zM1 3h1v1h-1zM5 3h1v1h-1zM0 4h1v1h-1zM6 4h1v1h-1zM0 5h7v1h-7zM0 6h7v1h-7zM1 7h5v1h-5z'/%3E%3Cpath transform='translate(60 460) scale(3)' fill='%23ffd23d' d='M4 0h1v1h-1zM4 1h1v1h-1zM3 2h3v1h-3zM0 3h9v1h-9zM1 4h7v1h-7zM2 5h5v1h-5zM2 6h5v1h-5zM1 7h3v1h-3zM5 7h3v1h-3zM1 8h1v1h-1zM7 8h1v1h-1z'/%3E%3C/g%3E%3C/svg%3E");
+  --theme-fx-inset: -4px 0 0;
+  --theme-fx-origin: center;
+  --theme-fx-mask: none;
+  --theme-fx-anim: theme-idle 2.4s step-end infinite;
+}
+/* No skin, uma luz ambiente no lugar dos ícones soltos: eles passavam atrás
+   dos nomes na árvore. */
+:where(html[data-skin='gamer']),
+html[data-skin='gamer'][data-theme='gamer'] {
+  --theme-veil: 66%;
   --theme-fx:
     radial-gradient(ellipse 55% 60% at 0% 0%, rgb(162 75 255 / 0.5), transparent 70%),
     radial-gradient(ellipse 55% 60% at 100% 100%, rgb(45 226 255 / 0.34), transparent 70%);
   --theme-fx-inset: 0;
   --theme-fx-anim: theme-breathe 8s steps(60) infinite alternate;
+}
+
+/* Faixa RGB do skin, que fica com qualquer tema. */
+[data-skin='gamer'] #app-root::before,
+[data-skin='gamer'] #app-root::after {
+  content: '';
+  position: fixed;
+  inset: 0 0 auto -480px;
+  z-index: 1;
+  height: 4px;
+  pointer-events: none;
+  background: var(--theme-rgb) 0 0 / 480px 4px;
+  animation: theme-signal 16s steps(160) infinite;
+}
+[data-skin='gamer'] #app-root::after {
+  inset: auto 0 0 -480px;
+}
+html[data-still][data-skin='gamer'] #app-root::before,
+html[data-still][data-skin='gamer'] #app-root::after {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-skin='gamer'] #app-root::before,
+  [data-skin='gamer'] #app-root::after { animation: none; }
 }
 
 [data-skin='gamer'] :is(#app-root, #app-root .font-sans) {
@@ -31,7 +78,7 @@ html[data-skin='gamer'][data-skin] {
   position: relative;
   border: 4px solid transparent !important;
   border-radius: 16px;
-  background: color-mix(in srgb, var(--color-pm-surface) 66%, transparent) padding-box;
+  background: color-mix(in srgb, var(--color-pm-surface) var(--theme-veil), transparent) padding-box;
 }
 [data-skin='gamer'] :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel) > div {
   border-radius: 12px;

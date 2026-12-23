@@ -37,7 +37,17 @@ describe('catálogo de temas', () => {
   });
 
   it.each(THEMES.filter(t => t.motion).map(t => t.id))('%s está na lista que desenha o fundo animado', id => {
-    const list = css.match(/^html:not\(\[data-skin\]\):is\((.*)\) \{$/m)?.[1];
+    const list = css.match(/^html:is\((.*)\) \{$/m)?.[1];
     expect(list).toContain(`[data-theme='${id}']`);
+  });
+
+  // Variável do skin que o tema animado não zera aparece misturada à arte dele.
+  it.each(['gamer', 'lofi'])('tema animado zera toda a arte do skin %s', skin => {
+    const reset = css.match(/:where\(&\) \{([^}]*)\}/)?.[1];
+    const own = readFileSync(`src/app/skins/${skin}.css`, 'utf8')
+      .matchAll(new RegExp(`:where\\(html\\[data-skin='${skin}'\\]\\)[^{]*\\{([^}]*)\\}`, 'g'));
+    const names = [...own].flatMap(block => [...block[1].matchAll(/^  (--theme-(?!rgb)[\w-]+):/gm)].map(m => m[1]));
+    expect(names).toContain('--theme-art');
+    for (const name of names) expect(reset).toContain(`${name}:`);
   });
 });

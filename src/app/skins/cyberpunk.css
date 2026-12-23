@@ -41,7 +41,7 @@ html[data-skin='cyberpunk'] #app-root {
   position: absolute;
 }
 
-/* A mesma cidade do tema Cyberpunk. */
+/* A mesma cidade do tema Cyberpunk. Com outro tema animado, some (globals.css). */
 #cyberpunk-backdrop .cp-city {
   inset: 0;
   background: url('/themes/cyberpunk.svg') 50% 100% / cover no-repeat;

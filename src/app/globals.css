@@ -684,44 +684,69 @@ html, body, #__next {
    --theme-veil (quanto o painel cobre). A arte fica em z-index:-1 e a cor do
    tema no <html>; o que está entre os dois fica transparente.
    Tema novo com arte: entra na lista abaixo.
-   :not([data-skin]): o skin tem fundo próprio; os skins Gamer e Lo-fi usam estas camadas. :has(#app-root): as janelas do
-   gravador são transparentes e não podem ganhar arte.
+   :has(#app-root): as janelas do gravador são transparentes e não podem ganhar
+   arte.
+   Skins: um tema com arte aparece em todos. Com um tema sem arte vale a do
+   skin, declarada nas mesmas variáveis com :where() (peso zero); a regra
+   :where(&) abaixo a zera por inteiro, pra não misturar pedaço de uma com
+   pedaço da outra. No "Imagem de fundo" a arte vai em #skin-theme-fx.
    Só opacity/transform são animados, e com steps(): animar
    background-position repintava a janela inteira a cada quadro. */
-html:is([data-skin='gamer'], [data-skin='lofi']),
-html:not([data-skin]):is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'], [data-theme='cyberpunk'], [data-theme='arasaka'], [data-theme='aurora'], [data-theme='nebula'], [data-theme='synthwave'], [data-theme='matrix'], [data-theme='hologram'], [data-theme='orbital'], [data-theme='warp'], [data-theme='radar'], [data-theme='neon-rain'], [data-theme='reactor'], [data-theme='snowfall'], [data-theme='sakura'], [data-theme='autumn'], [data-theme='fireflies'], [data-theme='megacity'], [data-theme='gamer']) {
-  :is(body, body > .bg-background, #app-root) {
-    background: none;
+html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'], [data-theme='cyberpunk'], [data-theme='arasaka'], [data-theme='aurora'], [data-theme='nebula'], [data-theme='synthwave'], [data-theme='matrix'], [data-theme='hologram'], [data-theme='orbital'], [data-theme='warp'], [data-theme='radar'], [data-theme='neon-rain'], [data-theme='reactor'], [data-theme='snowfall'], [data-theme='sakura'], [data-theme='autumn'], [data-theme='fireflies'], [data-theme='megacity'], [data-theme='gamer']) {
+  :where(&) {
+    --theme-veil: 86%;
+    --theme-header: color-mix(in srgb, var(--color-pm-bg) 62%, transparent);
+    --theme-art: none;
+    --theme-art-inset: 0;
+    --theme-art-anim: none;
+    --theme-fx: none;
+    --theme-fx-inset: 0;
+    --theme-fx-origin: center;
+    --theme-fx-mask: none;
+    --theme-fx-anim: none;
   }
-  :is(#sidebar-panel, #main-panel) {
-    background-color: color-mix(in srgb, var(--color-pm-bg) var(--theme-veil, 86%), transparent);
+  /* Nestes o fundo do #main-panel é vazado: abas e título ganham o véu. */
+  &:is([data-skin='gamer'], [data-skin='lofi']) #main-panel :is(#tab-bar, #tab-bar + div > :first-child) {
+    background-color: color-mix(in srgb, var(--color-pm-bg) var(--theme-veil), transparent);
   }
-  :is(#sidebar-panel, #main-panel) .bg-pm-bg:not(.sticky, .absolute, .fixed) {
-    background-color: transparent;
+  /* A cidade do skin dá lugar à arte do tema; no tema Cyberpunk é a mesma. */
+  &:not([data-theme='cyberpunk']) #cyberpunk-backdrop > :not(.cp-crt) {
+    display: none;
   }
-  #sidebar-panel .bg-pm-sidebar.h-full {
-    background-color: transparent;
-  }
-  header[data-tauri-drag-region] {
-    background: var(--theme-header, color-mix(in srgb, var(--color-pm-bg) 62%, transparent));
+  :is(&, html[data-skin='gamer'], html[data-skin='lofi']) {
+    :is(body, body > .bg-background, #app-root) {
+      background: none;
+    }
+    :is(#sidebar-panel, #main-panel) {
+      background-color: color-mix(in srgb, var(--color-pm-bg) var(--theme-veil, 86%), transparent);
+    }
+    :is(#sidebar-panel, #main-panel) .bg-pm-bg:not(.sticky, .absolute, .fixed) {
+      background-color: transparent;
+    }
+    #sidebar-panel .bg-pm-sidebar.h-full {
+      background-color: transparent;
+    }
+    header[data-tauri-drag-region] {
+      background: var(--theme-header, color-mix(in srgb, var(--color-pm-bg) 62%, transparent));
+    }
   }
 }
 
 /* As duas camadas de arte. Em #skin-theme-fx, as mesmas sobre a imagem do skin
    "Imagem de fundo". Tema sem arte não define as variáveis e nada é pintado. */
-:is(html:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body:has(#app-root), #skin-theme-fx)::before,
-:is(html:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body:has(#app-root), #skin-theme-fx)::after {
+:is(html:not([data-skin='image']) body:has(#app-root), #skin-theme-fx)::before,
+:is(html:not([data-skin='image']) body:has(#app-root), #skin-theme-fx)::after {
   content: '';
   position: fixed;
   z-index: -1;
   pointer-events: none;
 }
-:is(html:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body:has(#app-root), #skin-theme-fx)::before {
+:is(html:not([data-skin='image']) body:has(#app-root), #skin-theme-fx)::before {
   inset: var(--theme-art-inset, 0);
   background: var(--theme-art);
   animation: var(--theme-art-anim, none);
 }
-:is(html:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body:has(#app-root), #skin-theme-fx)::after {
+:is(html:not([data-skin='image']) body:has(#app-root), #skin-theme-fx)::after {
   inset: var(--theme-fx-inset, 0);
   background: var(--theme-fx, none);
   transform-origin: var(--theme-fx-origin, center);
@@ -925,25 +950,6 @@ html:not([data-skin]):is([data-theme='futuristic'], [data-theme='circuit'], [dat
   --theme-fx-anim: theme-sway 40s steps(100) infinite reverse;
 }
 
-/* O tema e o skin Gamer usam a mesma arte. O html vence as variáveis do tema
-   de cor quando o skin está com outro tema. */
-html:is([data-theme='gamer'], [data-skin='gamer']) {
-  --theme-rgb: linear-gradient(to right, #ff2d55, #b02dff, #2d6bff, #2de2ff, #2dff88, #ffd92d, #ff2d55);
-  --theme-veil: 76%;
-  --theme-header: linear-gradient(transparent 4px, color-mix(in srgb, var(--color-pm-bg) 62%, transparent) 4px);
-  --theme-art:
-    var(--theme-rgb) 0 0 / 480px 4px repeat-x,
-    var(--theme-rgb) 0 100% / 480px 4px repeat-x,
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='960' height='28' shape-rendering='crispEdges'%3E%3Cpath transform='translate(120 3) scale(3)' fill='%232de2ff' d='M0 0h2v1h-2zM0 1h4v1h-4zM1 2h6v1h-6zM0 3h6v1h-6zM7 3h2v1h-2zM1 4h6v1h-6zM0 5h4v1h-4zM0 6h2v1h-2z'/%3E%3Cpath fill='%23ffd92d' d='M168 12h12v3h-12zM216 12h12v3h-12z'/%3E%3Cpath transform='translate(300 2) scale(3)' fill='%23ff2bd6' d='M0 0h1v1h-1zM3 0h3v1h-3zM8 0h1v1h-1zM1 1h7v1h-7zM0 2h2v1h-2zM3 2h3v1h-3zM7 2h2v1h-2zM0 3h9v1h-9zM0 4h1v1h-1zM2 4h5v1h-5zM8 4h1v1h-1zM0 5h1v1h-1zM2 5h1v1h-1zM6 5h1v1h-1zM8 5h1v1h-1zM2 6h1v1h-1zM6 6h1v1h-1zM1 7h2v1h-2zM6 7h2v1h-2z'/%3E%3Cpath transform='translate(348 2) scale(3)' fill='%23b05cff' d='M0 0h1v1h-1zM3 0h3v1h-3zM8 0h1v1h-1zM1 1h7v1h-7zM0 2h2v1h-2zM3 2h3v1h-3zM7 2h2v1h-2zM0 3h9v1h-9zM0 4h1v1h-1zM2 4h5v1h-5zM8 4h1v1h-1zM0 5h1v1h-1zM2 5h1v1h-1zM6 5h1v1h-1zM8 5h1v1h-1zM2 6h1v1h-1zM6 6h1v1h-1zM1 7h2v1h-2zM6 7h2v1h-2z'/%3E%3Cpath transform='translate(396 2) scale(3)' fill='%232dff88' d='M0 0h1v1h-1zM3 0h3v1h-3zM8 0h1v1h-1zM1 1h7v1h-7zM0 2h2v1h-2zM3 2h3v1h-3zM7 2h2v1h-2zM0 3h9v1h-9zM0 4h1v1h-1zM2 4h5v1h-5zM8 4h1v1h-1zM0 5h1v1h-1zM2 5h1v1h-1zM6 5h1v1h-1zM8 5h1v1h-1zM2 6h1v1h-1zM6 6h1v1h-1zM1 7h2v1h-2zM6 7h2v1h-2z'/%3E%3C/svg%3E") 0 calc(100% - 34px) repeat-x;
-  --theme-art-inset: 0 0 0 -960px;
-  --theme-art-anim: theme-run 32s steps(320) infinite;
-  --theme-fx: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='720' height='560' shape-rendering='crispEdges'%3E%3Cg opacity='.6'%3E%3Cpath transform='translate(90 90) scale(4)' fill='%23ab7bff' d='M2 0h3v1h-3zM8 0h3v1h-3zM1 1h11v1h-11zM0 2h2v1h-2zM3 2h6v1h-6zM10 2h3v1h-3zM0 3h1v1h-1zM4 3h4v1h-4zM9 3h1v1h-1zM11 3h2v1h-2zM0 4h2v1h-2zM3 4h6v1h-6zM10 4h3v1h-3zM0 5h13v1h-13zM0 6h4v1h-4zM9 6h4v1h-4zM0 7h3v1h-3zM10 7h3v1h-3zM1 8h1v1h-1zM11 8h1v1h-1z'/%3E%3Cpath transform='translate(430 60) scale(3)' fill='%23ffd23d' d='M2 0h4v1h-4zM1 1h6v1h-6zM0 2h3v1h-3zM5 2h3v1h-3zM0 3h3v1h-3zM4 3h4v1h-4zM0 4h3v1h-3zM4 4h4v1h-4zM0 5h3v1h-3zM5 5h3v1h-3zM1 6h6v1h-6zM2 7h4v1h-4z'/%3E%3Cpath transform='translate(600 240) scale(3)' fill='%23ff4d7d' d='M1 0h2v1h-2zM6 0h2v1h-2zM0 1h4v1h-4zM5 1h4v1h-4zM0 2h1v1h-1zM2 2h7v1h-7zM0 3h9v1h-9zM1 4h7v1h-7zM2 5h5v1h-5zM3 6h3v1h-3zM4 7h1v1h-1z'/%3E%3Cpath transform='translate(250 300) scale(3)' fill='%234dc9ff' d='M7 0h2v1h-2zM6 1h3v1h-3zM5 2h3v1h-3zM4 3h3v1h-3zM0 4h1v1h-1zM3 4h3v1h-3zM0 5h5v1h-5zM1 6h3v1h-3zM0 7h2v1h-2zM3 7h2v1h-2zM0 8h2v1h-2zM4 8h1v1h-1z'/%3E%3Cpath transform='translate(480 430) scale(3)' fill='%233dffa2' d='M2 0h3v1h-3zM3 1h1v1h-1zM2 2h1v1h-1zM4 2h1v1h-1zM1 3h1v1h-1zM5 3h1v1h-1zM0 4h1v1h-1zM6 4h1v1h-1zM0 5h7v1h-7zM0 6h7v1h-7zM1 7h5v1h-5z'/%3E%3Cpath transform='translate(60 460) scale(3)' fill='%23ffd23d' d='M4 0h1v1h-1zM4 1h1v1h-1zM3 2h3v1h-3zM0 3h9v1h-9zM1 4h7v1h-7zM2 5h5v1h-5zM2 6h5v1h-5zM1 7h3v1h-3zM5 7h3v1h-3zM1 8h1v1h-1zM7 8h1v1h-1z'/%3E%3C/g%3E%3C/svg%3E");
-  --theme-fx-inset: -4px 0 0;
-  --theme-fx-origin: center;
-  --theme-fx-mask: none;
-  --theme-fx-anim: theme-idle 2.4s step-end infinite;
-}
-
 /* Feixe de varredura de cima a baixo. */
 :is([data-theme='arasaka'], [data-theme='hologram']) {
   --theme-fx:
@@ -1008,12 +1014,12 @@ html:is([data-theme='gamer'], [data-skin='gamer']) {
   to { transform: perspective(260px) rotateX(68deg) translateY(0); }
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(html:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body, #skin-theme-fx)::before { animation: none !important; }
-  :is(html:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body, #skin-theme-fx)::after { display: none; }
+  :is(html:not([data-skin='image']) body, #skin-theme-fx)::before { animation: none !important; }
+  :is(html:not([data-skin='image']) body, #skin-theme-fx)::after { display: none; }
 }
 /* Botão "Background animation" desligado, em Settings › Appearance. */
-html[data-still]:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body::before { animation: none !important; }
-html[data-still]:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body::after,
+html[data-still]:not([data-skin='image']) body::before { animation: none !important; }
+html[data-still]:not([data-skin='image']) body::after,
 html[data-still] #skin-theme-fx { display: none; }
 
 button,

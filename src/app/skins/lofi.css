@@ -1,16 +1,14 @@
 /* Skin Lo-fi — feito pra horas de uso: luz de abajur, cantos macios, sem linhas
    entre os painéis e destaque no painel em uso. Cores continuam do tema.
-   A luz usa a camada de arte dos temas (globals.css); o [data-skin] repetido
-   faz estas variáveis vencerem as do tema Gamer. */
-html[data-skin='lofi'][data-skin] {
+   A luz é a arte do skin; um tema animado traz a dele no lugar (o :where()
+   está explicado em globals.css). */
+:where(html[data-skin='lofi']) {
+  --theme-veil: 82%;
   --theme-header: transparent;
   --theme-art:
     radial-gradient(ellipse 60% 75% at 100% 0%, rgb(255 168 88 / 0.36), transparent 72%),
     radial-gradient(ellipse 45% 50% at 0% 100%, rgb(214 110 130 / 0.2), transparent 72%);
-  --theme-art-inset: 0;
   --theme-art-anim: theme-breathe 14s steps(70) infinite alternate;
-  --theme-fx: none;
-  --theme-fx-anim: none;
 }
 
 [data-skin='lofi'] :is(#app-root, #app-root .font-sans) {
@@ -27,7 +25,7 @@ html[data-skin='lofi'][data-skin] {
 [data-skin='lofi'] #app-root :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel) {
   border: 5px solid transparent !important;
   border-radius: 21px;
-  background: color-mix(in srgb, var(--color-pm-surface) 82%, transparent) padding-box;
+  background: color-mix(in srgb, var(--color-pm-surface) var(--theme-veil), transparent) padding-box;
   transition: opacity 0.35s ease;
 }
 [data-skin='lofi'] :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel) > div {
