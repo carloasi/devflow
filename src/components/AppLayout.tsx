@@ -7919,7 +7919,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
   }
   
   return (
-    <div className="h-screen w-screen flex flex-col bg-pm-bg text-pm-text font-sans overflow-hidden select-none">
+    <div id="app-root" className="h-screen w-screen flex flex-col bg-pm-bg text-pm-text font-sans overflow-hidden select-none">
       <TitleBar
         leftContent={
           <>

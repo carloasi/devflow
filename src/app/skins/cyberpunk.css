@@ -1,355 +1,356 @@
-/* Skin Cyberpunk — tudo aqui é escopado em [data-skin='cyberpunk'], então
-   não tem efeito nenhum quando o skin é 'default' (atributo ausente).
-   A cor coral é fixa (igual ao mockup "Arasaka"), independente do tema de
-   cor escolhido — o skin é um visual próprio, não depende do tema. */
+/* Skin Cyberpunk — tudo escopado em [data-skin='cyberpunk'], sem efeito no
+   skin 'default' (atributo ausente). O coral (--cp-neon) é a identidade do
+   skin e não muda com o tema; fundo dos painéis, texto e acento vêm do tema
+   de cor escolhido. */
+[data-skin='cyberpunk'] {
+  --cp-neon: #f05a5a;
+  --cp-cyan: #38e1f5;
+  --cp-line: rgb(240 90 90 / 0.4);
+  --cp-panel: color-mix(in srgb, var(--color-pm-bg) 80%, transparent);
+}
 
-/* Fase 2: fonte tech em todo o app. #app-root (não <body>) é quem carrega
-   a classe utilitária font-sans de verdade (ver AppLayout.tsx), então é
-   nele que a fonte precisa ser trocada pra herdar pros filhos. */
+/* A fonte vai em #app-root (não <body>): é ele que carrega font-sans. */
 [data-skin='cyberpunk'] #app-root {
   font-family: var(--font-share-tech-mono), monospace;
 }
 
-/* Fase 2: borda coral nos painéis principais. !important é necessário
-   porque a lib react-resizable-panels (ResizablePanel) seta border:none
-   via style inline no próprio elemento — inline sempre vence CSS comum,
-   não é um problema de especificidade do seletor. */
-:is(
-  [data-skin='cyberpunk'] #sidebar-panel,
-  [data-skin='cyberpunk'] #tab-bar,
-  [data-skin='cyberpunk'] #request-panel,
-  [data-skin='cyberpunk'] #response-panel,
-  [data-skin='cyberpunk'] #empty-request-panel,
-  [data-skin='cyberpunk'] #empty-response-panel
-) {
-  border: 1px solid rgba(240, 90, 90, 0.4) !important;
+/* ── Fundo animado ─────────────────────────────────────────────────────
+   #cyberpunk-backdrop fica em z-index:-1 no contexto raiz, então tudo entre
+   ele e o <html> precisa ser transparente; quem pinta a cor do tema é o
+   <html>. Só transform/opacity são animados, e as animações
+   cp-* nascem pausadas: quem avança o tempo é o useSlowClock (CyberpunkHud),
+   a 10fps. Soltas, a 60fps, custavam mais de um núcleo de CPU. */
+html[data-skin='cyberpunk'] body,
+html[data-skin='cyberpunk'] body > .bg-background,
+html[data-skin='cyberpunk'] #app-root {
+  background: none;
+  animation: none;
 }
 
-/* Cantos: trocado de clip-path (chanfro) pra "reticle corners" (brackets
-   de mira em L, como no mockup de referência do usuário) — não corta
-   NADA do conteúdo, então entra em todos os 6 painéis, sidebar incluída
-   (o risco do clip-path cortar o TreeContextMenu não-portalizado deixa
-   de existir, já que reticle não usa clip-path). position:relative
-   ancora os pseudo-elementos; nenhum painel já tinha isso. */
-:is(
-  [data-skin='cyberpunk'] #sidebar-panel,
-  [data-skin='cyberpunk'] #tab-bar,
-  [data-skin='cyberpunk'] #request-panel,
-  [data-skin='cyberpunk'] #response-panel,
-  [data-skin='cyberpunk'] #empty-request-panel,
-  [data-skin='cyberpunk'] #empty-response-panel
-) {
-  position: relative;
+#cyberpunk-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
 }
-:is(
-  [data-skin='cyberpunk'] #sidebar-panel,
-  [data-skin='cyberpunk'] #tab-bar,
-  [data-skin='cyberpunk'] #request-panel,
-  [data-skin='cyberpunk'] #response-panel,
-  [data-skin='cyberpunk'] #empty-request-panel,
-  [data-skin='cyberpunk'] #empty-response-panel
-)::before,
-:is(
-  [data-skin='cyberpunk'] #sidebar-panel,
-  [data-skin='cyberpunk'] #tab-bar,
-  [data-skin='cyberpunk'] #request-panel,
-  [data-skin='cyberpunk'] #response-panel,
-  [data-skin='cyberpunk'] #empty-request-panel,
-  [data-skin='cyberpunk'] #empty-response-panel
-)::after {
+#cyberpunk-backdrop > * {
+  position: absolute;
+}
+
+/* Sol/horizonte neon, respirando devagar. */
+#cyberpunk-backdrop .cp-horizon {
+  inset: 0;
+  background:
+    radial-gradient(ellipse 55% 34% at 60% 58%, rgb(240 90 90 / 0.6), transparent 70%),
+    radial-gradient(ellipse 40% 30% at 12% 20%, rgb(56 225 245 / 0.22), transparent 70%);
+  animation: cp-breathe 7s ease-in-out infinite alternate paused;
+}
+
+/* Skyline apoiado no horizonte (58% da altura). */
+#cyberpunk-backdrop .cp-city {
+  left: 0;
+  right: 0;
+  bottom: 42%;
+  height: 180px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='554' height='180'%3E%3Cpath d='M-2 182V120h36V70h40v50h22V40h12V22h4v18h14v80h30V84h44v36h20V56l24-16v80h36V96h40v30h18V30h10V8h3v22h23v90h28V76h42v44h38v62z' fill='%2312060c' stroke='%23f05a5a' stroke-opacity='.55'/%3E%3Cpath d='M42 82h6m6 0h6M42 96h6m56-40h5m5 0h5m-15 16h5m-5 16h5m50 12h6m8 0h6m56-34h5m-5 16h5m122-32h6m6 0h5m-17 18h6m-6 18h6m62 10h7m7 0h7' stroke='%2338e1f5' stroke-width='3' stroke-opacity='.75'/%3E%3Cpath d='M58 96h6m52-8h5m42 26h6m64-16h5m134-34h5m-5 18h5m50 40h7' stroke='%23ffb454' stroke-width='3' stroke-opacity='.8'/%3E%3C/svg%3E") repeat-x 0 48px / 554px 180px;
+}
+
+/* Piso em perspectiva: o plano anda exatamente uma célula (60px) por ciclo,
+   por isso o loop não tem emenda. */
+#cyberpunk-backdrop .cp-floor {
+  left: 0;
+  right: 0;
+  top: 58%;
+  bottom: 0;
+  overflow: hidden;
+  perspective: 260px;
+  perspective-origin: 60% 0;
+  border-top: 1px solid var(--cp-neon);
+  background: linear-gradient(to bottom, rgb(240 90 90 / 0.3), transparent 60%);
+}
+#cyberpunk-backdrop .cp-floor::before {
   content: '';
   position: absolute;
-  width: 10px;
-  height: 10px;
-  pointer-events: none;
+  left: -100%;
+  right: -100%;
+  top: -60px;
+  height: 900px;
+  transform-origin: 50% 60px;
+  background-image:
+    linear-gradient(to right, rgb(240 90 90 / 0.75) 1.5px, transparent 1.5px),
+    linear-gradient(to bottom, rgb(240 90 90 / 0.75) 1.5px, transparent 1.5px);
+  background-size: 60px 60px;
+  will-change: transform;
+  animation: cp-floor 3s linear infinite paused;
 }
-:is(
-  [data-skin='cyberpunk'] #sidebar-panel,
-  [data-skin='cyberpunk'] #tab-bar,
-  [data-skin='cyberpunk'] #request-panel,
-  [data-skin='cyberpunk'] #response-panel,
-  [data-skin='cyberpunk'] #empty-request-panel,
-  [data-skin='cyberpunk'] #empty-response-panel
-)::before {
+
+/* Chuva de dados: o texto vem duplicado, subir/descer 50% fecha o loop. */
+#cyberpunk-backdrop .cp-stream {
+  top: 0;
+  width: 1em;
+  font: 13px/1.25 var(--font-share-tech-mono), monospace;
+  word-break: break-all;
+  color: var(--cp-neon);
+  will-change: transform;
+  animation: cp-rain linear infinite paused;
+}
+#cyberpunk-backdrop .cp-stream:nth-of-type(4n) {
+  color: var(--cp-cyan);
+}
+
+#cyberpunk-backdrop .cp-kanji {
+  right: 5%;
+  top: 9%;
+  font-size: 200px;
+  font-weight: 700;
+  line-height: 1;
+  color: transparent;
+  -webkit-text-stroke: 2px rgb(240 90 90 / 0.55);
+}
+
+#cyberpunk-backdrop .cp-beam {
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 140px;
+  border-bottom: 1px solid rgb(56 225 245 / 0.7);
+  background: linear-gradient(to bottom, transparent, rgb(56 225 245 / 0.13));
+  will-change: transform;
+  animation: cp-beam 12s linear infinite paused;
+}
+
+/* Linhas de CRT, estáticas. */
+#cyberpunk-backdrop .cp-crt {
+  inset: 0;
+  background: repeating-linear-gradient(to bottom, rgb(0 0 0 / 0.28) 0 1px, transparent 1px 3px);
+}
+
+@keyframes cp-breathe {
+  from { opacity: 0.55; }
+  to { opacity: 1; }
+}
+@keyframes cp-floor {
+  from { transform: rotateX(68deg) translateY(0); }
+  to { transform: rotateX(68deg) translateY(60px); }
+}
+@keyframes cp-rain {
+  from { transform: translateY(-50%); }
+  to { transform: translateY(0); }
+}
+@keyframes cp-beam {
+  from { transform: translateY(-140px); }
+  to { transform: translateY(100vh); }
+}
+
+/* ── Painéis translúcidos ──────────────────────────────────────────────
+   Só os dois painéis de fora pintam a cor (translúcida); os bg-pm-bg de
+   dentro ficam transparentes pra não somar camadas até virar opaco. Sticky e
+   popups ficam de fora: passa conteúdo por baixo deles. */
+[data-skin='cyberpunk'] :is(#sidebar-panel, #main-panel, header[data-tauri-drag-region]) {
+  background-color: var(--cp-panel);
+}
+[data-skin='cyberpunk'] :is(#sidebar-panel, #main-panel) .bg-pm-bg:not(.sticky, .absolute, .fixed) {
+  background-color: transparent;
+}
+[data-skin='cyberpunk'] #main-panel :is(.monaco-editor, .monaco-editor-background, .monaco-editor .margin) {
+  background-color: transparent !important;
+}
+html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
+  border-bottom-color: var(--cp-neon);
+}
+
+/* !important: react-resizable-panels põe border:none inline no painel. */
+[data-skin='cyberpunk'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel) {
+  position: relative;
+  border: 1px solid var(--cp-line) !important;
+}
+
+/* Cantos em mira: não cortam nada do conteúdo do painel. */
+[data-skin='cyberpunk'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::before,
+[data-skin='cyberpunk'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::after {
+  content: '';
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+  border: 0 solid var(--cp-neon);
+  filter: drop-shadow(0 0 4px var(--cp-neon));
+}
+[data-skin='cyberpunk'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::before {
   top: -1px;
   left: -1px;
-  border-top: 2px solid #f05a5a;
-  border-left: 2px solid #f05a5a;
+  border-width: 2px 0 0 2px;
 }
-:is(
-  [data-skin='cyberpunk'] #sidebar-panel,
-  [data-skin='cyberpunk'] #tab-bar,
-  [data-skin='cyberpunk'] #request-panel,
-  [data-skin='cyberpunk'] #response-panel,
-  [data-skin='cyberpunk'] #empty-request-panel,
-  [data-skin='cyberpunk'] #empty-response-panel
-)::after {
+[data-skin='cyberpunk'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::after {
   bottom: -1px;
   right: -1px;
-  border-bottom: 2px solid #f05a5a;
-  border-right: 2px solid #f05a5a;
+  border-width: 0 2px 2px 0;
 }
 
-/* Fase 3 (revista): o usuário pediu pra poder aplicar os temas de cor
-   normalmente com o skin Cyberpunk ativo — então a paleta (fundo dos
-   painéis, texto, etc.) NÃO é mais forçada aqui; quem manda nisso agora
-   é só o tema escolhido (ou o default, se nenhum). O que continua fixo,
-   por ser a "identidade visual" do skin e não cor de tema: bordas,
-   cantos reticle, o fundo animado abaixo, código de barras/régua e o
-   NETLOG/bússola (todos em coral, sempre, qualquer que seja o tema). */
-
-/* Fundo animado (SVG + varredura de cor + feixe vertical), reaproveitado
-   do tema Arasaka, só que em #app-root escopado por html[data-skin=...] — por
-   especificidade (1,1,1), sempre vence o #app-root de qualquer tema
-   (1,1,0), inclusive o Arasaka de verdade. */
-html[data-skin='cyberpunk'] #app-root {
-  background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='44'%3E%3Cpath d='M2 2h6M2 2v6' stroke='%23f05a5a' stroke-width='0.8' opacity='0.5'/%3E%3Cpath d='M138 42h-6M138 42v-6' stroke='%23f05a5a' stroke-width='0.8' opacity='0.5'/%3E%3Cpath d='M0 5L140 39' stroke='%23f05a5a' stroke-width='0.5' opacity='0.12'/%3E%3Crect x='100' y='6' width='1' height='32' fill='%23f05a5a' opacity='0.35'/%3E%3Crect x='103' y='6' width='2' height='32' fill='%23f05a5a' opacity='0.3'/%3E%3Crect x='108' y='6' width='1' height='32' fill='%23f05a5a' opacity='0.4'/%3E%3Crect x='112' y='6' width='3' height='32' fill='%23f05a5a' opacity='0.25'/%3E%3Crect x='118' y='6' width='1' height='32' fill='%23f05a5a' opacity='0.4'/%3E%3Crect x='122' y='6' width='2' height='32' fill='%23f05a5a' opacity='0.3'/%3E%3Crect x='127' y='6' width='1' height='32' fill='%23f05a5a' opacity='0.4'/%3E%3Ctext x='3' y='11' font-family='monospace' font-size='5' fill='%23f05a5a' opacity='0.5'%3E01001101%3C/text%3E%3Ctext x='46' y='41' font-family='monospace' font-size='5' fill='%23f05a5a' opacity='0.5'%3E1010%3C/text%3E%3Ccircle cx='90' cy='8' r='1.3' fill='%23f59e0b' opacity='0.75'/%3E%3Ctext x='55' y='32' font-size='16' font-weight='700' fill='%23f05a5a' opacity='0.35'%3E%E6%AD%A6%E5%A3%AB%3C/text%3E%3C/svg%3E"),
-    linear-gradient(120deg, rgba(240,90,90,0.32), rgba(255,110,110,0.2), rgba(240,90,90,0.32)),
-    linear-gradient(to bottom, transparent 0%, rgba(240,90,90,0.5) 48%, rgba(240,90,90,0.5) 52%, transparent 100%);
-  background-repeat: repeat, no-repeat, no-repeat;
-  background-size: 140px 44px, 200% 200%, 100% 320%;
-  animation: cyberpunk-skin-scan 6s ease-in-out infinite;
+/* ── Botões e controles ────────────────────────────────────────────────
+   Canto cortado com corner-shape, não clip-path: a borda acompanha a
+   diagonal e os menus absolutos que moram dentro do controle (método, Save)
+   não são recortados. Sem suporte (WebKit), cai pra canto arredondado. */
+[data-skin='cyberpunk'] :is(
+  button:not(.rounded-full),
+  #url-bar, #save-split-button, #env-selector,
+  #response-status-badge, #response-time-badge, #response-size-badge
+) {
+  border-radius: 0 7px;
+  corner-shape: bevel;
 }
-@keyframes cyberpunk-skin-scan {
-  0% { background-position: 0 0, 0% 50%, 0% -110%; }
-  50% { background-position: 0 0, 100% 50%, 0% 110%; }
-  100% { background-position: 0 0, 0% 50%, 0% -110%; }
-}
-@media (prefers-reduced-motion: reduce) {
-  html[data-skin='cyberpunk'] #app-root { animation: none; }
-}
-
-/* A barra de título é exatamente do tamanho de 1 "quadro" do padrão de
-   fundo (44px) — transparent total deixava o kanji/código de barras
-   aparecer cheio, sem diluição nenhuma (achado real, visto ao vivo).
-   Em vez de transparent, uma cor quase opaca: só um resquício do fundo
-   passa, igual ao efeito sutil que ele tem atrás dos painéis. */
-html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
-  background-color: rgba(17, 8, 10, 0.82);
-}
-
-/* Fase 4: toques decorativos (código de barras + marcas de régua), via
-   background-image no próprio painel — não em ::before/::after, porque a
-   Fase 6 (reticle corners) já usa os dois únicos pseudo-elementos
-   disponíveis em cada painel. background-image some por cima do
-   background-color (bg-pm-bg do Tailwind) sem conflito, sem !important:
-   nada mais no app seta background-image nesses elementos. */
-
-/* Código de barras: etiqueta de identificação no canto superior direito
-   da sidebar, tipo cyberdeck — barras de larguras irregulares via
-   repeating-linear-gradient, sem imagem externa. */
-[data-skin='cyberpunk'] #sidebar-panel {
-  background-image: repeating-linear-gradient(
-    90deg,
-    rgba(240, 90, 90, 0.55) 0px, rgba(240, 90, 90, 0.55) 1px,
-    transparent 1px, transparent 2px,
-    rgba(240, 90, 90, 0.55) 2px, rgba(240, 90, 90, 0.55) 4px,
-    transparent 4px, transparent 5px,
-    rgba(240, 90, 90, 0.55) 5px, rgba(240, 90, 90, 0.55) 6px,
-    transparent 6px, transparent 8px
-  );
-  background-repeat: no-repeat;
-  background-position: top 4px right 6px;
-  background-size: 8px 10px;
-}
-
-/* Marcas de régua: tira fina de traços na borda de baixo da barra de
-   abas, tipo escala métrica — reforça o visual de instrumento técnico. */
-[data-skin='cyberpunk'] #tab-bar {
-  background-image: repeating-linear-gradient(
-    90deg,
-    rgba(240, 90, 90, 0.4) 0px, rgba(240, 90, 90, 0.4) 1px,
-    transparent 1px, transparent 10px
-  );
-  background-repeat: no-repeat;
-  background-position: bottom left;
-  background-size: 100% 4px;
-}
-
-/* Fase 5: console NETLOG retrátil (decorativo — não loga nada real, só
-   ambientação tipo HUD) + bússola. O componente (CyberpunkHud.tsx) só
-   renderiza quando o skin é cyberpunk, então o estilo aqui nem precisa do
-   seletor [data-skin=...] pra correção — mantém só por consistência com
-   o resto do arquivo. position:fixed = overlay puro, não entra no fluxo
-   do layout, não empurra nenhum painel. */
-[data-skin='cyberpunk'] #cyberpunk-hud {
-  position: fixed;
-  right: 46px;
-  bottom: 0;
-  z-index: 9999;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  font-family: var(--font-share-tech-mono), monospace;
-}
-
-[data-skin='cyberpunk'] #cyberpunk-hud-toggle {
-  width: 140px;
-  height: 20px;
-  border: 1px solid rgba(240, 90, 90, 0.5);
-  border-bottom: none;
-  background: rgba(17, 8, 10, 0.85);
-  color: #f05a5a;
-  font-family: inherit;
-  font-size: 10px;
-  letter-spacing: 0.05em;
-  cursor: pointer;
-  text-align: center;
-}
-[data-skin='cyberpunk'] #cyberpunk-hud-toggle:hover {
-  background: rgba(240, 90, 90, 0.18);
-}
-
-[data-skin='cyberpunk'] #cyberpunk-hud-log {
-  width: 340px;
-  max-height: 220px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column-reverse;
-  border: 1px solid rgba(240, 90, 90, 0.5);
-  border-bottom: none;
-  background: rgba(17, 8, 10, 0.92);
-  padding: 4px 6px;
-  font-size: 9.5px;
-  line-height: 1.5;
-  color: rgba(240, 90, 90, 0.75);
-}
-
-[data-skin='cyberpunk'] #cyberpunk-compass {
-  position: fixed;
-  right: 8px;
-  bottom: 6px;
-  width: 26px;
-  height: 26px;
-  z-index: 9999;
-  color: #f05a5a;
-  opacity: 0.8;
-  animation: cyberpunk-compass-spin 12s linear infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-skin='cyberpunk'] #cyberpunk-compass { animation: none; }
-}
-@keyframes cyberpunk-compass-spin {
-  from { transform: rotate(0deg); }
-  to   { transform: rotate(360deg); }
-}
-
-/* Fase 6: régua vertical na borda esquerda da janela (igual ao mockup de
-   referência) — tiras de tick marks + números girados na vertical.
-   top:36px deixa a barra de título (com seus botões/ícones) livre;
-   pointer-events:none garante que não atrapalha nada por baixo mesmo se
-   visualmente encostar no painel da sidebar. */
-[data-skin='cyberpunk'] #cyberpunk-left-ruler {
-  position: fixed;
-  left: 0;
-  top: 36px;
-  bottom: 0;
-  width: 14px;
-  z-index: 40;
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  align-items: center;
-  padding: 10px 0;
-  background-image:
-    repeating-linear-gradient(to bottom, rgba(240, 90, 90, 0.5) 0px, rgba(240, 90, 90, 0.5) 1px, transparent 1px, transparent 8px),
-    repeating-linear-gradient(to bottom, rgba(255, 110, 110, 0.8) 0px, rgba(255, 110, 110, 0.8) 2px, transparent 2px, transparent 40px);
-  background-repeat: no-repeat;
-  background-position: left center, left center;
-  background-size: 4px 100%, 10px 100%;
-  font-size: 8px;
-  color: rgba(240, 90, 90, 0.6);
-}
-[data-skin='cyberpunk'] #cyberpunk-left-ruler span {
-  writing-mode: vertical-rl;
-  transform: rotate(180deg);
-}
-
-/* Fase 7: estilo "Edgerunner" (mockup de referência) pros botões e pra
-   árvore da sidebar. Cor continua coral (não o amarelo/ciano do mockup
-   novo) — só o FORMATO (cantos cortados, brilho no hover) vem de lá. */
-
-/* Botões: pedido do usuário foi deixá-los IGUAIS ao mockup de
-   referência (não só um brilho no hover) — fundo + borda sempre visíveis,
-   canto cortado, texto/borda mais fortes no hover, igual ao ".btn-carbon"
-   do mockup. var(--color-pm-surface) em vez de uma cor fixa: usa o
-   "quase preto" que já existe no tema atual, então não destoa se o
-   usuário também trocar de tema (bordas/cantos continuam fixos em
-   coral, que é a identidade do skin — só esse fundo acompanha o tema). */
 [data-skin='cyberpunk'] button:not(.rounded-full) {
-  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
-  background-color: var(--color-pm-surface);
-  border: 1px solid rgba(240, 90, 90, 0.35);
+  border: 1px solid rgb(240 90 90 / 0.35);
   transition: border-color 0.15s ease, box-shadow 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 }
+/* Quem usa a cor de fundo pra dizer algo (ação principal, cancelar, item
+   ativo) fica com a própria. */
+[data-skin='cyberpunk'] button:not(.rounded-full, .bg-pm-accent, .bg-red-500, .bg-pm-row-active) {
+  background-color: var(--color-pm-surface);
+}
+/* !important: globals.css zera box-shadow de todo button com !important. */
 [data-skin='cyberpunk'] button:not(.rounded-full):hover:not(:disabled) {
-  border-color: #f05a5a;
-  box-shadow: 0 0 10px rgba(240, 90, 90, 0.3);
+  border-color: var(--cp-neon);
+  background-color: color-mix(in srgb, var(--cp-neon) 16%, var(--color-pm-surface));
+  box-shadow: 0 0 12px rgb(240 90 90 / 0.45) !important;
+}
+[data-skin='cyberpunk'] button.bg-pm-accent:not(.rounded-full),
+[data-skin='cyberpunk'] button.bg-pm-accent:not(.rounded-full):hover:not(:disabled) {
+  background-color: var(--color-pm-accent);
+  border-color: var(--color-pm-accent);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--color-pm-accent) 55%, transparent) !important;
+  letter-spacing: 0.08em;
 }
 [data-skin='cyberpunk'] button:disabled {
   opacity: 0.5;
 }
-/* Botões "pílula" (chips de filtro: Favorites, Changed, marcadores) usam
-   rounded-full — cortar o canto deles ia criar um entalhe estranho numa
-   forma que já é toda arredondada, então ficam de fora do corte acima e
-   só ganham a borda coral (border-color sozinho, sem o shorthand
-   "border", porque senão perderiam a espessura/estilo que o próprio
-   componente já define pro estado ativo/inativo). */
-[data-skin='cyberpunk'] button.rounded-full {
-  border-color: rgba(240, 90, 90, 0.4) !important;
+[data-skin='cyberpunk'] button.rounded-full:not([role='switch']) {
+  border-color: var(--cp-line);
 }
-[data-skin='cyberpunk'] button.rounded-full:hover:not(:disabled) {
-  border-color: #f05a5a !important;
+[data-skin='cyberpunk'] button.rounded-full:not([role='switch']):hover:not(:disabled) {
+  border-color: var(--cp-neon);
 }
 
-/* Árvore (sidebar): a linha (role=treeitem) pinta fundo/outline via style
-   inline em React (cor azul, padrão do app) — !important é necessário
-   pelo mesmo motivo da borda dos painéis na Fase 2: inline sempre vence
-   CSS comum. Linha selecionada/ativa (aria-selected) e o hover (classe
-   normal, sem inline na linha não-selecionada) ganham o tom coral do
-   skin em vez do azul padrão. */
+/* Botões que são parte de outra coisa (seta/estrela da árvore, caminho da
+   request, metades de um controle composto): sem caixa própria. Filho direto
+   de propósito: os menus que abrem dentro do controle também têm botões. */
+[data-skin='cyberpunk'] :is(
+  [role='treeitem'] button,
+  nav[aria-label='Open item location'] button,
+  #url-bar > button, #url-bar > div > button,
+  #save-split-button > button, #env-selector > button
+):is(:not(.rounded-full), :hover) {
+  border-color: transparent;
+  background-color: transparent;
+  box-shadow: none !important;
+}
+[data-skin='cyberpunk'] :is(#url-bar, #save-split-button, #env-selector) > button:hover:not(:disabled) {
+  background-color: rgb(240 90 90 / 0.14);
+}
+/* Opção de lista: o fundo é o destaque de ativo/teclado do componente. */
+[data-skin='cyberpunk'] #url-bar button[role='option'] {
+  border-color: transparent;
+  background-color: transparent;
+}
+[data-skin='cyberpunk'] #url-bar button[role='option']:is([aria-selected='true'], [data-highlighted], :hover) {
+  background-color: rgb(240 90 90 / 0.2);
+}
+
+/* !important no env-selector: a cor do ambiente vem de style inline. */
+[data-skin='cyberpunk'] :is(#url-bar, #save-split-button, #env-selector) {
+  border-color: var(--cp-line) !important;
+}
+[data-skin='cyberpunk'] #url-bar:focus-within {
+  border-color: var(--cp-neon) !important;
+  box-shadow: 0 0 14px rgb(240 90 90 / 0.35);
+}
+
+/* ── Árvore ────────────────────────────────────────────────────────────
+   !important: a linha pinta fundo/outline por style inline. */
 [data-skin='cyberpunk'] [role='treeitem']:hover {
-  background-color: rgba(240, 90, 90, 0.08) !important;
+  background-color: rgb(240 90 90 / 0.1) !important;
 }
 [data-skin='cyberpunk'] [role='treeitem'][aria-selected='true'] {
-  background-color: rgba(240, 90, 90, 0.16) !important;
-  outline: 1px solid rgba(240, 90, 90, 0.5) !important;
+  background: linear-gradient(to right, rgb(240 90 90 / 0.34), rgb(240 90 90 / 0.06)) !important;
+  outline: none !important;
+  border-radius: 0 !important;
+  box-shadow: inset 3px 0 0 var(--cp-neon);
 }
 
-/* Fase 8: badges da barra de resposta (status/tempo/tamanho) ganham o
-   mesmo canto cortado dos botões, pra formar um conjunto visual coeso
-   com o botão Copy ao lado (já cortado, por ser <button>). Só o canto +
-   um resquício de borda coral somam por cima — as cores semânticas que
-   cada badge já tinha (verde/vermelho do status, cinza dos outros)
-   continuam, então não têm "border:" aqui, só box-shadow pra não
-   substituir a borda colorida que o badge de status já define. */
-:is(
-  [data-skin='cyberpunk'] #response-status-badge,
-  [data-skin='cyberpunk'] #response-time-badge,
-  [data-skin='cyberpunk'] #response-size-badge
-) {
-  clip-path: polygon(0 0, calc(100% - 4px) 0, 100% 4px, 100% 100%, 4px 100%, 0 calc(100% - 4px));
-  box-shadow: inset 0 0 0 1px rgba(240, 90, 90, 0.3);
+/* ── HUD ───────────────────────────────────────────────────────────────
+   NETLOG no trecho vazio da barra de status — à direita ele cobria o zoom e
+   o relógio. */
+#cyberpunk-hud {
+  position: fixed;
+  left: 42%;
+  bottom: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: center;
+  transform: translateX(-50%);
+  font-family: var(--font-share-tech-mono), monospace;
+}
+[data-skin='cyberpunk'] #cyberpunk-hud-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 12px;
+  color: var(--cp-neon);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  cursor: pointer;
+}
+#cyberpunk-hud-log {
+  width: 340px;
+  max-height: 220px;
+  margin-bottom: 4px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  border: 1px solid var(--cp-line);
+  background: rgb(17 8 10 / 0.94);
+  padding: 4px 6px;
+  font-size: 9.5px;
+  line-height: 1.5;
+  color: rgb(240 90 90 / 0.85);
+}
+#cyberpunk-compass {
+  width: 14px;
+  height: 14px;
+  animation: cp-spin 12s linear infinite paused;
+}
+@keyframes cp-spin {
+  to { transform: rotate(360deg); }
 }
 
-/* Fase 9: Save, seletor de ambiente e a barra de URL/Send não pegavam o
-   estilo de botão (Fase 7) porque a borda visível de cada um é de uma
-   <div> por fora (um "botão composto": por dentro tem 2+ <button>
-   colados, cada um sem borda própria) — não de um <button>. Mesmo
-   tratamento de canto cortado + borda coral, agora na div certa.
-   env-selector usa !important: quando o ambiente tem cor própria
-   (ex. verde), a cor vem via style inline em React, que vence CSS comum
-   (mesma razão do !important na borda dos painéis, Fase 2). */
-:is(
-  [data-skin='cyberpunk'] #url-bar,
-  [data-skin='cyberpunk'] #save-split-button
-) {
-  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
-  border-color: rgba(240, 90, 90, 0.35) !important;
+#cyberpunk-left-ruler {
+  position: fixed;
+  left: 0;
+  top: 44px;
+  bottom: 24px;
+  width: 6px;
+  z-index: 40;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(to bottom, var(--cp-neon) 0 2px, transparent 2px 40px) left / 6px 100% no-repeat,
+    repeating-linear-gradient(to bottom, var(--cp-line) 0 1px, transparent 1px 8px) left / 3px 100% no-repeat;
 }
-[data-skin='cyberpunk'] #env-selector {
-  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
-  border-color: rgba(240, 90, 90, 0.4) !important;
+
+@media (prefers-reduced-motion: reduce) {
+  #cyberpunk-backdrop *,
+  #cyberpunk-backdrop *::before,
+  #cyberpunk-compass {
+    animation: none !important;
+  }
+  #cyberpunk-backdrop .cp-beam {
+    display: none;
+  }
+  #cyberpunk-backdrop .cp-floor::before {
+    transform: rotateX(68deg);
+  }
 }
