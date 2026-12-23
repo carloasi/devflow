@@ -113,8 +113,8 @@ const PALETTES: Record<string, MonacoThemePalette> = {
     accent: '#9b6dff', text: '#ece6fa', textMuted: '#9186b0', hover: '#1a1029', surface: '#150d24',
   },
   cyberpunk: {
-    mode: 'dark', bg: '#0a0e1a', sidebar: '#110f24', border: '#5a1f7a',
-    accent: '#fcee09', text: '#eef2ff', textMuted: '#8a93b8', hover: '#191a35', surface: '#13122b',
+    mode: 'dark', bg: '#07111a', sidebar: '#0a1823', border: '#1c5064',
+    accent: '#fcee09', text: '#eaf8fb', textMuted: '#83a3b0', hover: '#0f2230', surface: '#0c1c28',
   },
   arasaka: {
     mode: 'dark', bg: '#11080a', sidebar: '#14090b', border: '#7a2e31',
@@ -175,6 +175,26 @@ const PALETTES: Record<string, MonacoThemePalette> = {
   reactor: {
     mode: 'dark', bg: '#040b14', sidebar: '#061019', border: '#173a5e',
     accent: '#38b6ff', text: '#e6f4ff', textMuted: '#7494b0', hover: '#0a1a2b', surface: '#07131f',
+  },
+  snowfall: {
+    mode: 'dark', bg: '#0a121d', sidebar: '#0d1724', border: '#2a4058',
+    accent: '#9bd8ff', text: '#eef6fc', textMuted: '#8398ac', hover: '#122031', surface: '#0f1b2a',
+  },
+  sakura: {
+    mode: 'light', bg: '#fff8fa', sidebar: '#fbeef2', border: '#ecccd6',
+    accent: '#b8326a', text: '#3a2029', textMuted: '#80616c', hover: '#f8e6ec', surface: '#fdf1f5',
+  },
+  autumn: {
+    mode: 'dark', bg: '#150e0a', sidebar: '#1a120d', border: '#4d3222',
+    accent: '#f2a14a', text: '#fbeee0', textMuted: '#a58c78', hover: '#21170f', surface: '#1b130d',
+  },
+  fireflies: {
+    mode: 'dark', bg: '#07110d', sidebar: '#0a1611', border: '#1f4234',
+    accent: '#d6f26a', text: '#ecf7ec', textMuted: '#7f9a8b', hover: '#0f1f18', surface: '#0b1913',
+  },
+  megacity: {
+    mode: 'dark', bg: '#160b0b', sidebar: '#1c0f0e', border: '#5e2c22',
+    accent: '#ff8a4c', text: '#fdeee6', textMuted: '#b18f84', hover: '#27140f', surface: '#1e100e',
   },
 };
 

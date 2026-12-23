@@ -47,4 +47,13 @@ describe('Settings › Appearance', () => {
     expect(document.documentElement.dataset.skin).toBe('image');
     expect(button('Choose image')).toBeDefined();
   });
+
+  it('desligar a animação marca o html e grava; ligar desfaz', async () => {
+    const toggle = () => act(async () => container.querySelector<HTMLButtonElement>('[role=switch]')!.click());
+    await toggle();
+    expect(document.documentElement.hasAttribute('data-still')).toBe(true);
+    expect(localStorage.getItem('devflow_background_animation')).toBe('off');
+    await toggle();
+    expect(document.documentElement.hasAttribute('data-still')).toBe(false);
+  });
 });

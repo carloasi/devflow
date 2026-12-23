@@ -376,3 +376,15 @@ html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
     transform: rotateX(68deg);
   }
 }
+/* Botão "Background animation" desligado: o mesmo do movimento reduzido. */
+html[data-still] #cyberpunk-backdrop *,
+html[data-still] #cyberpunk-backdrop *::before,
+html[data-still] #cyberpunk-compass {
+  animation: none !important;
+}
+html[data-still] #cyberpunk-backdrop .cp-beam {
+  display: none;
+}
+html[data-still] #cyberpunk-backdrop .cp-floor::before {
+  transform: rotateX(68deg);
+}

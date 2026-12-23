@@ -3,6 +3,7 @@
 import type { ThemeDefinition } from '@/app/types/Theme'
 import { useSkin } from '../SkinContext'
 import { useTheme } from '../ThemeContext'
+import { SettingsToggle } from './SettingsToggle'
 import { SkinImageControls } from './SkinImageControls'
 import { ThemePreviewCard } from './ThemePreviewCard'
 
@@ -15,7 +16,7 @@ const GROUPS: { title: string; has: (theme: ThemeDefinition) => boolean }[] = [
 
 export function AppearanceSettingsSection() {
   const { themes, themeId, syncWithSystem, setThemeId, setSyncWithSystem } = useTheme()
-  const { skinId, setSkinId, skins } = useSkin()
+  const { skinId, setSkinId, skins, animated, setAnimated } = useSkin()
 
   return (
     <div>
@@ -41,6 +42,15 @@ export function AppearanceSettingsSection() {
         ))}
       </div>
       {skinId === 'image' && <SkinImageControls />}
+
+      <div className="mt-2">
+        <SettingsToggle
+          label="Background animation"
+          description={skinId === 'image' ? 'Off shows only your image, without the theme artwork.' : 'Off keeps the background still.'}
+          checked={animated}
+          onChange={setAnimated}
+        />
+      </div>
 
       <div className="mt-5 flex items-center justify-between border-t border-pm-border pt-4">
         <p className="text-sm font-medium text-pm-text">Theme</p>

@@ -44,6 +44,9 @@ const skinInitScript = `
     if (skin && skin !== 'default') {
       document.documentElement.setAttribute('data-skin', skin);
     }
+    if (localStorage.getItem('devflow_background_animation') === 'off') {
+      document.documentElement.setAttribute('data-still', '');
+    }
   } catch (e) {}
 })();
 `;
