@@ -4,6 +4,7 @@
 @import "./skins/cyberpunk.css";
 @import "./skins/image.css";
 @import "./skins/gamer.css";
+@import "./skins/lofi.css";
 
 @theme {
   --color-pm-bg: #1c1c1c;
@@ -683,11 +684,11 @@ html, body, #__next {
    --theme-veil (quanto o painel cobre). A arte fica em z-index:-1 e a cor do
    tema no <html>; o que está entre os dois fica transparente.
    Tema novo com arte: entra na lista abaixo.
-   :not([data-skin]): o skin tem fundo próprio; o Gamer usa estas camadas. :has(#app-root): as janelas do
+   :not([data-skin]): o skin tem fundo próprio; os skins Gamer e Lo-fi usam estas camadas. :has(#app-root): as janelas do
    gravador são transparentes e não podem ganhar arte.
    Só opacity/transform são animados, e com steps(): animar
    background-position repintava a janela inteira a cada quadro. */
-html[data-skin='gamer'],
+html:is([data-skin='gamer'], [data-skin='lofi']),
 html:not([data-skin]):is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'], [data-theme='cyberpunk'], [data-theme='arasaka'], [data-theme='aurora'], [data-theme='nebula'], [data-theme='synthwave'], [data-theme='matrix'], [data-theme='hologram'], [data-theme='orbital'], [data-theme='warp'], [data-theme='radar'], [data-theme='neon-rain'], [data-theme='reactor'], [data-theme='snowfall'], [data-theme='sakura'], [data-theme='autumn'], [data-theme='fireflies'], [data-theme='megacity'], [data-theme='gamer']) {
   :is(body, body > .bg-background, #app-root) {
     background: none;
@@ -708,19 +709,19 @@ html:not([data-skin]):is([data-theme='futuristic'], [data-theme='circuit'], [dat
 
 /* As duas camadas de arte. Em #skin-theme-fx, as mesmas sobre a imagem do skin
    "Imagem de fundo". Tema sem arte não define as variáveis e nada é pintado. */
-:is(html:is(:not([data-skin]), [data-skin='gamer']) body:has(#app-root), #skin-theme-fx)::before,
-:is(html:is(:not([data-skin]), [data-skin='gamer']) body:has(#app-root), #skin-theme-fx)::after {
+:is(html:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body:has(#app-root), #skin-theme-fx)::before,
+:is(html:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body:has(#app-root), #skin-theme-fx)::after {
   content: '';
   position: fixed;
   z-index: -1;
   pointer-events: none;
 }
-:is(html:is(:not([data-skin]), [data-skin='gamer']) body:has(#app-root), #skin-theme-fx)::before {
+:is(html:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body:has(#app-root), #skin-theme-fx)::before {
   inset: var(--theme-art-inset, 0);
   background: var(--theme-art);
   animation: var(--theme-art-anim, none);
 }
-:is(html:is(:not([data-skin]), [data-skin='gamer']) body:has(#app-root), #skin-theme-fx)::after {
+:is(html:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body:has(#app-root), #skin-theme-fx)::after {
   inset: var(--theme-fx-inset, 0);
   background: var(--theme-fx, none);
   transform-origin: var(--theme-fx-origin, center);
@@ -924,12 +925,10 @@ html:not([data-skin]):is([data-theme='futuristic'], [data-theme='circuit'], [dat
   --theme-fx-anim: theme-sway 40s steps(100) infinite reverse;
 }
 
-[data-theme='gamer'] {
-  --theme-rgb: linear-gradient(to right, #ff2d55, #b02dff, #2d6bff, #2de2ff, #2dff88, #ffd92d, #ff2d55);
-}
 /* O tema e o skin Gamer usam a mesma arte. O html vence as variáveis do tema
    de cor quando o skin está com outro tema. */
 html:is([data-theme='gamer'], [data-skin='gamer']) {
+  --theme-rgb: linear-gradient(to right, #ff2d55, #b02dff, #2d6bff, #2de2ff, #2dff88, #ffd92d, #ff2d55);
   --theme-veil: 76%;
   --theme-header: linear-gradient(transparent 4px, color-mix(in srgb, var(--color-pm-bg) 62%, transparent) 4px);
   --theme-art:
@@ -1009,12 +1008,12 @@ html:is([data-theme='gamer'], [data-skin='gamer']) {
   to { transform: perspective(260px) rotateX(68deg) translateY(0); }
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(html:is(:not([data-skin]), [data-skin='gamer']) body, #skin-theme-fx)::before { animation: none !important; }
-  :is(html:is(:not([data-skin]), [data-skin='gamer']) body, #skin-theme-fx)::after { display: none; }
+  :is(html:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body, #skin-theme-fx)::before { animation: none !important; }
+  :is(html:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body, #skin-theme-fx)::after { display: none; }
 }
 /* Botão "Background animation" desligado, em Settings › Appearance. */
-html[data-still]:is(:not([data-skin]), [data-skin='gamer']) body::before { animation: none !important; }
-html[data-still]:is(:not([data-skin]), [data-skin='gamer']) body::after,
+html[data-still]:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body::before { animation: none !important; }
+html[data-still]:is(:not([data-skin]), [data-skin='gamer'], [data-skin='lofi']) body::after,
 html[data-still] #skin-theme-fx { display: none; }
 
 button,

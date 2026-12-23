@@ -7,6 +7,8 @@ export interface SkinDefinition {
   id: string
   name: string
   description: string
+  /** Altura da linha da árvore, em px. Sem ela, a padrão (TREE_ROW_HEIGHT). */
+  treeRowHeight?: number
 }
 
 export const SKINS: SkinDefinition[] = [
@@ -23,7 +25,13 @@ export const SKINS: SkinDefinition[] = [
   {
     id: 'gamer',
     name: 'Gamer',
-    description: 'Pixel art com neon: fonte, cantos e ícones em pixel, com faixa RGB.',
+    description: 'Painéis de vidro escuro, neon no painel em uso, faixa RGB e nave em pixel.',
+  },
+  {
+    id: 'lofi',
+    name: 'Lo-fi',
+    description: 'Luz de abajur, cantos macios e destaque no painel em uso — pra codar por horas.',
+    treeRowHeight: 26,
   },
   {
     id: 'image',

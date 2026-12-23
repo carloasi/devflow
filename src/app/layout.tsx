@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Inter } from "next/font/google";
-import { Chakra_Petch, Jersey_15, Share_Tech_Mono } from "next/font/google";
+import { Chakra_Petch, Nunito, Oxanium, Share_Tech_Mono } from "next/font/google";
 import "./globals.css";
 import { EnvironmentProvider } from "@/components/EnvironmentContext";
 import { ThemeProvider } from "@/components/ThemeContext";
@@ -81,9 +81,14 @@ const shareTechMono = Share_Tech_Mono({
 });
 
 // Fonte do skin Gamer, usada só em skins/gamer.css.
-const jersey15 = Jersey_15({
-  variable: "--font-jersey-15",
-  weight: "400",
+const oxanium = Oxanium({
+  variable: "--font-oxanium",
+  subsets: ["latin"],
+});
+
+// Fonte do skin Lo-fi, usada só em skins/lofi.css.
+const nunito = Nunito({
+  variable: "--font-nunito",
   subsets: ["latin"],
 });
 
@@ -102,7 +107,7 @@ export default function RootLayout({
 
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} ${chakraPetch.variable} ${shareTechMono.variable} ${jersey15.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} ${chakraPetch.variable} ${shareTechMono.variable} ${oxanium.variable} ${nunito.variable} h-full antialiased`}
       // O script inline abaixo seta data-theme no <html> antes do React
       // hidratar (pra não piscar o tema errado — ver themeInitScript). Isso
       // sempre diverge do HTML renderizado no servidor (que não tem esse

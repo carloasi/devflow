@@ -191,6 +191,8 @@ interface Props {
   createdCollection?: { id: string; nonce: number; rename?: boolean } | null
   /** Botões ao lado da busca (vêm do Sidebar). */
   toolbar?: React.ReactNode
+  /** Altura de cada linha, em px (o skin pode aumentar). */
+  rowHeight?: number
 }
 
 // Pastas abertas, persistidas entre sessões (antes tudo reabria fechado).
@@ -308,6 +310,7 @@ export function CollectionTree({
   focusRequest,
   createdCollection,
   toolbar,
+  rowHeight = TREE_ROW_HEIGHT,
 }: Props) {
   const { search, setSearch, filteredItems, revealIds, reveal, actions } = useCollectionTree({
     items,
@@ -1539,19 +1542,19 @@ export function CollectionTree({
   const updateRange = useCallback(() => {
     const el = scrollRef.current
     if (!el) return
-    const next = visibleRange(el.scrollTop, el.clientHeight, flatRows.length)
+    const next = visibleRange(el.scrollTop, el.clientHeight, flatRows.length, rowHeight)
     setRange(prev => (prev.start === next.start && prev.end === next.end ? prev : next))
-  }, [flatRows.length])
+  }, [flatRows.length, rowHeight])
 
   // Collection presa no topo ao rolar (ver stickyRoot): dentro de uma
   // collection de 500 requests, dizia-se onde se estava só subindo até ela.
   const [sticky, setSticky] = useState<{ index: number; offset: number } | null>(null)
   const updateSticky = useCallback(() => {
-    const next = stickyRoot(flatRows, scrollRef.current?.scrollTop ?? 0)
+    const next = stickyRoot(flatRows, scrollRef.current?.scrollTop ?? 0, rowHeight)
     setSticky(prev =>
       prev === next || (prev && next && prev.index === next.index && prev.offset === next.offset) ? prev : next
     )
-  }, [flatRows])
+  }, [flatRows, rowHeight])
   useEffect(() => {
     updateSticky()
   }, [updateSticky])
@@ -1680,7 +1683,7 @@ export function CollectionTree({
     const el = scrollRef.current
     const index = rowIndexById.get(id)
     if (!el || index === undefined) return false
-    const top = scrollTopToReveal(index, el.scrollTop, el.clientHeight)
+    const top = scrollTopToReveal(index, el.scrollTop, el.clientHeight, rowHeight)
     if (top !== null) {
       el.scrollTo({ top, behavior: smooth ? 'smooth' : 'auto' })
       // Sem esperar o evento de scroll: ele chega depois (ou nem chega, com
@@ -1690,7 +1693,7 @@ export function CollectionTree({
       if (!smooth) updateRange()
     }
     return true
-  }, [rowIndexById, updateRange])
+  }, [rowIndexById, updateRange, rowHeight])
 
   // Mantém a linha com foco visível ao navegar. Rola uma vez por id: a
   // linha pode ainda não existir (pasta abrindo), então tenta de novo quando
@@ -2110,7 +2113,7 @@ export function CollectionTree({
       // a rolagem andava, e a seta seguinte voltava pra linha de antes.
       case 'PageDown':
       case 'PageUp': {
-        const page = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 0) / TREE_ROW_HEIGHT) - 1)
+        const page = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 0) / rowHeight) - 1)
         walk(idx < 0 ? 0 : e.key === 'PageDown' ? idx + page : idx - page)
         break
       }
@@ -2246,7 +2249,7 @@ export function CollectionTree({
       e.stopPropagation()
     }
   }, [
-    getVisibleRows, currentRowId, selectedIds, uniqueFilteredItems, effectiveExpandedIds, setExpanded, items,
+    getVisibleRows, rowHeight, currentRowId, selectedIds, uniqueFilteredItems, effectiveExpandedIds, setExpanded, items,
     folderPickMode, onPickFolder, onRequestSelect, copyItems, cutItems, pasteInto, flatRows, handleToggleSelect, collapseSubtree, toggleStarWithUndo, actionsWithImport, onRunItem,
     deleteTargets, cutIds, cancelCut, scrollRowIntoView, moveWithUndo, travelHistory,
     duplicateSelection,
@@ -2386,7 +2389,7 @@ export function CollectionTree({
       return
     }
     const offsetY = pointerY - box.top + container.scrollTop
-    const rawIndex = Math.floor(offsetY / TREE_ROW_HEIGHT)
+    const rawIndex = Math.floor(offsetY / rowHeight)
     const hitRowAll = flatRows[rawIndex]
     // Espaço vazio abaixo da última linha: o fim da árvore, na raiz. Só pra
     // pasta (a raiz não guarda request), e não pra que já é a última.
@@ -2422,7 +2425,7 @@ export function CollectionTree({
     const rows = flatRows.filter((row) => !inDragged(row.item.id))
     const hit = rows.indexOf(hitRowAll)
     const hitId = hitRowAll.item.id
-    const relativeY = offsetY - rawIndex * TREE_ROW_HEIGHT
+    const relativeY = offsetY - rawIndex * rowHeight
 
     // Pasta: "dentro" ocupa o miolo da linha e sobra só uma faixa fina nas
     // bordas pra virar irmão (antes/depois). Dividir em terços dava ~7px por
@@ -2438,7 +2441,7 @@ export function CollectionTree({
     if (
       acceptsInside &&
       relativeY > FOLDER_EDGE &&
-      relativeY < TREE_ROW_HEIGHT - FOLDER_EDGE
+      relativeY < rowHeight - FOLDER_EDGE
     ) {
       // Example não entra em pasta: sem indicador, em vez de um anel que o
       // drop depois ignora (ver canDropAt).
@@ -2457,7 +2460,7 @@ export function CollectionTree({
     // Fora do miolo, o drop é "entre duas linhas". Normaliza pra sempre ser
     // "depois da linha de cima": antes-da-linha-X e depois-da-linha-anterior
     // são o mesmo ponto de inserção, e tratar um caso só simplifica o resto.
-    const above = relativeY < TREE_ROW_HEIGHT / 2 ? hit - 1 : hit
+    const above = relativeY < rowHeight / 2 ? hit - 1 : hit
 
     // Inserir acima de tudo: não há nível pra subir, o único destino possível
     // é virar irmão da primeira linha.
@@ -2540,8 +2543,8 @@ export function CollectionTree({
     const el = scrollRef.current
     const menuIndex = openActionMenuId ? rowIndexById.get(openActionMenuId) : undefined
     if (el && menuIndex !== undefined) {
-      const top = menuIndex * TREE_ROW_HEIGHT - el.scrollTop
-      if (top <= -TREE_ROW_HEIGHT || top >= el.clientHeight) setOpenActionMenuId(null)
+      const top = menuIndex * rowHeight - el.scrollTop
+      if (top <= -rowHeight || top >= el.clientHeight) setOpenActionMenuId(null)
     }
     if (activeItem) updateDropIndicator()
   }
@@ -2734,13 +2737,13 @@ export function CollectionTree({
           onClick={() => {
             const el = scrollRef.current
             const id = flatRows[sticky.index].item.id
-            if (el) el.scrollTop = sticky.index * TREE_ROW_HEIGHT
+            if (el) el.scrollTop = sticky.index * rowHeight
             setFocusedId(id)
             el?.focus({ preventScroll: true })
           }}
           title={`${flatRows[sticky.index].item.name} — go to the top of this collection`}
           className="absolute left-0 right-2 z-20 flex items-center border-b border-pm-border/60 bg-pm-sidebar pr-2 text-left text-[12px] text-pm-text hover:bg-pm-hover cursor-pointer"
-          style={{ top: sticky.offset, height: TREE_ROW_HEIGHT }}
+          style={{ top: sticky.offset, height: rowHeight }}
         >
           {/* Mesmo recuo da linha da collection: espaço, seta, ícone. */}
           <span className="shrink-0" style={{ width: 12 }} />
@@ -2808,7 +2811,7 @@ export function CollectionTree({
               {/* Só a janela do scroll é desenhada (ver treeRows): o espaçador
                   tem a altura da lista inteira e cada linha é posicionada no
                   seu lugar. Com 800+ itens abertos o DOM fica em ~60 linhas. */}
-              <div role="presentation" style={{ position: 'relative', height: flatRows.length * TREE_ROW_HEIGHT }}>
+              <div role="presentation" style={{ position: 'relative', height: flatRows.length * rowHeight }}>
                 {renderedIndexes.map(index => {
                   const row = flatRows[index]
                   const id = row.item.id
@@ -2816,9 +2819,10 @@ export function CollectionTree({
                     <div
                       key={row.key}
                       role="none"
-                      style={{ position: 'absolute', top: index * TREE_ROW_HEIGHT, left: 0, right: 0, height: TREE_ROW_HEIGHT }}
+                      style={{ position: 'absolute', top: index * rowHeight, left: 0, right: 0, height: rowHeight }}
                     >
                       <TreeNode
+                        rowHeight={rowHeight}
                         item={row.item}
                         depth={row.depth}
                         hasChildren={row.hasChildren}

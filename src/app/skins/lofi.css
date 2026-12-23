@@ -1,0 +1,83 @@
+/* Skin Lo-fi — feito pra horas de uso: luz de abajur, cantos macios, sem linhas
+   entre os painéis e destaque no painel em uso. Cores continuam do tema.
+   A luz usa a camada de arte dos temas (globals.css); o [data-skin] repetido
+   faz estas variáveis vencerem as do tema Gamer. */
+html[data-skin='lofi'][data-skin] {
+  --theme-header: transparent;
+  --theme-art:
+    radial-gradient(ellipse 60% 75% at 100% 0%, rgb(255 168 88 / 0.36), transparent 72%),
+    radial-gradient(ellipse 45% 50% at 0% 100%, rgb(214 110 130 / 0.2), transparent 72%);
+  --theme-art-inset: 0;
+  --theme-art-anim: theme-breathe 14s steps(70) infinite alternate;
+  --theme-fx: none;
+  --theme-fx-anim: none;
+}
+
+[data-skin='lofi'] :is(#app-root, #app-root .font-sans) {
+  font-family: var(--font-nunito), sans-serif;
+}
+
+/* ── Painéis ───────────────────────────────────────────────────────────
+   Cartões soltos. A folga é uma borda transparente, e não margem: não mexe
+   na conta de tamanho do react-resizable-panels, que também põe border:none
+   inline (daí o !important). */
+[data-skin='lofi'] #app-root #main-panel {
+  background: none;
+}
+[data-skin='lofi'] #app-root :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel) {
+  border: 5px solid transparent !important;
+  border-radius: 21px;
+  background: color-mix(in srgb, var(--color-pm-surface) 82%, transparent) padding-box;
+  transition: opacity 0.35s ease;
+}
+[data-skin='lofi'] :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel) > div {
+  border-radius: 16px;
+}
+[data-skin='lofi'] [data-slot='resizable-handle']:not(:hover, :focus-visible) {
+  background: transparent;
+}
+/* Painel em uso (mouse ou cursor de texto) nítido, os outros recuam. */
+[data-skin='lofi'] #app-root:has(:is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel):is(:hover, :focus-within)) :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel):not(:hover, :focus-within) {
+  opacity: 0.75;
+}
+
+/* ── Controles ─────────────────────────────────────────────────────────*/
+[data-skin='lofi'] button:not(.rounded-full) {
+  border-radius: 10px;
+}
+[data-skin='lofi'] :is(#url-bar, #save-split-button, #env-selector) {
+  border-radius: 14px;
+}
+/* !important: globals.css zera box-shadow de todo button com !important. */
+[data-skin='lofi'] button.bg-pm-accent:not(.rounded-full) {
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--color-pm-accent) 32%, transparent) !important;
+}
+/* !important: a linha da árvore arredonda por style inline. */
+[data-skin='lofi'] [role='treeitem'] {
+  border-radius: 9px !important;
+}
+
+/* ── Gato ──────────────────────────────────────────────────────────────
+   Dorme no trecho vazio da barra de status. Dois quadros: rabo no chão e
+   rabo erguido. */
+[data-skin='lofi'] #app-root::after {
+  content: '';
+  position: fixed;
+  left: 42%;
+  bottom: 2px;
+  width: 50px;
+  height: 20px;
+  pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 8' shape-rendering='crispEdges'%3E%3Cpath fill='%23e3a566' d='M2 0h1v1h-1zM5 0h1v1h-1zM22 0h1v1h-1zM25 0h1v1h-1zM2 1h4v1h-4zM10 1h4v1h-4zM22 1h4v1h-4zM30 1h4v1h-4zM1 2h6v1h-6zM8 2h3v1h-3zM12 2h1v1h-1zM14 2h2v1h-2zM21 2h6v1h-6zM28 2h3v1h-3zM32 2h1v1h-1zM34 2h2v1h-2zM1 3h1v1h-1zM3 3h2v1h-2zM6 3h5v1h-5zM12 3h1v1h-1zM14 3h1v1h-1zM16 3h1v1h-1zM21 3h1v1h-1zM23 3h2v1h-2zM26 3h5v1h-5zM32 3h1v1h-1zM34 3h1v1h-1zM36 3h1v1h-1zM1 4h2v1h-2zM4 4h11v1h-11zM16 4h2v1h-2zM21 4h2v1h-2zM24 4h11v1h-11zM36 4h2v1h-2zM1 5h1v1h-1zM5 5h13v1h-13zM21 5h1v1h-1zM25 5h13v1h-13zM5 6h13v1h-13zM25 6h13v1h-13zM4 7h1v1h-1zM7 7h6v1h-6zM15 7h2v1h-2zM24 7h1v1h-1zM27 7h6v1h-6zM35 7h3v1h-3z'/%3E%3Cpath fill='%23b97a3d' d='M11 2h1v1h-1zM13 2h1v1h-1zM31 2h1v1h-1zM33 2h1v1h-1zM11 3h1v1h-1zM13 3h1v1h-1zM15 3h1v1h-1zM31 3h1v1h-1zM33 3h1v1h-1zM35 3h1v1h-1zM39 3h1v1h-1zM15 4h1v1h-1zM35 4h1v1h-1zM38 4h2v1h-2zM38 5h1v1h-1zM17 7h3v1h-3z'/%3E%3Cpath fill='%234a2f1d' d='M2 3h1v1h-1zM5 3h1v1h-1zM22 3h1v1h-1zM25 3h1v1h-1z'/%3E%3Cpath fill='%23e88b8b' d='M3 4h1v1h-1zM23 4h1v1h-1z'/%3E%3Cpath fill='%23f8e6ca' d='M2 5h3v1h-3zM22 5h3v1h-3zM2 6h3v1h-3zM22 6h3v1h-3zM2 7h2v1h-2zM5 7h2v1h-2zM13 7h2v1h-2zM22 7h2v1h-2zM25 7h2v1h-2zM33 7h2v1h-2z'/%3E%3C/svg%3E") 0 0 / 200% 100%;
+  animation: lofi-tail 9s step-end infinite;
+}
+@keyframes lofi-tail {
+  88%, 94% { background-position-x: 100%; }
+  91%, 97% { background-position-x: 0; }
+}
+html[data-still][data-skin='lofi'] #app-root::after {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-skin='lofi'] #app-root::after { animation: none; }
+}

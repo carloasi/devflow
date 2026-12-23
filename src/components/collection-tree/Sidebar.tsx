@@ -96,6 +96,8 @@ interface SidebarProps {
   onMarkersChange?: (markers: Marker[]) => void
   // Repassado direto pro CollectionTree — ver o prop de mesmo nome lá.
   focusRequest?: { id: string; nonce: number } | null
+  /** Altura das linhas da árvore, do skin. */
+  treeRowHeight?: number
 }
 
 //const STORAGE_KEY = 'postman_clone_collections'
@@ -124,6 +126,7 @@ export default function Sidebar({
   pendingChanges,
   workspaceKey,
   focusRequest,
+  treeRowHeight,
 }: SidebarProps) {
   const { importEnvironment } = useEnvironment()
   const collectionFileInputRef = useRef<HTMLInputElement>(null)
@@ -521,6 +524,7 @@ export default function Sidebar({
           markers={markers}
           onMarkersChange={onMarkersChange}
           focusRequest={focusRequest}
+          rowHeight={treeRowHeight}
           createdCollection={createdCollection}
           toolbar={
             <>

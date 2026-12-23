@@ -20,6 +20,7 @@ import { ModalCard } from '@/components/ui/modal-card';
 import { invoke } from "@tauri-apps/api/core";
 import { useEnvironment } from '@/components/EnvironmentContext';
 import { useTheme } from '@/components/ThemeContext';
+import { useSkin } from '@/components/SkinContext';
 import { getMonacoThemeName, registerDevflowMonacoThemes } from '@/lib/monacoThemes';
 import {  ResizableHandle,  ResizablePanel,  ResizablePanelGroup} from "@/components/ui/resizable";
 import { useGroupRef } from "react-resizable-panels";
@@ -848,6 +849,7 @@ function buildTabFromItemOrDraft(item: CollectionItem): Tab {
 export default function AppLayout() {
   const { activeEnv, environments, setEnvironments, markEnvironmentSynced, selectedEnvId, setSelectedEnvId, patchEnvironmentVariables } = useEnvironment();
   const { effectiveThemeId } = useTheme();
+  const { skinId, skins } = useSkin();
   const monacoTheme = getMonacoThemeName(effectiveThemeId);
   const handleMonacoBeforeMount = useCallback((monaco: Monaco) => {
     registerDevflowMonacoThemes(monaco);
@@ -8153,6 +8155,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
               markers={markers}
               onMarkersChange={handleMarkersChange}
               focusRequest={focusRequest}
+              treeRowHeight={skins.find(s => s.id === skinId)?.treeRowHeight}
             />
           </ResizablePanel>
           

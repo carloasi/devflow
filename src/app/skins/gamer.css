@@ -1,105 +1,91 @@
-/* Skin Gamer — pixel art com neon: fonte e cantos em degrau e faixa RGB em
-   blocos. Fundo, texto e acento continuam do tema de cor; os ícones e a
-   animação são os do tema Gamer (globals.css). */
-html[data-skin='gamer'] {
-  --gm-pink: #ff2bd6;
+/* Skin Gamer — launcher de jogo: painéis de vidro escuro em cartões, luz neon
+   no painel em uso e faixa RGB em cima e embaixo. Fundo, texto e acento
+   continuam do tema de cor. A nave e os invasores são a arte do tema Gamer
+   (globals.css); no lugar dos ícones soltos entra uma luz ambiente. O
+   [data-skin] repetido faz estas variáveis vencerem as do tema. */
+html[data-skin='gamer'][data-skin] {
+  --gm-violet: #a24bff;
   --gm-cyan: #2de2ff;
-  --gm-line: rgb(154 92 255 / 0.55);
+  --gm-pink: #ff2bd6;
+  --gm-line: color-mix(in srgb, var(--color-pm-text) 11%, transparent);
 
-  --theme-rgb: linear-gradient(to right, hsl(0 100% 60%) 0px 20px, hsl(15 100% 60%) 20px 40px, hsl(30 100% 60%) 40px 60px, hsl(45 100% 60%) 60px 80px, hsl(60 100% 60%) 80px 100px, hsl(75 100% 60%) 100px 120px, hsl(90 100% 60%) 120px 140px, hsl(105 100% 60%) 140px 160px, hsl(120 100% 60%) 160px 180px, hsl(135 100% 60%) 180px 200px, hsl(150 100% 60%) 200px 220px, hsl(165 100% 60%) 220px 240px, hsl(180 100% 60%) 240px 260px, hsl(195 100% 60%) 260px 280px, hsl(210 100% 60%) 280px 300px, hsl(225 100% 60%) 300px 320px, hsl(240 100% 60%) 320px 340px, hsl(255 100% 60%) 340px 360px, hsl(270 100% 60%) 360px 380px, hsl(285 100% 60%) 380px 400px, hsl(300 100% 60%) 400px 420px, hsl(315 100% 60%) 420px 440px, hsl(330 100% 60%) 440px 460px, hsl(345 100% 60%) 460px 480px);
+  --theme-fx:
+    radial-gradient(ellipse 55% 60% at 0% 0%, rgb(162 75 255 / 0.5), transparent 70%),
+    radial-gradient(ellipse 55% 60% at 100% 100%, rgb(45 226 255 / 0.34), transparent 70%);
+  --theme-fx-inset: 0;
+  --theme-fx-anim: theme-breathe 8s steps(60) infinite alternate;
 }
 
-/* A Jersey 15 é miúda e só tem um peso: o ajuste iguala a altura à da fonte
-   normal, e sem negrito sintético o pixel não borra. Código fica como está. */
 [data-skin='gamer'] :is(#app-root, #app-root .font-sans) {
-  font-family: var(--font-jersey-15), sans-serif;
-  font-size-adjust: 0.5;
-  font-synthesis-weight: none;
-}
-[data-skin='gamer'] #app-root :is(.font-mono, .monaco-editor, pre, code) {
-  font-size-adjust: none;
-  font-synthesis-weight: auto;
+  font-family: var(--font-oxanium), sans-serif;
 }
 
 /* ── Painéis ───────────────────────────────────────────────────────────
-   !important: react-resizable-panels põe border:none inline no painel. */
-[data-skin='gamer'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel) {
-  position: relative;
-  border: 1px solid var(--gm-line) !important;
+   A folga entre os cartões é uma borda transparente, e não margem: não mexe
+   na conta de tamanho do react-resizable-panels, que também põe border:none
+   inline (daí o !important). */
+[data-skin='gamer'] #app-root #main-panel {
+  background: none;
 }
-/* Um pixel aceso em dois cantos de cada painel. */
-[data-skin='gamer'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::before,
-[data-skin='gamer'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::after {
+[data-skin='gamer'] #app-root :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel) {
+  position: relative;
+  border: 4px solid transparent !important;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--color-pm-surface) 66%, transparent) padding-box;
+}
+[data-skin='gamer'] :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel) > div {
+  border-radius: 12px;
+}
+/* Fio de luz na borda: apagado em repouso, neon com o mouse ou o cursor de
+   texto dentro. A máscara deixa só 1px de contorno, e o vidro segue visível. */
+[data-skin='gamer'] :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::before {
   content: '';
   position: absolute;
-  width: 6px;
-  height: 6px;
+  inset: 0;
+  z-index: 1;
+  padding: 1px;
+  border-radius: 12px;
   pointer-events: none;
+  background: linear-gradient(125deg, var(--gm-violet), var(--gm-line) 32%, var(--gm-line) 68%, var(--gm-cyan));
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  opacity: 0.45;
+  transition: opacity 0.25s ease;
 }
-[data-skin='gamer'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::before {
-  top: -1px;
-  left: -1px;
-  background: var(--gm-pink);
-  box-shadow: 0 0 10px 1px var(--gm-pink);
+[data-skin='gamer'] :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel):is(:hover, :focus-within)::before {
+  opacity: 1;
 }
-[data-skin='gamer'] :is(#sidebar-panel, #tab-bar, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::after {
-  bottom: -1px;
-  right: -1px;
-  background: var(--gm-cyan);
-  box-shadow: 0 0 10px 1px var(--gm-cyan);
+[data-skin='gamer'] [data-slot='resizable-handle']:not(:hover, :focus-visible) {
+  background: transparent;
 }
 
-/* ── Botões e controles ────────────────────────────────────────────────
-   corner-shape: notch faz o degrau de pixel e a borda o acompanha, sem cortar
-   os menus que moram dentro do controle. */
-[data-skin='gamer'] :is(
-  button:not(.rounded-full),
-  #url-bar, #save-split-button, #env-selector,
-  #response-status-badge, #response-time-badge, #response-size-badge
-) {
-  border-radius: 4px;
-  corner-shape: notch;
-}
+/* ── Controles ─────────────────────────────────────────────────────────*/
 [data-skin='gamer'] button:not(.rounded-full) {
-  border: 2px solid transparent;
+  border-radius: 8px;
 }
-[data-skin='gamer'] button.border:not(.rounded-full, .border-transparent) {
-  border-color: var(--gm-line);
-}
-[data-skin='gamer'] button.border-pm-accent:not(.rounded-full) {
-  border-color: var(--color-pm-accent);
-}
-/* !important: globals.css zera box-shadow de todo button com !important. */
-[data-skin='gamer'] button:not(.rounded-full):hover:not(:disabled) {
-  border-color: var(--gm-cyan);
-  box-shadow: 0 0 12px rgb(45 226 255 / 0.45) !important;
-}
-[data-skin='gamer'] button.bg-pm-accent:not(.rounded-full) {
-  border-color: color-mix(in srgb, var(--color-pm-accent) 60%, #fff);
-  box-shadow: 0 0 16px color-mix(in srgb, var(--color-pm-accent) 65%, transparent) !important;
-}
-/* Partes de outra coisa (árvore, metades de um controle): sem caixa própria. */
-[data-skin='gamer'] :is(
-  [role='treeitem'] button,
-  nav[aria-label='Open item location'] button,
-  #url-bar button, #save-split-button > button, #env-selector > button
-):is(:not(.rounded-full), :hover):not(.bg-pm-accent) {
-  border-color: transparent;
-  box-shadow: none !important;
-}
-/* !important no env-selector: a cor do ambiente vem de style inline. */
 [data-skin='gamer'] :is(#url-bar, #save-split-button, #env-selector) {
-  border: 2px solid var(--gm-line) !important;
+  border-radius: 10px;
+}
+[data-skin='gamer'] #url-bar {
+  border-color: var(--gm-line);
+  background: color-mix(in srgb, var(--color-pm-bg) 70%, transparent);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 [data-skin='gamer'] #url-bar:focus-within {
-  border-color: var(--gm-cyan) !important;
-  box-shadow: 0 0 14px rgb(45 226 255 / 0.35);
+  border-color: var(--gm-cyan);
+  box-shadow: 0 0 0 1px rgb(45 226 255 / 0.25), 0 0 22px rgb(45 226 255 / 0.22);
+}
+/* !important: globals.css zera box-shadow de todo button com !important. */
+[data-skin='gamer'] button.bg-pm-accent:not(.rounded-full) {
+  background-image: linear-gradient(100deg, transparent, color-mix(in srgb, var(--gm-pink) 26%, transparent));
+  box-shadow: 0 0 20px color-mix(in srgb, var(--color-pm-accent) 45%, transparent) !important;
+  transition: box-shadow 0.2s ease;
+}
+[data-skin='gamer'] button.bg-pm-accent:not(.rounded-full):hover:not(:disabled) {
+  box-shadow: 0 0 30px color-mix(in srgb, var(--color-pm-accent) 75%, transparent) !important;
 }
 
-/* !important: a linha da árvore pinta fundo/outline por style inline. */
+/* !important: a linha da árvore pinta o fundo por style inline. */
 [data-skin='gamer'] [role='treeitem'][aria-selected='true'] {
-  background: linear-gradient(to right, rgb(255 43 214 / 0.3), rgb(45 226 255 / 0.08)) !important;
-  outline: none !important;
-  border-radius: 0 !important;
-  box-shadow: inset 4px 0 0 var(--gm-pink);
+  background: linear-gradient(to right, rgb(162 75 255 / 0.34), rgb(45 226 255 / 0.06)) !important;
+  box-shadow: inset 2px 0 0 var(--gm-cyan);
 }

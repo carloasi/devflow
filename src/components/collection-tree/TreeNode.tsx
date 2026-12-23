@@ -8,6 +8,7 @@ import { MarkerGlyph } from './MarkerGlyph'
 import { methodMeta } from './methodMeta'
 import { foldedMatches } from './utils/foldText'
 import { docMatchOf } from './utils/tree.utils'
+import { TREE_ROW_HEIGHT } from './utils/treeRows'
 import { TreeActionMenu, type ActionMenuView } from './TreeActionMenu'
 import { useSortable } from '@dnd-kit/sortable'
 import type { DropIndicator } from './CollectionTree'
@@ -23,6 +24,8 @@ import { useMcpStrings } from '@/lib/i18n/mcpStrings'
 interface Props {
   item: CollectionItem
   depth: number
+  /** Altura da linha, em px. */
+  rowHeight?: number
   // Pasta, ou request com Saved Examples — e se está aberta agora.
   hasChildren: boolean
   isOpen: boolean
@@ -199,6 +202,7 @@ function DropLine({ edge, indent }: { edge: 'top' | 'bottom'; indent: number }) 
 export const TreeNode = memo(function TreeNode({
   item,
   depth,
+  rowHeight = TREE_ROW_HEIGHT,
   hasChildren,
   isOpen: open,
   posInSet,
@@ -497,7 +501,7 @@ export const TreeNode = memo(function TreeNode({
 
       <div
         ref={rowRef}
-        // Marca a LINHA (22px) pro cálculo de drop do CollectionTree. O nó
+        // Marca a LINHA pro cálculo de drop do CollectionTree. O nó
         // droppable do dnd-kit é o wrapper de fora, que numa pasta aberta
         // engloba toda a subárvore — medir por ele fazia o "antes/dentro/
         // depois" ser calculado contra um bloco de centenas de pixels em vez
@@ -525,10 +529,11 @@ export const TreeNode = memo(function TreeNode({
             ? item.name
             : `${item.protocol === 'grpc' ? 'gRPC' : item.method ?? ''} ${item.name}`.trim()
         }
-        className={`group relative h-[22px] w-full overflow-x-clip${
+        className={`group relative w-full overflow-x-clip${
           showInsideRing ? ' tree-drop-inside' : ''
         }`}
         style={{
+          height: rowHeight,
           backgroundColor: showInsideRing
             ? 'rgba(60,137,224,0.28)'
             : isSelected || actionMenuOpen
@@ -617,7 +622,7 @@ export const TreeNode = memo(function TreeNode({
             className="shrink-0 flex items-center justify-center"
             style={{
               width: 16,
-              height: 22,
+              height: rowHeight,
               marginRight: 2,
               color: hasChildren ? 'var(--color-pm-text-muted)' : 'transparent',
               pointerEvents: hasChildren ? 'auto' : 'none',
