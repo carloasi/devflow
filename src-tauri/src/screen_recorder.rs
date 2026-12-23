@@ -96,6 +96,18 @@ fn resolve_region(region: Option<RegionArg>, frame_w: u32, frame_h: u32) -> Opti
     (width > 0 && height > 0).then_some(RegionArg { x: r.x, y: r.y, width, height })
 }
 
+/// Um quadro do vídeo (30 fps), em ticks de 100ns.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const FRAME_TICKS: i64 = 333_333;
+
+/// Com a tela parada não chega quadro, e o Windows preenche o buraco com o
+/// PRÓXIMO: a mudança aparecia no vídeo segundos antes de acontecer. Devolve até
+/// quando repetir o quadro antigo, se houve buraco.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn still_until(last: Option<i64>, now: i64) -> Option<i64> {
+    (now - last? > 2 * FRAME_TICKS).then_some(now - FRAME_TICKS)
+}
+
 /// Copia as linhas de `src` (de cima pra baixo, com o padding do DirectX) pra
 /// `out` de baixo pra cima, como o `send_frame_buffer` espera — sem inverter, o
 /// vídeo sai de cabeça pra baixo. `out` tem sempre o tamanho do vídeo: se `src`
@@ -134,7 +146,7 @@ mod windows_impl {
     };
     use windows_capture::window::Window;
 
-    use super::{copy_flipped, resolve_region, ActiveClock, CaptureMode, RegionArg, VideoQuality};
+    use super::{copy_flipped, resolve_region, still_until, ActiveClock, CaptureMode, RegionArg, VideoQuality};
 
     type RecorderError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -165,10 +177,14 @@ mod windows_impl {
 
     impl Recorder {
         fn send_last_frame(&mut self) -> Result<(), RecorderError> {
+            self.send_last_frame_at(self.clock.ticks(Instant::now()))
+        }
+
+        fn send_last_frame_at(&mut self, ticks: i64) -> Result<(), RecorderError> {
             let Some(encoder) = self.encoder.as_mut() else { return Ok(()) };
             // Sempre crescente: pausar e retomar mandam dois frames no mesmo
             // instante do relógio.
-            let ticks = self.clock.ticks(Instant::now()).max(self.last_ticks.map_or(0, |t| t + 10_000));
+            let ticks = ticks.max(self.last_ticks.map_or(0, |t| t + 10_000));
             if let Err(e) = encoder.send_frame_buffer(&self.last_frame, ticks) {
                 return Err(self.fail(e.to_string()));
             }
@@ -267,6 +283,13 @@ mod windows_impl {
                     *self.area.insert(area)
                 }
             };
+
+            // Antes de trocar o `last_frame`: é ele que estava na tela até agora.
+            if self.clock.paused_since.is_none() {
+                if let Some(ticks) = still_until(self.last_ticks, self.clock.ticks(Instant::now())) {
+                    self.send_last_frame_at(ticks)?;
+                }
+            }
 
             // Passa pelo buffer (não pelo `send_frame` com a textura direto da
             // GPU) porque só o `send_frame_buffer` aceita um timestamp explícito.
@@ -561,6 +584,13 @@ mod tests {
 
     fn region(x: u32, y: u32, width: u32, height: u32) -> RegionArg {
         RegionArg { x, y, width, height }
+    }
+
+    #[test]
+    fn tela_parada_repete_o_quadro_ate_a_mudanca() {
+        assert_eq!(still_until(None, 80_000_000), None); // primeiro quadro
+        assert_eq!(still_until(Some(0), 400_000), None); // tela em movimento
+        assert_eq!(still_until(Some(0), 80_000_000), Some(80_000_000 - FRAME_TICKS));
     }
 
     #[test]

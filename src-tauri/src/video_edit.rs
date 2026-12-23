@@ -69,7 +69,10 @@ mod imp {
             composition.Clips()?.Append(&clip)?;
             let (width, height) = (profile.Video()?.Width()?, profile.Video()?.Height()?);
             let preview_width = width.min(MAX_WIDTH);
-            let preview_height = (u64::from(height) * u64::from(preview_width) / u64::from(width.max(1))).max(1) as u32;
+            // Arredondar pra baixo mudava a proporção, e o Windows completava com uma
+            // coluna preta na borda.
+            let preview_height =
+                (f64::from(height) * f64::from(preview_width) / f64::from(width.max(1))).round().max(1.0) as u32;
             Ok(Self {
                 duration: clip.OriginalDuration()?.Duration as f64 / TICKS_PER_SEC,
                 preview_size: (preview_width, preview_height),
@@ -172,8 +175,7 @@ mod imp {
             let mut gif = GifWriter::new(BufWriter::new(file), u16::try_from(width)?, u16::try_from(height)?)?;
             let mut shown = None;
             let mut done = 0;
-            // Um quadro vale até chegar o próximo: com a tela parada a gravação não
-            // guarda nenhum, às vezes por vários segundos.
+            // Um quadro vale até chegar o próximo.
             read_frames(path, (width, height), first, |frame, at| {
                 let until = ((at - first + step - 1) / step).clamp(done, count);
                 if let (Some(shown), true) = (&shown, until > done) {

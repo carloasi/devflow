@@ -17,6 +17,7 @@ export interface VideoEditorProps {
 // Mais que isso vira um GIF pesado demais pra anexar.
 const MAX_GIF_SECONDS = 60;
 const MIN_SECONDS = 0.5;
+const STEP = 0.1;
 
 const buttonClass = 'rounded px-2 py-1 text-[12px] text-pm-text-secondary hover:bg-pm-hover disabled:opacity-50';
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -42,7 +43,9 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
   const [end, setEnd] = useState(0);
   // Instante mostrado na prévia: o da ponta que a pessoa mexeu por último.
   const [at, setAt] = useState(0);
-  const [frameUrl, setFrameUrl] = useState<string | null>(null);
+  // `url: null` = não deu pra carregar o quadro desse instante.
+  const [frame, setFrame] = useState<{ at: number; url: string | null } | null>(null);
+  const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<'mp4' | 'gif' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<{ path: string; bytes: number } | null>(null);
@@ -56,16 +59,23 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
   }, [path]);
 
   useEffect(() => {
-    if (!duration) return;
-    let stale = false;
+    // Um pedido por vez: cada um abre o vídeo de novo, e arrastar a barra
+    // empilhava vários. Quando este termina, busca o último instante escolhido.
+    if (!duration || loading || frame?.at === at) return;
     const id = setTimeout(() => {
+      setLoading(true);
       invoke<ArrayBuffer>('video_frame', { path, at })
-        .then(jpeg => { if (!stale) setFrameUrl(URL.createObjectURL(new Blob([jpeg], { type: 'image/jpeg' }))); })
-        .catch(e => console.error('Editor de vídeo: falha ao carregar a prévia', e));
+        .then(jpeg => setFrame({ at, url: URL.createObjectURL(new Blob([jpeg], { type: 'image/jpeg' })) }))
+        .catch(e => {
+          console.error('Editor de vídeo: falha ao carregar a prévia', e);
+          setFrame({ at, url: null });
+        })
+        .finally(() => setLoading(false));
     }, 120);
-    return () => { stale = true; clearTimeout(id); };
-  }, [path, at, duration]);
+    return () => clearTimeout(id);
+  }, [path, at, duration, loading, frame]);
 
+  const frameUrl = frame?.url;
   useEffect(() => () => { if (frameUrl) URL.revokeObjectURL(frameUrl); }, [frameUrl]);
 
   useEffect(() => {
@@ -80,7 +90,9 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
     setAt(next);
   };
   const moveEnd = (value: number) => {
-    const next = Math.min(duration, Math.max(value, start + MIN_SECONDS));
+    // O passo da barra quase nunca cai na duração exata: sem isto, voltar ao
+    // máximo perdia os últimos quadros.
+    const next = value > duration - STEP ? duration : Math.max(value, start + MIN_SECONDS);
     setEnd(next);
     setAt(next);
   };
@@ -101,7 +113,8 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
   };
 
   const length = end - start;
-  const tooLong = length > MAX_GIF_SECONDS;
+  // Meio passo de folga: "60,0 s" na tela tem que poder virar GIF.
+  const tooLong = length > MAX_GIF_SECONDS + STEP / 2;
   const seconds = (value: number) => `${value.toFixed(1).replace('.', ',')} s`;
   const slider = (label: string, value: number, onChange: (value: number) => void) => (
     <label className="flex items-center gap-2 text-[12px] text-pm-text-secondary">
@@ -110,7 +123,7 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
         type="range"
         min={0}
         max={duration}
-        step={0.1}
+        step={STEP}
         value={value}
         disabled={!duration || !!busy}
         onChange={e => onChange(Number(e.target.value))}
@@ -126,14 +139,15 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
         <div className="flex h-[min(400px,50vh)] items-center justify-center rounded bg-black">
           {frameUrl
             // eslint-disable-next-line @next/next/no-img-element
-            ? <img src={frameUrl} alt={`Quadro em ${seconds(at)}`} className="max-h-full max-w-full object-contain" />
-            : <span className="text-[12px] text-pm-text-muted">{error ? 'Sem prévia' : 'Carregando...'}</span>}
+            ? <img src={frameUrl} alt={`Quadro em ${seconds(frame.at)}`} className="max-h-full max-w-full object-contain" />
+            : <span className="text-[12px] text-pm-text-muted">{error || frame ? 'Sem prévia' : 'Carregando...'}</span>}
         </div>
         {slider('Início', start, moveStart)}
         {slider('Fim', end, moveEnd)}
         <div aria-live="polite" className="text-[12px] text-pm-text-secondary">
           {busy === 'gif' && 'Gerando o GIF... pode levar alguns segundos.'}
           {busy === 'mp4' && 'Cortando o vídeo...'}
+          {!busy && !!duration && (tooLong ? `Trecho de ${seconds(length)}. Pro GIF, escolha até ${MAX_GIF_SECONDS} s.` : `Trecho de ${seconds(length)}. O vídeo original não muda.`)}
           {!busy && error && <p className="break-words text-red-400">{error}</p>}
           {!busy && saved && (
             <p className="flex items-center gap-2">
@@ -141,7 +155,6 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
               <RevealButton path={saved.path} />
             </p>
           )}
-          {!busy && !error && !saved && (tooLong ? `Pro GIF, escolha até ${MAX_GIF_SECONDS} s.` : `Trecho de ${seconds(length)}. O vídeo original não muda.`)}
         </div>
         <div className="flex justify-end gap-2">
           <button onClick={onClose} disabled={!!busy} className={buttonClass}>Fechar</button>
