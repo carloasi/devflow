@@ -25,20 +25,69 @@
   border: 1px solid rgba(240, 90, 90, 0.4) !important;
 }
 
-/* Cantos chanfrados (clip-path) só em painéis cujos menus/dropdowns são
-   renderizados em portal (document.body) — TabBar e os paineis de
-   request/response usam Radix DropdownMenu ou createPortal, então um
-   clip-path no painel não corta esses menus. A sidebar fica de fora: o
-   menu de contexto da árvore (TreeContextMenu) NÃO usa portal, e um
-   clip-path ali cortaria o menu quando ele ultrapassasse o canto. */
+/* Cantos: trocado de clip-path (chanfro) pra "reticle corners" (brackets
+   de mira em L, como no mockup de referência do usuário) — não corta
+   NADA do conteúdo, então entra em todos os 6 painéis, sidebar incluída
+   (o risco do clip-path cortar o TreeContextMenu não-portalizado deixa
+   de existir, já que reticle não usa clip-path). position:relative
+   ancora os pseudo-elementos; nenhum painel já tinha isso. */
 :is(
+  [data-skin='cyberpunk'] #sidebar-panel,
   [data-skin='cyberpunk'] #tab-bar,
   [data-skin='cyberpunk'] #request-panel,
   [data-skin='cyberpunk'] #response-panel,
   [data-skin='cyberpunk'] #empty-request-panel,
   [data-skin='cyberpunk'] #empty-response-panel
 ) {
-  clip-path: polygon(0 0, calc(100% - 11px) 0, 100% 11px, 100% 100%, 11px 100%, 0 calc(100% - 11px));
+  position: relative;
+}
+:is(
+  [data-skin='cyberpunk'] #sidebar-panel,
+  [data-skin='cyberpunk'] #tab-bar,
+  [data-skin='cyberpunk'] #request-panel,
+  [data-skin='cyberpunk'] #response-panel,
+  [data-skin='cyberpunk'] #empty-request-panel,
+  [data-skin='cyberpunk'] #empty-response-panel
+)::before,
+:is(
+  [data-skin='cyberpunk'] #sidebar-panel,
+  [data-skin='cyberpunk'] #tab-bar,
+  [data-skin='cyberpunk'] #request-panel,
+  [data-skin='cyberpunk'] #response-panel,
+  [data-skin='cyberpunk'] #empty-request-panel,
+  [data-skin='cyberpunk'] #empty-response-panel
+)::after {
+  content: '';
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+}
+:is(
+  [data-skin='cyberpunk'] #sidebar-panel,
+  [data-skin='cyberpunk'] #tab-bar,
+  [data-skin='cyberpunk'] #request-panel,
+  [data-skin='cyberpunk'] #response-panel,
+  [data-skin='cyberpunk'] #empty-request-panel,
+  [data-skin='cyberpunk'] #empty-response-panel
+)::before {
+  top: -1px;
+  left: -1px;
+  border-top: 2px solid #f05a5a;
+  border-left: 2px solid #f05a5a;
+}
+:is(
+  [data-skin='cyberpunk'] #sidebar-panel,
+  [data-skin='cyberpunk'] #tab-bar,
+  [data-skin='cyberpunk'] #request-panel,
+  [data-skin='cyberpunk'] #response-panel,
+  [data-skin='cyberpunk'] #empty-request-panel,
+  [data-skin='cyberpunk'] #empty-response-panel
+)::after {
+  bottom: -1px;
+  right: -1px;
+  border-bottom: 2px solid #f05a5a;
+  border-right: 2px solid #f05a5a;
 }
 
 /* Fase 3: paleta e fundo animado — reaproveita a paleta/SVG do tema
@@ -89,29 +138,17 @@ html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
   background-color: transparent;
 }
 
-/* Fase 4: toques decorativos (código de barras + marcas de régua) via
-   ::after — nenhum DOM novo, só um pseudo-elemento por cima do painel já
-   existente. position:relative é necessário pra ancorar esses
-   pseudo-elementos (nem o Tailwind nem o react-resizable-panels já
-   setam isso nesses painéis, então não compete com nada). pointer-events:
-   none garante que são só visuais, nunca atrapalham clique/scroll. */
-:is(
-  [data-skin='cyberpunk'] #sidebar-panel,
-  [data-skin='cyberpunk'] #tab-bar
-) {
-  position: relative;
-}
+/* Fase 4: toques decorativos (código de barras + marcas de régua), via
+   background-image no próprio painel — não em ::before/::after, porque a
+   Fase 6 (reticle corners) já usa os dois únicos pseudo-elementos
+   disponíveis em cada painel. background-image some por cima do
+   background-color (bg-pm-bg do Tailwind) sem conflito, sem !important:
+   nada mais no app seta background-image nesses elementos. */
 
 /* Código de barras: etiqueta de identificação no canto superior direito
    da sidebar, tipo cyberdeck — barras de larguras irregulares via
    repeating-linear-gradient, sem imagem externa. */
-[data-skin='cyberpunk'] #sidebar-panel::after {
-  content: '';
-  position: absolute;
-  top: 4px;
-  right: 6px;
-  width: 46px;
-  height: 10px;
+[data-skin='cyberpunk'] #sidebar-panel {
   background-image: repeating-linear-gradient(
     90deg,
     rgba(240, 90, 90, 0.55) 0px, rgba(240, 90, 90, 0.55) 1px,
@@ -121,28 +158,22 @@ html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
     rgba(240, 90, 90, 0.55) 5px, rgba(240, 90, 90, 0.55) 6px,
     transparent 6px, transparent 8px
   );
+  background-repeat: no-repeat;
+  background-position: top 4px right 6px;
   background-size: 8px 10px;
-  opacity: 0.7;
-  pointer-events: none;
 }
 
 /* Marcas de régua: tira fina de traços na borda de baixo da barra de
-   abas, tipo escala métrica — reforça o visual de instrumento técnico.
-   A régua é naturalmente cortada no canto chanfrado inferior esquerdo
-   (Fase 2), como num painel de verdade. */
-[data-skin='cyberpunk'] #tab-bar::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 4px;
+   abas, tipo escala métrica — reforça o visual de instrumento técnico. */
+[data-skin='cyberpunk'] #tab-bar {
   background-image: repeating-linear-gradient(
     90deg,
     rgba(240, 90, 90, 0.4) 0px, rgba(240, 90, 90, 0.4) 1px,
     transparent 1px, transparent 10px
   );
-  pointer-events: none;
+  background-repeat: no-repeat;
+  background-position: bottom left;
+  background-size: 100% 4px;
 }
 
 /* Fase 5: console NETLOG retrátil (decorativo — não loga nada real, só
@@ -211,4 +242,36 @@ html[data-skin='cyberpunk'] header[data-tauri-drag-region] {
 @keyframes cyberpunk-compass-spin {
   from { transform: rotate(0deg); }
   to   { transform: rotate(360deg); }
+}
+
+/* Fase 6: régua vertical na borda esquerda da janela (igual ao mockup de
+   referência) — tiras de tick marks + números girados na vertical.
+   top:36px deixa a barra de título (com seus botões/ícones) livre;
+   pointer-events:none garante que não atrapalha nada por baixo mesmo se
+   visualmente encostar no painel da sidebar. */
+[data-skin='cyberpunk'] #cyberpunk-left-ruler {
+  position: fixed;
+  left: 0;
+  top: 36px;
+  bottom: 0;
+  width: 14px;
+  z-index: 40;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 0;
+  background-image:
+    repeating-linear-gradient(to bottom, rgba(240, 90, 90, 0.5) 0px, rgba(240, 90, 90, 0.5) 1px, transparent 1px, transparent 8px),
+    repeating-linear-gradient(to bottom, rgba(255, 110, 110, 0.8) 0px, rgba(255, 110, 110, 0.8) 2px, transparent 2px, transparent 40px);
+  background-repeat: no-repeat;
+  background-position: left center, left center;
+  background-size: 4px 100%, 10px 100%;
+  font-size: 8px;
+  color: rgba(240, 90, 90, 0.6);
+}
+[data-skin='cyberpunk'] #cyberpunk-left-ruler span {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
 }

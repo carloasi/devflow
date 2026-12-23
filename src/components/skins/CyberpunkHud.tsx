@@ -39,6 +39,17 @@ export function CyberpunkHud() {
   if (skinId !== 'cyberpunk') return null
 
   return (
+    <>
+      {/* Fase 6: régua vertical na borda esquerda da janela, igual ao
+          mockup de referência — puramente decorativa. */}
+      <div id="cyberpunk-left-ruler" aria-hidden="true">
+        <span>00</span>
+        <span>25</span>
+        <span>50</span>
+        <span>75</span>
+        <span>99</span>
+      </div>
+
     <div id="cyberpunk-hud" data-open={open}>
       <button
         type="button"
@@ -65,5 +76,6 @@ export function CyberpunkHud() {
         <text x="20" y="8.5" fontSize="4.5" textAnchor="middle" fill="currentColor">N</text>
       </svg>
     </div>
+    </>
   )
 }
