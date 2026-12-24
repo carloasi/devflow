@@ -725,6 +725,22 @@ export const THEMES: ThemeDefinition[] = [
       accentSecondary: '#e58fa6',
     },
   },
+  {
+    id: 'zen',
+    name: 'Zen',
+    mode: 'dark',
+    implemented: true,
+    motion: 'subtle',
+    preview: {
+      windowBg: '#111715',
+      titleBarBg: '#151c19',
+      contentBg: '#111715',
+      textBar: '#33433c',
+      inputBorder: '#33433c',
+      accent: '#9cc5a5',
+      accentSecondary: '#e0c08a',
+    },
+  },
 ];
 
 export const DEFAULT_THEME_ID = 'dark';

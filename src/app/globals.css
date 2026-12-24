@@ -682,6 +682,22 @@
   --color-pm-surface: #261e2b;
 }
 
+/* Zen — jardim de areia ao luar: pedras, linhas de rastelo e morros na névoa. */
+[data-theme='zen'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #111715;
+  --color-pm-sidebar: #151c19;
+  --color-pm-border: #33433c;
+  --color-pm-accent: #9cc5a5;
+  --color-pm-accent-2: #e0c08a;
+  --color-pm-text: #e9efe9;
+  --color-pm-text-muted: #8a9b92;
+  --color-pm-text-secondary: #bccac1;
+  --color-pm-hover: #1a2320;
+  --color-pm-row-active: #25322d;
+  --color-pm-surface: #18201d;
+}
+
 /* Reset para o Tauri */
 html, body, #__next {
   height: 100%;
@@ -709,7 +725,7 @@ html, body, #__next {
    pedaço da outra. No "Imagem de fundo" a arte vai em #skin-theme-fx.
    Só opacity/transform são animados, e com steps(): animar
    background-position repintava a janela inteira a cada quadro. */
-html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'], [data-theme='cyberpunk'], [data-theme='arasaka'], [data-theme='aurora'], [data-theme='nebula'], [data-theme='synthwave'], [data-theme='matrix'], [data-theme='hologram'], [data-theme='orbital'], [data-theme='warp'], [data-theme='radar'], [data-theme='neon-rain'], [data-theme='reactor'], [data-theme='snowfall'], [data-theme='sakura'], [data-theme='autumn'], [data-theme='fireflies'], [data-theme='megacity'], [data-theme='gamer'], [data-theme='lofi']) {
+html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'], [data-theme='cyberpunk'], [data-theme='arasaka'], [data-theme='aurora'], [data-theme='nebula'], [data-theme='synthwave'], [data-theme='matrix'], [data-theme='hologram'], [data-theme='orbital'], [data-theme='warp'], [data-theme='radar'], [data-theme='neon-rain'], [data-theme='reactor'], [data-theme='snowfall'], [data-theme='sakura'], [data-theme='autumn'], [data-theme='fireflies'], [data-theme='megacity'], [data-theme='gamer'], [data-theme='lofi'], [data-theme='zen']) {
   :where(&) {
     --theme-veil: 86%;
     --theme-header: color-mix(in srgb, var(--color-pm-bg) 62%, transparent);
@@ -965,6 +981,15 @@ html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'],
   --theme-fx: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='600'%3E%3Cpath d='M12 257l-7 14M25 491l-7.5 15M159 269l-8 16M92 128l-10 20M52 219l-9 18M247 221l-5 10M74 420l-9 18M169 275l-6.5 13M99 455l-4.5 9M67 330l-10 20M16 221l-11 22M160 59l-9 18M284 185l-11.5 23M17 410l-10.5 21M282 166l-6 12M239 541l-10 20M296 457l-7.5 15M84 352l-4.5 9M282 475l-7 14M260 5l-9.5 19M282 315l-9.5 19M157 487l-8 16M275 569l-7.5 15M242 291l-6 12M26 33l-10.5 21M43 203l-8.5 17M119 271l-5.5 11M120 103l-9 18M168 528l-5 10M290 567l-10.5 21M173 213l-11 22M195 288l-7 14M163 149l-11.5 23M174 519l-5.5 11M57 548l-9.5 19M94 472l-7 14M262 278l-8.5 17M78 61l-10.5 21M260 153l-10 20M109 492l-8 16M12 16l-4.5 9M170 171l-10.5 21M102 366l-12 24M152 432l-6 12M198 284l-6.5 13M87 285l-9 18' fill='none' stroke='%23ffe9dc' stroke-opacity='.4' stroke-width='1.1' stroke-linecap='round'/%3E%3C/svg%3E");
   --theme-fx-inset: -600px -300px 0 0;
   --theme-fx-anim: theme-rain 4s steps(80) infinite;
+}
+
+/* Zen: só a névoa anda, 960 px (um ladrilho) em dois minutos. */
+[data-theme='zen'] {
+  --theme-veil: 78%;
+  --theme-art: url('/themes/zen.svg') 50% 100% / cover no-repeat;
+  --theme-fx: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='960' height='900'%3E%3Cfilter id='b' x='-40%25' y='-200%25' width='180%25' height='500%25'%3E%3CfeGaussianBlur stdDeviation='14 8'/%3E%3C/filter%3E%3Cg fill='%23dfe9dc' filter='url(%23b)'%3E%3Cellipse cx='200' cy='470' rx='170' ry='16' fill-opacity='0.5'/%3E%3Cellipse cx='640' cy='520' rx='240' ry='20' fill-opacity='0.45'/%3E%3Cellipse cx='420' cy='585' rx='200' ry='14' fill-opacity='0.5'/%3E%3Cellipse cx='800' cy='610' rx='130' ry='12' fill-opacity='0.4'/%3E%3C/g%3E%3C/svg%3E") 0 100% / 960px 100% repeat-x;
+  --theme-fx-inset: 0 0 0 -960px;
+  --theme-fx-anim: theme-run 120s steps(1200) infinite;
 }
 
 [data-theme='fireflies'] {
