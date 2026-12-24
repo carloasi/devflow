@@ -9,6 +9,7 @@ import {
 } from '@/lib/environmentDiff';
 import type { NodeHashes } from '@/lib/syncBase';
 import { isSessionToken, withoutSessionTokens } from '@/lib/jwt';
+import { isLikelySecretValue, maskValue, maskValueAgainst } from '@/lib/secretScan';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Merge dos ENVIRONMENTS no push, variável a variável.
@@ -224,10 +225,26 @@ export interface EnvRebaseResult {
   values: Record<string, { local?: string; remote?: string }>;
 }
 
-/** O conteúdo de um environment como texto, pro diff de um environment inteiro. */
-function envAsText(env: Environment | undefined): string | undefined {
-  if (!env) return undefined;
-  return [...enabledByKey(env.values)].map(([key, v]) => `${key} = ${v.value ?? ''}`).join('\n');
+/**
+ * Os dois valores de uma variável como a Central os mostra: variável secret, ou
+ * com nome e valor de credencial, sai mascarada.
+ */
+function shownValues(mine: EnvironmentValue | undefined, theirs: EnvironmentValue | undefined) {
+  const secret = [mine, theirs].some(v => v && (variableType(v) === 'secret' || isLikelySecretValue(v.key, v.value)));
+  if (!secret) return { local: mine?.value, remote: theirs?.value };
+  return {
+    local: mine && maskValue(mine.value ?? ''),
+    remote: theirs && maskValueAgainst(theirs.value ?? '', mine ? [mine.value ?? ''] : []),
+  };
+}
+
+/** O conteúdo de um environment nos dois lados como texto, pro diff de um environment inteiro. */
+function envsAsText(mine: Environment | undefined, theirs: Environment | undefined) {
+  const here = enabledByKey(mine?.values);
+  const there = enabledByKey(theirs?.values);
+  const text = (values: Map<string, EnvironmentValue>, side: 'local' | 'remote') =>
+    [...values.keys()].map(key => `${key} = ${shownValues(here.get(key), there.get(key))[side] ?? ''}`).join('\n');
+  return { local: mine && text(here, 'local'), remote: theirs && text(there, 'remote') };
 }
 
 /**
@@ -278,7 +295,8 @@ export function withNamesAndDisabled(
       const incoming = (theirsOff.get(key) ?? []).map(v => ({ ...v, id: crypto.randomUUID() }));
       values.splice(at < 0 ? values.length : at, 0, ...incoming);
       next = { ...next, values };
-      came(`${mine.name} › ${key}`, mineOff.get(key)?.[0].value, theirsOff.get(key)?.[0].value);
+      const shown = shownValues(mineOff.get(key)?.[0], theirsOff.get(key)?.[0]);
+      came(`${mine.name} › ${key}`, shown.local, shown.remote);
     }
     if (next !== current) changed.set(mine.id, next);
   }
@@ -478,15 +496,12 @@ function mergeVariables(
     const pair = pairs.get(node.rootId);
     if (node.kind === 'variable') {
       const key = node.path[node.path.length - 1];
-      values[label(node)] = {
-        local: pair?.local ? enabledByKey(withoutSessionTokens([pair.local])[0].values).get(key)?.value : undefined,
-        remote: pair?.remote ? enabledByKey(pair.remote.values).get(key)?.value : undefined,
-      };
+      values[label(node)] = shownValues(
+        pair?.local && enabledByKey(withoutSessionTokens([pair.local])[0].values).get(key),
+        pair?.remote && enabledByKey(pair.remote.values).get(key)
+      );
     } else {
-      values[label(node)] = {
-        local: envAsText(pair?.local ? withoutSessionTokens([pair.local])[0] : undefined),
-        remote: envAsText(pair?.remote),
-      };
+      values[label(node)] = envsAsText(pair?.local && withoutSessionTokens([pair.local])[0], pair?.remote);
     }
   }
   return {

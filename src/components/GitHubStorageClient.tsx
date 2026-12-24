@@ -5,14 +5,13 @@ import { createPortal } from "react-dom";
 import { saveSecret, getSecret, deleteSecret } from '@/lib/secureStorage'
 import { AlertTriangle, ArrowDown, ArrowUp, Check, FolderGit2 } from "lucide-react";
 import { useSyncDiffStrings } from "@/lib/i18n/syncDiffStrings";
-import { isCapturingSyncStatus, openSyncCenter, reportSyncStatus, setRemoteBehind, throwIfSyncCancelled, useKnownConflicts } from "@/lib/sync/syncCenterStore";
+import { isCapturingSyncStatus, openSyncCenter, reportSyncStatus, setRemoteBehind, useKnownConflicts } from "@/lib/sync/syncCenterStore";
 import { storeGet, storeSet } from "@/lib/tauriStore";
 import { clickLandsInside } from "@/lib/clickOutside";
 import { toast } from "sonner";
 import { withoutSessionTokens } from "@/lib/jwt";
 import { RemoteChangeToast, type RemoteCommitInfo } from "@/components/SyncDiff/RemoteChangeToast";
 import type { RemoteChangePreview } from "@/lib/sync/remoteChangeAlert";
-import { loadWorkspaceLocalData, loadWorkspaceMarkers } from "@/storage/localSyncStore";
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import type { Environment } from '@/app/types/Environment';
 import type { PushScope } from "@/lib/sync/pushPipeline";
@@ -20,7 +19,6 @@ import { syncedPathsToForget } from "@/lib/sync/workspaceSyncState";
 import { firstRealChange, WHO_CHANGED_MAX_READS } from "@/lib/sync/whoChanged";
 import { listWorkspaces } from "@/storage/workspaceStore";
 import { acquireSyncLock, acquireSyncLockQueued, holdsSyncLock, releaseSyncLock, SYNC_BUSY_MESSAGE, syncLockHolder, syncWaitMessage } from "@/lib/sync/syncLock";
-import { stripStarredFlags } from "@/components/collection-tree/utils/tree.utils";
 import { clearDerivedKeyCache, MissingPassphraseError } from "@/lib/syncCrypto";
 import type { FileChange } from "@/lib/commitDiff";
 import { CommitChangesView } from "@/components/CommitChangesView";
@@ -42,10 +40,11 @@ import { isPendingEmpty, readPendingPush, type PendingPush } from "@/storage/pen
 import { DevFlowBusyCard, DevFlowSpinner } from "@/components/helper/DevFlowLoader";
 import {
   clearContentCache,
-  GitHubConflictError,
   GitHubRateLimitError,
   GitHubStorageClient,
   forgetSupersededWrites,
+  recentWriteOf,
+  settledInPool,
   RECENT_WRITE_MS,
   recentWrites,
   type CommitInfo,
@@ -57,9 +56,6 @@ import {
   subscribeRateLimit,
   type RateLimitInfo,
 } from "@/lib/sync/githubStorage";
-// Os erros e o commit do histórico continuam saindo daqui pra quem já importava.
-export { GitHubConflictError, GitHubRateLimitError };
-export type { CommitInfo };
 import {
   buildPushPlan,
   collectionFilePath,
@@ -74,17 +70,6 @@ import {
   renamedStalePaths,
   rootIdOf,
 } from "@/lib/sync/pushPlan";
-
-
-// HTTP 401 do GitHub = token ausente/inválido/expirado (403 é permissão —
-// não confundir). Usado pra trocar a mensagem genérica "HTTP 401" por um
-// aviso acionável, e pra disparar um toast global (ver showStatus) já que
-// pushes silenciosos (Ctrl+S) podem falhar com o painel de sync fechado,
-// onde a mensagem de status normal (dentro do popover) nunca seria vista.
-function isAuthError(e: any): boolean {
-  const msg = e?.message ?? "";
-  return /HTTP 401\b/.test(msg);
-}
 
 const SettingsIcon = () => (
   <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
@@ -235,18 +220,13 @@ interface GitHubSyncProps {
   workspace: string; // path local do workspace (ex: "MeuWorkspace"), dono é o AppLayout
   currentCollections: any;
   currentEnvironments: any;
-  // Devolve Promise porque persiste em disco: quem chama TEM que esperar.
-  // O catalogo de marcadores e lido logo depois, do que acabou de ser
-  // gravado — sem o await ele leria a arvore anterior ao pull.
-  onPullCollections: (data: any) => void | Promise<void>;
-  onPullEnvironments: (data: any[]) => void;
   onImportWorkspace: (name: string) => void | Promise<void>;
   onSyncStatusChange?: (isSynced: boolean) => void; // ✅ novo
   // Pull "todos os workspaces": pra cada workspace remoto encontrado em
   // Postman/*, o GitHubSync baixa os arquivos e entrega aqui já
   // descriptografados — quem persiste em disco (criando o workspace local
   // se precisar) é o AppLayout.
-  onPullWorkspaceData?: (
+  onPullWorkspaceData: (
     workspaceName: string,
     rawCollections: any[],
     rawEnvironments: any[],
@@ -261,8 +241,6 @@ interface GitHubSyncProps {
   hasPendingPush?: boolean;
   // O que está esperando push no workspace ATUAL — pro contador "↑ N to push".
   pendingPushSummary?: PendingPush;
-  // Catalogo de marcadores do workspace ativo — sobe junto no push.
-  currentMarkers?: Marker[];
   // Catalogo que veio do repositorio. Quem funde com o local e o AppLayout
   // (ver mergeCatalogs): aqui so se sabe baixar.
   onPullMarkers?: (workspaceName: string, markers: Marker[]) => void | Promise<void>;
@@ -323,6 +301,10 @@ const GH_PASSPHRASE_KEY = 'gh_sync_passphrase'
 
 
 
+// Commits por página do histórico: o máximo que o GitHub devolve num pedido.
+export const COMMIT_PAGE_SIZE = 100;
+// O commit da troca de senha: mexe em todo arquivo sem mudar o conteúdo.
+export const PASSPHRASE_COMMIT_MESSAGE = "Change the sync passphrase";
 const WORKSPACES_ROOT = "Postman";
 
 /** "4,812 of 5,000 GitHub requests left · resets at 14:30" */
@@ -365,10 +347,14 @@ function withEnvironmentIds<T>(list: T[], path: string): T[] {
   );
 }
 
+const DOWNLOAD_CONCURRENCY = 8;
+
 async function downloadWorkspaceFilesData(
   storage: GitHubStorageClient,
   cPaths: string[],
   ePaths: string[],
+  // Versão de cada arquivo na listagem que deu os paths.
+  listed: FileShas,
   // SHA de commit opcional — quando informado, baixa a versão dos arquivos
   // naquele commit (histórico) em vez da versão atual da branch.
   ref?: string,
@@ -396,7 +382,7 @@ async function downloadWorkspaceFilesData(
   const collectionByPath = new Map<string, unknown[]>();
   const envByPath = new Map<string, unknown[]>();
 
-  const collectionSettled = await Promise.allSettled(cPaths.map((p) => storage.getFile(p, ref, { peek })));
+  const collectionSettled = await settledInPool(cPaths, (p) => storage.getFile(p, ref, { peek, sha: listed[p] }), DOWNLOAD_CONCURRENCY);
   collectionSettled.forEach((settled, i) => {
     if (settled.status === "rejected" || !settled.value || !settled.value.content) {
       failedPaths.push(cPaths[i]);
@@ -409,7 +395,7 @@ async function downloadWorkspaceFilesData(
     collectionByPath.set(cPaths[i], list);
   });
 
-  const envSettled = await Promise.allSettled(ePaths.map((p) => storage.getFile(p, ref, { peek })));
+  const envSettled = await settledInPool(ePaths, (p) => storage.getFile(p, ref, { peek, sha: listed[p] }), DOWNLOAD_CONCURRENCY);
 
   const errors = [...collectionSettled, ...envSettled].flatMap((s) => (s.status === "rejected" ? [s.reason] : []));
   // O limite por hora não é "arquivo ilegível": quem envia se agenda por ele.
@@ -519,10 +505,11 @@ function withRecentWrites(
 // arquivo de uma collection (histórico, versão sincronizada).
 const lastPeeked = new Map<string, FetchedVersions>();
 
-/** Arquivos e ids da última leitura, revisada ou de prévia — só pra localizar arquivos. */
+/** Arquivos e ids da leitura mais recente, revisada ou de prévia — só pra localizar arquivos. */
 function knownVersions(storage: GitHubStorageClient, workspaceName: string): FetchedVersions | undefined {
   const key = `${storage.repoKey}|${workspaceName}`;
-  return lastFetched.get(key) ?? lastPeeked.get(key);
+  // Uma leitura revisada apaga a prévia (rememberFetched): se há prévia, é mais nova.
+  return lastPeeked.get(key) ?? lastFetched.get(key);
 }
 
 // Commit mais recente por arquivo, guardado pelo sha do blob: enquanto o
@@ -548,7 +535,9 @@ function cachedRead(cache: Map<string, Promise<unknown | null>>, key: string, lo
 }
 
 function rememberFetched(storage: GitHubStorageClient, workspaceName: string, data: FetchedVersions) {
-  lastFetched.set(`${storage.repoKey}|${workspaceName}`, data);
+  const key = `${storage.repoKey}|${workspaceName}`;
+  lastFetched.set(key, data);
+  lastPeeked.delete(key);
 }
 
 /** Arquivo de environment do workspace? (O resto da listagem são collections.) */
@@ -661,10 +650,14 @@ export interface RemoteWorkspaceData {
 async function fetchRemoteMarkers(
   storage: GitHubStorageClient,
   remotePath: string,
-  ref?: string
+  ref: string | undefined,
+  // O da listagem. Sem ele o arquivo não existe lá: nem pergunta.
+  sha: string | undefined
 ): Promise<Marker[] | null> {
+  // Gravado daqui há pouco: a listagem pode ainda não mostrá-lo.
+  if (!sha && (ref || !recentWriteOf(storage.repoKey, markersFilePath(remotePath)))) return null;
   try {
-    return await fetchRemoteMarkersStrict(storage, remotePath, ref);
+    return await fetchRemoteMarkersStrict(storage, remotePath, ref, sha);
   } catch {
     return null;
   }
@@ -679,9 +672,10 @@ async function fetchRemoteMarkers(
 async function fetchRemoteMarkersStrict(
   storage: GitHubStorageClient,
   remotePath: string,
-  ref?: string
+  ref?: string,
+  sha?: string
 ): Promise<Marker[] | null> {
-  const file = await storage.getFile(markersFilePath(remotePath), ref);
+  const file = await storage.getFile(markersFilePath(remotePath), ref, { sha });
   if (!file) return null;
   let content = file.content;
   if (typeof content === "string") content = JSON.parse(content);
@@ -741,8 +735,8 @@ async function fetchRemoteWorkspace(
   const { collectionPaths, envPaths } = !ref && peek ? withRecentWrites(storage.repoKey, wsRemotePath, listed) : listed;
 
   const [{ collections, environments, failedPaths, failedReason, shas, idsByPath, superseded }, markers] = await Promise.all([
-    downloadWorkspaceFilesData(storage, collectionPaths, envPaths, ref, peek),
-    fetchRemoteMarkers(storage, wsRemotePath, ref),
+    downloadWorkspaceFilesData(storage, collectionPaths, envPaths, listed.shas, ref, peek),
+    fetchRemoteMarkers(storage, wsRemotePath, ref, listed.markersSha),
   ]);
 
   if (!ref && peek) lastPeeked.set(`${storage.repoKey}|${workspaceName}`, { wsRemotePath, shas, idsByPath, superseded });
@@ -792,8 +786,6 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
   workspace,
   currentCollections,
   currentEnvironments,
-  onPullCollections,
-  onPullEnvironments,
   onImportWorkspace,
   onSyncStatusChange, // ✅ novo
   onPullWorkspaceData, // ✅ novo — pull de todos os workspaces
@@ -804,7 +796,6 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
   onReviewSnapshot,
   onConflictPreview,
   onShowConflictHistory,
-  currentMarkers,
   onPullMarkers,
   onRemoteWorkspaceDeleted,
 }, ref) {
@@ -921,7 +912,8 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
     // aqui só se tira o que tiver sido escrito no texto.
     const finalMessage = (isAuth ? AUTH_ERROR_MESSAGE : message).replace(/^\s*(✓|✗|⚠️?|❌)\s*/u, "");
 
-    setStatus({ type, message: finalMessage });
+    const shown: SyncStatus = { type, message: finalMessage };
+    setStatus(shown);
     // A Central de Sincronização dispara push e pull com este painel
     // fechado: o que ele diria aqui volta no resultado da ação dela.
     if (type) reportSyncStatus(type, finalMessage);
@@ -935,7 +927,8 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
       });
     }
     if (type === "success" || type === "info") {
-      setTimeout(() => setStatus({ type: null, message: "" }), 5000);
+      // Só se ainda for esta: o timer apagava o erro que veio depois dela.
+      setTimeout(() => setStatus((now) => (now === shown ? { type: null, message: "" } : now)), 5000);
     }
 
     // Push silencioso (Ctrl+S) roda com o popover de sync fechado — sem
@@ -1080,6 +1073,42 @@ const verifyPassphrase = (value: string) => {
       showStatus("success", "Passphrase checked: it opens the files in this repository.");
     }
   });
+};
+
+// Troca da senha do time (GitHubStorageClient.changePassphrase): null = janela fechada.
+const [newPassphrase, setNewPassphrase] = useState<{ value: string; repeat: string } | null>(null);
+const [changingPassphrase, setChangingPassphrase] = useState(false);
+const changeTeamPassphrase = async (value: string) => {
+  const lock = acquireSyncLock("passphrase change");
+  if (!lock) {
+    showStatus("error", SYNC_BUSY_MESSAGE);
+    return;
+  }
+  setChangingPassphrase(true);
+  try {
+    const count = await client().changePassphrase(WORKSPACES_ROOT, value, PASSPHRASE_COMMIT_MESSAGE);
+    // Só depois do commit: antes, uma falha deixaria aqui uma senha que não abre nada.
+    try {
+      await savePassphrase(value);
+    } catch {
+      showStatus("error", "The passphrase was changed on GitHub, but it could not be saved on this computer. Type it in the Sync passphrase field.");
+      return;
+    }
+    const done = `Passphrase changed (${count} file(s) re-encrypted). Everyone else has to enter the new one to keep syncing.`;
+    showStatus("success", done);
+    // Clicar na janela fecha o painel, onde a mensagem apareceria.
+    if (!isOpenRef.current) toast.success(done, { duration: 10000 });
+    void resolveWorkspaceFiles({ quiet: true });
+  } catch (e) {
+    const reason = (e as Error)?.message ?? String(e);
+    // Uma conexão que cai no fim não diz se o commit entrou.
+    const doubt = /nothing was changed/i.test(reason) ? "" : " If the current passphrase no longer opens the files, enter the new one.";
+    showStatus("error", `Could not change the passphrase: ${reason}${doubt}`);
+  } finally {
+    releaseSyncLock(lock);
+    setChangingPassphrase(false);
+    setNewPassphrase(null);
+  }
 };
 
 // "Check setup": token, repositório, branch, senha e limite numa conferida só.
@@ -1271,7 +1300,9 @@ useEffect(() => {
     try {
       // O commit que mudou o CONTEÚDO (lib/sync/whoChanged): um push de outra
       // collection, por uma versão do app que regravava tudo, não conta.
-      const commits = await storage.listCommits(path, WHO_CHANGED_MAX_READS + 2);
+      // Sem o da troca de senha: os de antes dele já não abrem pra comparar, e
+      // todo arquivo apareceria como mudado por quem trocou a senha.
+      const commits = (await storage.listCommits(path, WHO_CHANGED_MAX_READS + 2)).filter((c) => c.message !== PASSPHRASE_COMMIT_MESSAGE);
       let incomplete = false;
       const read = async (sha: string) => {
         const content = await cachedRead(fileAtCommitCache, `${storage.repoKey}|${path}@${sha}`, () =>
@@ -1527,152 +1558,6 @@ useEffect(() => {
     [client, recordScopeAsSynced]
   );
 
-  const performPull = useCallback(
-    async (cPaths: string[], ePaths: string[]) => {
-      if (cPaths.length === 0 && ePaths.length === 0) {
-        showStatus("info", "Workspace empty on GitHub — nothing to download.");
-        return;
-      }
-
-      // Um sync por vez (lib/sync/syncLock), esperando a vez se preciso.
-      let waited = false;
-      const lock = await acquireSyncLockQueued("pull", {
-        onWait: (running) => {
-          waited = true;
-          showStatus("info", syncWaitMessage(running));
-        },
-      });
-      if (!lock) {
-        showStatus("error", SYNC_BUSY_MESSAGE);
-        return;
-      }
-      // Trocou de workspace enquanto esperava a vez: o que baixar daqui seria
-      // aplicado no que está aberto agora.
-      if (workspace !== workspaceRef.current) {
-        releaseSyncLock(lock);
-        showStatus("error", `Pull cancelled — "${workspace}" is no longer the open workspace.`);
-        return;
-      }
-      setLoading(true);
-      showStatus("info", `Downloading and decrypting files...`);
-      // Esperou (um push, por exemplo): a lista de arquivos de antes pode não
-      // ter o que ele acabou de criar — e o pull substitui a árvore daqui pelo
-      // que baixar, então uma collection recém-enviada sumiria daqui.
-      if (waited) {
-        try {
-          ({ collectionPaths: cPaths, envPaths: ePaths } = await client().resolveWorkspaceFilePaths(remotePath));
-        } catch (e) {
-          releaseSyncLock(lock);
-          setLoading(false);
-          showStatus("error", `✗ Pull failed: ${(e as Error)?.message ?? String(e)}`);
-          return;
-        }
-      }
-
-      // Cada path é baixado individualmente e com allSettled — assim, se UM
-      // arquivo falhar (rede, parse, arquivo grande, etc.) os outros ainda
-      // são baixados normalmente, e a gente avisa quais falharam em vez de
-      // descartar tudo em silêncio (era isso que fazia o Pull "esquecer"
-      // collections sem nenhum erro visível).
-      const failedPaths: string[] = [];
-      const pulledShas: FileShas = {};
-      let collectionsToApply: any[] = [];
-      // null = o workspace não tem environments lá: os daqui ficam como estão.
-      let environmentsToApply: any[] | null = null;
-
-      try {
-        const storage = client();
-
-        if (cPaths.length > 0) {
-          const collectionSettled = await Promise.allSettled(cPaths.map((p) => storage.getFile(p)));
-          const loadedCollections = collectionSettled
-            .map((settled, i) => {
-              if (settled.status === "rejected") {
-                console.error(`❌ Falha ao baixar ${cPaths[i]}:`, settled.reason);
-                failedPaths.push(cPaths[i]);
-                return null;
-              }
-              if (!settled.value || !settled.value.content) {
-                failedPaths.push(cPaths[i]);
-                return null;
-              }
-              if (settled.value.sha) pulledShas[cPaths[i]] = settled.value.sha;
-              return settled.value.content;
-            })
-            .filter((content) => content !== null)
-            .flat();
-
-          collectionsToApply = loadedCollections;
-        }
-
-        if (ePaths.length > 0) {
-          const envSettled = await Promise.allSettled(ePaths.map((p) => storage.getFile(p)));
-          const loadedEnvironments = envSettled
-            .map((settled, i) => {
-              if (settled.status === "rejected") {
-                console.error(`❌ Falha ao baixar ${ePaths[i]}:`, settled.reason);
-                failedPaths.push(ePaths[i]);
-                return null;
-              }
-              if (!settled.value || !settled.value.content) {
-                failedPaths.push(ePaths[i]);
-                return null;
-              }
-              if (settled.value.sha) pulledShas[ePaths[i]] = settled.value.sha;
-              let content = settled.value.content;
-              if (typeof content === "string") {
-                try { content = JSON.parse(content); } catch (e) {}
-              }
-              // Sem id, todos colapsavam numa chave só (ver withEnvironmentIds).
-              return withEnvironmentIds(Array.isArray(content) ? content : [content], ePaths[i]);
-            })
-            .filter((content) => content !== null)
-            .flat();
-
-          environmentsToApply = Array.from(
-            new Map(loadedEnvironments.map((env: any) => [env.id, env])).values()
-          );
-        }
-
-        // Tudo ou nada: aplicar com um arquivo faltando substituía o local
-        // SEM aquela collection (ou zerava os environments, quando todos
-        // falhavam) — o pull apagava o que não conseguiu ler.
-        if (failedPaths.length > 0) {
-          showStatus(
-            "error",
-            `Pull cancelled — ${failedPaths.length} file(s) could not be downloaded: ${failedPaths.map((p) => p.split("/").pop()).join(", ")}. Nothing was changed here.`
-          );
-          return;
-        }
-
-        if (collectionsToApply.length > 0) await onPullCollections(collectionsToApply);
-
-        // O catálogo vem junto com as collections, não depois: os ids de
-        // marcador que acabaram de chegar nos nós precisam existir no
-        // catálogo, senão viram marca invisível até o próximo pull.
-        if (onPullMarkers) {
-          const remoteMarkers = await fetchRemoteMarkers(storage, remotePath);
-          if (remoteMarkers) await onPullMarkers(workspace, remoteMarkers);
-        }
-
-        if (environmentsToApply) onPullEnvironments(environmentsToApply);
-
-        await recordPulledWorkspace(storage, remotePath, pulledShas);
-        showStatus("success", "Data updated and decrypted.");
-      } catch (e: any) {
-        console.error("❌ Erro durante o performPull:", e);
-        showStatus("error", `✗ Pull failed: ${e.message}`);
-      } finally {
-        releaseSyncLock(lock);
-        setLoading(false);
-      }
-    },
-    // remotePath e workspace também: sem eles, depois de trocar de workspace o
-    // Pull gravava os shas filtrando pelo workspace ANTERIOR (zerando o
-    // "sincronizado" dele e sem registrar o novo) e mesclava o catálogo dele.
-    [client, onPullCollections, onPullEnvironments, onPullMarkers, remotePath, workspace]
-  );
-
   const [pendingDelete, setPendingDelete] = useState<{ paths: string[] } | null>(null);
   const deleteConfirmResolveRef = useRef<((confirmed: boolean) => void) | null>(null);
 
@@ -1701,6 +1586,10 @@ useEffect(() => {
   const [commitList, setCommitList] = useState<CommitInfo[]>([]);
   const [commitsLoading, setCommitsLoading] = useState(false);
   const [commitsError, setCommitsError] = useState<string | null>(null);
+  // Última página lida, e se há outra (a última veio cheia).
+  const [commitPage, setCommitPage] = useState(1);
+  const [hasMoreCommits, setHasMoreCommits] = useState(false);
+  const [loadingMoreCommits, setLoadingMoreCommits] = useState(false);
   // Filtra a lista por texto da mensagem ou nome do autor — útil assim que o
   // histórico de um workspace cresce além de uma telinha.
   const [commitFilter, setCommitFilter] = useState('');
@@ -1734,6 +1623,14 @@ useEffect(() => {
   // que chega depois, não pode cair na de outro workspace.
   const historySeqRef = useRef(0);
 
+  // A primeira página (ou nenhuma), no lugar do que estava na lista.
+  const showFirstCommits = useCallback((commits: CommitInfo[]) => {
+    setCommitList(commits);
+    setCommitPage(1);
+    setHasMoreCommits(commits.length === COMMIT_PAGE_SIZE);
+    setLoadingMoreCommits(false);
+  }, []);
+
   // Abre a janela de histórico e busca os commits daquele workspace.
   const openCommitHistory = useCallback((workspaceName: string) => {
     const seq = ++historySeqRef.current;
@@ -1741,7 +1638,7 @@ useEffect(() => {
     setSelectedCommitSha(null);
     setCommitChanges({});
     setCommitsError(null);
-    setCommitList([]);
+    showFirstCommits([]);
     setCommitFilter('');
 
     if (!isConfigValid) {
@@ -1752,10 +1649,10 @@ useEffect(() => {
 
     setCommitsLoading(true);
     client()
-      .listCommits(`${WORKSPACES_ROOT}/${workspaceName}`)
+      .listCommits(`${WORKSPACES_ROOT}/${workspaceName}`, COMMIT_PAGE_SIZE)
       .then((commits) => {
         if (seq !== historySeqRef.current) return;
-        setCommitList(commits);
+        showFirstCommits(commits);
         if (commits.length === 0) {
           setCommitsError(`No commits found for "${workspaceName}" on GitHub.`);
         }
@@ -1767,7 +1664,26 @@ useEffect(() => {
       .finally(() => {
         if (seq === historySeqRef.current) setCommitsLoading(false);
       });
-  }, [isConfigValid, client]);
+  }, [isConfigValid, client, showFirstCommits]);
+
+  // "Load older commits": a página seguinte, no fim da lista.
+  const loadMoreCommits = useCallback(async () => {
+    const seq = historySeqRef.current;
+    setLoadingMoreCommits(true);
+    try {
+      const older = await client().listCommits(`${WORKSPACES_ROOT}/${commitHistoryWorkspace}`, COMMIT_PAGE_SIZE, commitPage + 1);
+      if (seq !== historySeqRef.current) return;
+      // Um envio no meio empurra as páginas: o último de antes volta nesta.
+      setCommitList((prev) => [...prev, ...older.filter((c) => !prev.some((p) => p.sha === c.sha))]);
+      setCommitPage(commitPage + 1);
+      setHasMoreCommits(older.length === COMMIT_PAGE_SIZE);
+    } catch (e) {
+      if (seq === historySeqRef.current) showStatus("error", `Could not load older commits: ${(e as Error)?.message ?? String(e)}`);
+    } finally {
+      if (seq === historySeqRef.current) setLoadingMoreCommits(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- showStatus é refeito a cada render
+  }, [client, commitHistoryWorkspace, commitPage]);
 
   // Seleciona um commit e calcula o que ele mudou (uma vez por SHA).
   const selectCommit = useCallback((sha: string) => {
@@ -1835,8 +1751,7 @@ useEffect(() => {
     try {
       const storage = client();
       const wsRemotePath = `${WORKSPACES_ROOT}/${workspaceName}`;
-      const { collectionPaths: cPaths, envPaths: ePaths } =
-        await storage.resolveWorkspaceFilePaths(wsRemotePath, sha);
+      const { collectionPaths: cPaths, envPaths: ePaths, shas: listed } = await storage.workspaceListing(wsRemotePath, sha);
 
       if (cPaths.length === 0 && ePaths.length === 0) {
         showStatus("info", `No files for "${workspaceName}" in commit ${sha.slice(0, 7)}.`);
@@ -1844,7 +1759,7 @@ useEffect(() => {
       }
 
       const { collections, environments, failedPaths, failedReason } =
-        await downloadWorkspaceFilesData(storage, cPaths, ePaths, sha);
+        await downloadWorkspaceFilesData(storage, cPaths, ePaths, listed, sha);
 
       // Workspace aberto: revisão em vez de substituir tudo. Nada é marcado
       // como sincronizado — o que voltar vira pendência de push.
@@ -1870,7 +1785,7 @@ useEffect(() => {
         return;
       }
 
-      await onPullWorkspaceData?.(workspaceName, collections, environments, { fromCommit: true });
+      await onPullWorkspaceData(workspaceName, collections, environments, { fromCommit: true });
       // Nada é marcado como sincronizado (como no workspace aberto, acima): o
       // que não existia naquele commit saía do registro, e o push seguinte já
       // não sabia que tinha sido apagado aqui — ficava no GitHub e voltava.
@@ -1946,9 +1861,11 @@ useEffect(() => {
       // A nova lista já traz o commit de revert no topo. Numa chamada à
       // parte, pra uma falha aqui (ex. rate limit) não virar "Revert
       // failed" por cima do sucesso que acabou de ser mostrado acima.
+      // Uma página antiga ainda chegando não cai na lista nova.
+      historySeqRef.current++;
       setCommitsLoading(true);
       try {
-        setCommitList(await client().listCommits(`${WORKSPACES_ROOT}/${workspaceName}`));
+        showFirstCommits(await client().listCommits(`${WORKSPACES_ROOT}/${workspaceName}`, COMMIT_PAGE_SIZE));
       } catch (e: any) {
         console.error(`❌ Erro ao recarregar commits de "${workspaceName}" após revert:`, e);
         showStatus("error", `Reverted, but the commit list couldn't be refreshed: ${e.message}`);
@@ -2071,6 +1988,19 @@ useEffect(() => {
         ({ markers, collections, plan } = await prepare());
       }
       if (!result.ok) return { status: "conflict", paths: result.conflicts };
+
+      // Apagado aqui e também lá: já não está na listagem, então não entra nas
+      // exclusões, e sem isto continuava contando como "removido no GitHub".
+      if (input.allLocal || scope.kind === "workspace") {
+        const alive = new Set([
+          ...existing.collectionPaths,
+          ...existing.envPaths,
+          ...allLocal.collections.map((c) => collectionFilePath(wsRemotePath, c)),
+          ...allLocal.environments.map((e) => environmentFilePath(wsRemotePath, e)),
+        ]);
+        const gone = Object.keys(await loadSyncedShas(storage.repoKey)).filter((path) => isTrackedPath(wsRemotePath, path) && !alive.has(path));
+        if (gone.length > 0) await recordSyncedShas(storage.repoKey, Object.fromEntries(gone.map((path) => [path, null])));
+      }
 
       // A base do catálogo: o que ficou igual dos dois lados (markerBaseAfterPush).
       if (markers) await recordSyncBase(input.workspaceName, markers.base, [MARKER_BASE_PREFIX]);
@@ -2233,36 +2163,11 @@ useEffect(() => {
     };
   }, [isOpen]);
 
-  async function handlePullEverything() {
-    if (!isConfigValid || !workspace) return;
-    // Lista de agora, não a que o painel guardou: um arquivo apagado lá desde
-    // então fazia o pull falhar (e um novo não vinha).
-    let paths: { collectionPaths: string[]; envPaths: string[] };
-    try {
-      paths = await client().resolveWorkspaceFilePaths(remotePath);
-    } catch (e: any) {
-      showStatus("error", `Pull failed: ${e?.message ?? String(e)}`);
-      return;
-    }
-    if (paths.collectionPaths.length === 0 && paths.envPaths.length === 0) {
-      showStatus("error", `No file found in the remote workspace.`);
-      return;
-    }
-    setCollectionPaths(paths.collectionPaths);
-    setEnvPaths(paths.envPaths);
-    await performPull(paths.collectionPaths, paths.envPaths);
-  }
-
   // Pull de TODOS os workspaces encontrados em Postman/* no repositório —
   // não só o workspace selecionado no momento. Cada workspace remoto vira
   // (ou atualiza) um workspace local, via onPullWorkspaceData.
   async function handlePullAllWorkspaces() {
     if (!isConfigValid) return;
-    if (!onPullWorkspaceData) {
-      // Sem esse callback, cai no comportamento antigo (só o workspace atual).
-      await handlePullEverything();
-      return;
-    }
 
     // Um sync por vez (lib/sync/syncLock), esperando a vez se preciso.
     const lock = await acquireSyncLockQueued("pull", {
@@ -2307,11 +2212,10 @@ useEffect(() => {
         showStatus("info", `Downloading workspace "${folder.name}" (${i + 1}/${folders.length})...`);
 
         try {
-          const { collectionPaths: cPaths, envPaths: ePaths } =
-            await storage.resolveWorkspaceFilePaths(folder.path);
+          const { collectionPaths: cPaths, envPaths: ePaths, shas: listed, markersSha } = await storage.workspaceListing(folder.path);
 
           const { collections, environments, failedPaths, shas } =
-            await downloadWorkspaceFilesData(storage, cPaths, ePaths);
+            await downloadWorkspaceFilesData(storage, cPaths, ePaths, listed);
 
           // Arquivo que não baixou ficaria de fora da substituição — a
           // collection sumiria daqui. Pula o workspace inteiro e avisa.
@@ -2324,7 +2228,7 @@ useEffect(() => {
           await recordPulledWorkspace(storage, folder.path, shas);
 
           if (onPullMarkers) {
-            const remoteMarkers = await fetchRemoteMarkers(storage, folder.path);
+            const remoteMarkers = await fetchRemoteMarkers(storage, folder.path, undefined, markersSha);
             if (remoteMarkers) await onPullMarkers(folder.name, remoteMarkers);
           }
 
@@ -2524,6 +2428,83 @@ useImperativeHandle(ref, () => ({
         </div>
       )}
 
+      {newPassphrase && (() => {
+        const value = newPassphrase.value.trim();
+        const problem =
+          value && value === passphrase ? "This is already the current passphrase."
+          : newPassphrase.repeat && value !== newPassphrase.repeat.trim() ? "The two do not match."
+          : null;
+        const ready = !!value && value === newPassphrase.repeat.trim() && !problem && !changingPassphrase;
+        const field = "w-full bg-pm-hover border border-pm-border text-pm-text px-2 py-1.5 rounded-md text-xs outline-none focus:border-[#007acc]";
+        return (
+          <div className="fixed inset-0 z-[10001] pointer-events-auto flex items-center justify-center bg-black/60 backdrop-blur-sm">
+            <ModalCard className="w-[420px]" onClose={changingPassphrase ? undefined : () => setNewPassphrase(null)} closeLabel="Cancel">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (ready) void changeTeamPassphrase(value);
+                }}
+              >
+                <div className="px-4 py-3 border-b border-pm-border text-[13px] font-semibold text-pm-text">
+                  Change the team&apos;s passphrase?
+                </div>
+                <div className="px-4 py-3 flex flex-col gap-2 text-[12px] text-pm-text-muted leading-relaxed">
+                  <p>
+                    Every workspace in {config.owner}/{config.repo} (branch {config.branch}) is re-encrypted with the new
+                    passphrase, in a single commit.
+                  </p>
+                  <input
+                    type="password"
+                    autoFocus
+                    autoComplete="new-password"
+                    aria-label="New passphrase"
+                    placeholder="New passphrase"
+                    className={field}
+                    value={newPassphrase.value}
+                    onChange={(e) => setNewPassphrase({ ...newPassphrase, value: e.target.value })}
+                  />
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    aria-label="Repeat the new passphrase"
+                    placeholder="Repeat the new passphrase"
+                    className={field}
+                    value={newPassphrase.repeat}
+                    onChange={(e) => setNewPassphrase({ ...newPassphrase, repeat: e.target.value })}
+                  />
+                  {problem && <p role="alert" className="text-[11px] text-rose-400">{problem}</p>}
+                  <ul className="list-disc pl-4 text-[11px] text-amber-400/90">
+                    <li>Everyone else has to enter the new passphrase. Until then they cannot pull or push.</li>
+                    <li>Other branches keep the old passphrase.</li>
+                    <li>
+                      Older commits also keep it: to open or restore one, enter the old passphrase again. Anyone who has it
+                      can still read them.
+                    </li>
+                  </ul>
+                </div>
+                <div className="flex gap-2 px-4 py-3 border-t border-pm-border bg-pm-hover/20">
+                  <button
+                    type="button"
+                    className="flex-1 h-[32px] rounded-md text-xs font-semibold cursor-pointer border border-pm-border bg-pm-hover text-pm-text hover:bg-pm-row-active transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    onClick={() => setNewPassphrase(null)}
+                    disabled={changingPassphrase}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 h-[32px] rounded-md text-xs font-semibold cursor-pointer border-none bg-[#007acc] text-white hover:bg-[#0b8ae6] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    disabled={!ready}
+                  >
+                    {changingPassphrase ? "Changing..." : "Change passphrase"}
+                  </button>
+                </div>
+              </form>
+            </ModalCard>
+          </div>
+        );
+      })()}
+
       {pendingDeleteWorkspace && (
         <div className="fixed inset-0 z-[10001] pointer-events-auto flex items-center justify-center bg-black/60 backdrop-blur-sm">
           <ModalCard className="w-[380px]" onClose={deletingWorkspace ? undefined : () => setPendingDeleteWorkspace(null)} closeLabel="Cancel">
@@ -2681,6 +2662,16 @@ useImperativeHandle(ref, () => ({
                       </button>
                     );
                   })}
+                  {hasMoreCommits && (
+                    <button
+                      type="button"
+                      onClick={() => void loadMoreCommits()}
+                      disabled={loadingMoreCommits || revertingCommit}
+                      className="px-2.5 py-2 rounded-lg text-[11.5px] text-pm-text-secondary hover:text-pm-text hover:bg-pm-hover transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      {loadingMoreCommits ? "Loading..." : "Load older commits"}
+                    </button>
+                  )}
                 </div>
               )}
               </div>
@@ -2937,7 +2928,9 @@ useImperativeHandle(ref, () => ({
                 </label>
                 <div className="relative flex items-center">
                   <input
-                    key={passphraseLoaded ? "loaded" : "loading"}
+                    // A senha na chave: trocada pela janela, o campo com a antiga a
+                    // gravaria de volta ao perder o foco.
+                    key={passphraseLoaded ? `loaded:${passphrase}` : "loading"}
                     type={showPassphrase ? "text" : "password"}
                     className="w-full bg-pm-hover border border-pm-border text-pm-text pr-8 pl-2 py-1.5 rounded-md text-xs outline-none focus:border-[#007acc] transition-colors disabled:opacity-60"
                     placeholder={passphraseLoaded ? "Required to encrypt what goes to GitHub" : "Loading..."}
@@ -2963,6 +2956,15 @@ useImperativeHandle(ref, () => ({
                   this repository — it is stored only on this computer, so there is
                   no way to recover it if lost.
                 </span>
+                <button
+                  type="button"
+                  className="self-start text-[10.5px] text-[#007acc] hover:underline cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:no-underline"
+                  disabled={!isConfigValid || !passphrase || changingPassphrase}
+                  title="Re-encrypt everything in the repository with a new passphrase"
+                  onClick={() => setNewPassphrase({ value: "", repeat: "" })}
+                >
+                  {changingPassphrase ? "Changing..." : "Change the team's passphrase…"}
+                </button>
               </div>
 
               <div className="grid grid-cols-2 gap-2">

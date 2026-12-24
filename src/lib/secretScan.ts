@@ -153,6 +153,16 @@ export function maskValue(value: string): string {
 }
 
 /**
+ * Máscara de um valor mostrado ao lado do outro: dois segredos diferentes podem
+ * ter a mesma máscara, e aí a mudança sumiria do diff.
+ */
+export function maskValueAgainst(value: string, others: string[]): string {
+  const masked = maskValue(value);
+  const hidesChange = !others.includes(value) && others.some(other => maskValue(other) === masked);
+  return hidesChange ? `${masked} (different)` : masked;
+}
+
+/**
  * O JWT já expirou?
  *
  * Decodifica só o payload — nada de validar assinatura, que exigiria a chave

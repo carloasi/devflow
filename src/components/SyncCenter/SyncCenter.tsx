@@ -846,21 +846,21 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
   // "Quem mexeu por último" é por collection (rootId), não por item — mas a
   // diferença lado a lado desenha um DiffDirection por item, e várias linhas
   // da mesma collection chamavam lastChangeOf de novo pra achar a mesma
-  // resposta. Guarda por rootId (dura só enquanto a Central está aberta —
-  // remonta com key={nonce} a cada abertura) e reaproveita entre a lista e
-  // o lado a lado.
-  const lastChangeCache = useRef(new Map<string, Promise<LastChange | null>>())
-  const cachedLastChangeOf = useCallback(
-    (rootId: string) => {
-      let pending = lastChangeCache.current.get(rootId)
+  // resposta. Guarda por rootId e reaproveita entre a lista e o lado a lado,
+  // até a próxima leitura do GitHub: ela pode trazer o commit de outra pessoa,
+  // e a função nova faz as linhas perguntarem de novo.
+  const cachedLastChangeOf = useMemo(() => {
+    void overview
+    const cache = new Map<string, Promise<LastChange | null>>()
+    return (rootId: string) => {
+      let pending = cache.get(rootId)
       if (!pending) {
         pending = lastChangeOf(rootId)
-        lastChangeCache.current.set(rootId, pending)
+        cache.set(rootId, pending)
       }
       return pending
-    },
-    [lastChangeOf]
-  )
+    }
+  }, [lastChangeOf, overview])
 
   // Cada leitura tem um número: só a última vale. Uma leitura cancelada (ou
   // ultrapassada por outra mais nova) termina sem mexer na lista.

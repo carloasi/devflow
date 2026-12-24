@@ -1,7 +1,7 @@
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { invoke } from "@tauri-apps/api/core";
 import { throwIfSyncCancelled } from "@/lib/sync/syncCenterStore";
-import { encryptData, decryptData } from "@/lib/syncCrypto";
+import { encryptData, decryptData, isV2, WrongPassphraseError } from "@/lib/syncCrypto";
 import { diffCollection, diffEnvironment, fileTitle, prettySides, type FileChange } from "@/lib/commitDiff";
 import { loadSyncedShas, recordSyncedShas, repoKeyOf, type FileShas } from "@/lib/remoteVersions";
 import { MARKERS_FILE } from "@/lib/sync/pushPlan";
@@ -177,7 +177,8 @@ export const requestTiming = {
 };
 
 // Última resposta de cada leitura com ETag: o corpo, pra devolver quando o
-// GitHub responder 304. Só em memória, e só as mais recentes.
+// GitHub responder 304. E a de cada blob, que nunca muda: essa volta daqui sem
+// pedido nenhum. Só em memória, e só as mais recentes.
 const ETAG_CACHE_MAX = 400;
 const etagCache = new Map<string, { etag: string; body: unknown; headers: [string, string][] }>();
 
@@ -308,8 +309,14 @@ export async function githubRequest(
   const method = (init.method ?? "GET").toUpperCase();
   const isRead = method === "GET";
   const cacheKey = `${init.headers.Authorization ?? ""}|${url}`;
+  const immutable = isRead && /\/git\/blobs\/[^/]+$/.test(url);
   for (let attempt = 1; ; attempt++) {
     const cached = isRead ? etagCache.get(cacheKey) : undefined;
+    if (cached && immutable) {
+      etagCache.delete(cacheKey);
+      etagCache.set(cacheKey, cached);
+      return cachedResponse(cached) as unknown as Response;
+    }
     const headers = cached ? { ...init.headers, "If-None-Match": cached.etag } : init.headers;
     let res: Response;
     try {
@@ -343,10 +350,10 @@ export async function githubRequest(
     }
 
     const etag = res.headers.get("ETag");
-    if (isRead && res.status === 200 && etag) {
+    if (isRead && res.status === 200 && (etag || immutable)) {
       const body = await res.json();
       const entries = typeof res.headers.entries === "function" ? ([...res.headers.entries()] as [string, string][]) : [];
-      const entry = { etag, body, headers: entries };
+      const entry = { etag: etag ?? "", body, headers: entries };
       etagCache.delete(cacheKey);
       etagCache.set(cacheKey, entry);
       while (etagCache.size > ETAG_CACHE_MAX) etagCache.delete(etagCache.keys().next().value as string);
@@ -488,11 +495,6 @@ export interface SyncCheck {
 const TREE_CACHE_MAX = 4;
 const treeBySha = new Map<string, TreeEntry[]>();
 
-/** Pros testes. */
-export function clearTreeCache() {
-  treeBySha.clear();
-}
-
 /** Uma entrada da árvore do repositório (git/trees). */
 export interface TreeEntry {
   path: string;
@@ -507,6 +509,25 @@ export function childrenOf(tree: TreeEntry[], dir: string): RepoItem[] {
     .filter((e) => e.path.startsWith(prefix) && e.path.length > prefix.length && !e.path.slice(prefix.length).includes("/"))
     .filter((e) => e.type === "blob" || e.type === "tree")
     .map((e) => ({ name: e.path.slice(prefix.length), path: e.path, type: e.type === "blob" ? "file" : "dir", sha: e.sha }));
+}
+
+/** Como Promise.allSettled(items.map(run)), poucos de cada vez: o GitHub recusa rajadas. */
+export async function settledInPool<T, R>(
+  items: T[],
+  run: (item: T) => Promise<R>,
+  concurrency: number
+): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (next < items.length) {
+        const at = next++;
+        [results[at]] = await Promise.allSettled([run(items[at])]);
+      }
+    })
+  );
+  return results;
 }
 
 export class GitHubStorageClient {
@@ -661,12 +682,13 @@ export class GitHubStorageClient {
   /**
    * Os arquivos de um workspace — collections na pasta dele, environments na
    * subpasta "environments" —, com o sha de cada um. Numa chamada só
-   * (repoTree); `exists` = a pasta do workspace existe lá.
+   * (repoTree); `exists` = a pasta do workspace existe lá, `markersSha` = o do
+   * catálogo de marcadores, se houver.
    */
   async workspaceListing(
     remotePathForWs: string,
     ref?: string
-  ): Promise<{ exists: boolean; collectionPaths: string[]; envPaths: string[]; shas: FileShas }> {
+  ): Promise<{ exists: boolean; collectionPaths: string[]; envPaths: string[]; shas: FileShas; markersSha?: string }> {
     // Strict: daqui saem as decisões de sync — falha não pode parecer "vazio".
     const tree = await this.repoTree(ref);
     const list = async (dir: string) => (tree ? childrenOf(tree, dir) : await this.listDirectoryStrict(dir, ref));
@@ -685,19 +707,8 @@ export class GitHubStorageClient {
       collectionPaths: collectionFiles.map((f) => f.path),
       envPaths: envFiles.map((f) => f.path),
       shas,
+      markersSha: rootFiles.find((f) => f.name === MARKERS_FILE)?.sha,
     };
-  }
-
-  // Mesma lógica usada por resolveWorkspaceFiles (arquivos de collection na
-  // raiz + arquivos de environment na subpasta "environments"), mas
-  // parametrizada por path — usada tanto pro workspace atual quanto pelo
-  // Pull de TODOS os workspaces do repositório.
-  // `ref` opcional: quando informado (um SHA de commit), lê o estado dos
-  // arquivos NAQUELE commit em vez do topo da branch — usado pelo histórico
-  // de commits do workspace ("baixar esta versão").
-  async resolveWorkspaceFilePaths(remotePathForWs: string, ref?: string): Promise<{ collectionPaths: string[]; envPaths: string[] }> {
-    const { collectionPaths, envPaths } = await this.workspaceListing(remotePathForWs, ref);
-    return { collectionPaths, envPaths };
   }
 
 // Lista recursivamente todos os arquivos (não diretórios) dentro de um path,
@@ -745,20 +756,6 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
     const data = await res.json();
     if (!Array.isArray(data)) throw new Error(`Unexpected answer while listing ${path || "/"} on GitHub`);
     return data as RepoItem[];
-  }
-
-  async listDirectory(path: string = "", ref?: string): Promise<RepoItem[]> {
-    const targetUrl = `${this.repoUrl(path)}?ref=${encodeURIComponent(ref || this.config.branch)}`;
-    try {
-      const res = await githubRequest(targetUrl, { method: "GET", headers: this.headers() });
-      if (res.status === 404) return [];
-      if (!res.ok) throw rateLimitErrorFrom(res) ?? new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      return Array.isArray(data) ? (data as RepoItem[]) : [];
-    } catch (err: any) {
-      console.log(`Erro ao listar ${path || "/"}: ${err.message}`);
-      return [];
-    }
   }
 
   // A API de Contents do GitHub só devolve o campo "content" inline pra
@@ -829,7 +826,9 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
   // `peek`: só olhar (prévias, avisos). Não conta como "visto": a versão
   // vista é a que a checagem do push compara, e uma prévia que a
   // atualizasse deixava passar por cima uma mudança que ninguém revisou.
-  async getFile(path: string, ref?: string, opts?: { peek?: boolean }): Promise<{ content: any; sha: string } | null> {
+  // `sha`: a versão que a listagem acabou de mostrar. Lida direto pelo blob,
+  // que fica guardado: enquanto o arquivo não muda, não custa pedido nenhum.
+  async getFile(path: string, ref?: string, opts?: { peek?: boolean; sha?: string }): Promise<{ content: any; sha: string } | null> {
     const targetUrl = `${this.repoUrl(path)}?ref=${encodeURIComponent(ref || this.config.branch)}`;
     const remember = !ref && !opts?.peek;
 
@@ -840,9 +839,11 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
       // que acabou de subir aparecer de novo em "Para enviar". Se este
       // arquivo foi gravado daqui há pouco, lê direto a versão gravada (pelo
       // sha do blob, que não muda), sem passar pela Contents API.
-      const recent = !ref && opts?.peek ? recentWriteOf(this.repoKey, path) : undefined;
-      const metaRes =
-        typeof recent === "string" ? null : await githubRequest(targetUrl, { method: "GET", headers: this.headers() });
+      const recent = ref ? undefined : recentWriteOf(this.repoKey, path);
+      // Fora da prévia, um arquivo gravado há pouco é lido pela Contents API: a
+      // listagem pode estar atrasada, e o sha dela seria o de antes do envio.
+      const known = opts?.peek && typeof recent === "string" ? recent : recent === undefined ? opts?.sha : undefined;
+      const metaRes = known ? null : await githubRequest(targetUrl, { method: "GET", headers: this.headers() });
 
       if (metaRes && metaRes.status === 404) {
         console.warn(`⚠️ Arquivo não encontrado (404): ${path}`);
@@ -854,7 +855,7 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
 
       if (metaRes && !metaRes.ok) throw rateLimitErrorFrom(metaRes) ?? new Error(`HTTP ${metaRes.status}`);
 
-      const metaData = metaRes ? ((await metaRes.json()) as any) : { sha: recent };
+      const metaData = metaRes ? ((await metaRes.json()) as any) : { sha: known };
       // Só a versão do topo da branch conta como "vista": ler um commit
       // antigo (histórico) não diz nada sobre o que está lá agora.
       if (remember) this.rememberSha(path, metaData?.sha);
@@ -875,9 +876,10 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
 
       try {
         const decryptedContent = await decryptData(rawStringContent, this.passphrase);
-        // Só o que veio cifrado: um arquivo antigo em texto puro (abaixo) tem
-        // que ser regravado, cifrado, mesmo sem mudança.
-        rememberContent(metaData.sha, decryptedContent);
+        // Só o que veio cifrado com a senha: um arquivo do formato antigo (a
+        // chave dele está no código do app) ou em texto puro (abaixo) tem que
+        // ser regravado, cifrado, mesmo sem mudança.
+        if (isV2(rawStringContent)) rememberContent(metaData.sha, decryptedContent);
         return { content: decryptedContent, sha: metaData.sha };
       } catch (decErr: any) {
         try {
@@ -972,7 +974,7 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
           ? { id: "passphrase", ok: true, detail: "The passphrase opens the files in this repository." }
           : opens === false
             ? { id: "passphrase", ok: false, detail: "This passphrase does not open the files in this repository. Use the team's passphrase." }
-            : { id: "passphrase", ok: null, detail: "Nothing encrypted in the repository yet to check against." }
+            : { id: "passphrase", ok: null, detail: "Nothing encrypted with a passphrase in the repository yet to check against." }
       );
     }
 
@@ -997,31 +999,34 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
 
   /**
    * A senha de criptografia deste cliente abre os arquivos do repositório?
-   * Tenta UM arquivo cifrado (o primeiro .json sob `root`). `true` = abre;
-   * `false` = não abre (a senha é outra); `null` = não deu pra dizer (nada
-   * lá ainda, ou falha de rede). Só olha: não conta como versão vista.
+   * Tenta o primeiro .json cifrado COM SENHA sob `root`: os do formato antigo
+   * e os em texto puro abrem com qualquer uma. `true` = abre; `false` = não
+   * abre (a senha é outra); `null` = não deu pra dizer (nada cifrado com
+   * senha lá ainda, ou falha de rede). Só olha: não conta como versão vista.
    */
   async passphraseOpensRepo(root: string): Promise<boolean | null> {
     try {
       const tree = await this.repoTree();
       const prefix = `${root.replace(/\/+$/, "")}/`;
-      const sample = (tree ?? []).find((e) => e.type === "blob" && e.path.startsWith(prefix) && /\.json$/i.test(e.path));
-      if (!sample) return null;
-      await this.getFile(sample.path, undefined, { peek: true });
-      return true;
-    } catch (e) {
-      // getFile: "Failed to read …" = não decifrou nem é JSON puro.
-      return /Failed to read/.test((e as Error)?.message ?? "") ? false : null;
+      for (const e of tree ?? []) {
+        if (e.type !== "blob" || !e.path.startsWith(prefix) || !/\.json$/i.test(e.path)) continue;
+        const raw = this.decodeBase64ToUtf8(await this.fetchBlobContent(e.sha));
+        if (!raw || !isV2(raw)) continue;
+        return await decryptData(raw, this.passphrase).then(() => true, () => false);
+      }
+      return null;
+    } catch {
+      return null;
     }
   }
 
   // Histórico de commits que tocaram um path específico (a pasta do
   // workspace) — usado pela janela "Commit history" do menu de workspaces,
   // onde dá pra escolher qual versão baixar.
-  async listCommits(path: string, perPage = 30): Promise<CommitInfo[]> {
+  async listCommits(path: string, perPage = 30, page = 1): Promise<CommitInfo[]> {
     const url =
       `${this.baseUrl}/repos/${this.config.owner}/${this.config.repo}/commits` +
-      `?path=${encodeURIComponent(path)}&sha=${encodeURIComponent(this.config.branch)}&per_page=${perPage}`;
+      `?path=${encodeURIComponent(path)}&sha=${encodeURIComponent(this.config.branch)}&per_page=${perPage}${page > 1 ? `&page=${page}` : ""}`;
 
     const res = await githubRequest(url, { method: "GET", headers: this.headers() });
 
@@ -1436,7 +1441,9 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
           .map((d) => ({ path: d.path, mode: "100644", type: "blob", sha: null })),
       ];
       // Nada mudou de verdade: sem commit vazio.
-      if (tree.length === 0) return writes.length > 0 ? finish({}) : { ok: true, written: {} };
+      // As exclusões já estavam feitas lá: registra, senão continuariam
+      // contando como "removido no GitHub".
+      if (tree.length === 0) return finish(Object.fromEntries(deletes.map((d) => [d.path, null])));
       const movedTo = await this.commitTree(headSha, baseTree, tree, message);
       if (movedTo === null) {
         const gone: Record<string, null> = {};
@@ -1505,6 +1512,96 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
     }
 
     throw new Error("GitHub kept changing while renaming — try again in a moment.");
+  }
+
+  /**
+   * Troca a senha do time: regrava com `next` tudo o que está cifrado sob
+   * `root` (todos os workspaces), num commit só. Um arquivo que a senha atual
+   * não abre cancela tudo: ele ficaria ilegível pra quem só tem a nova. O que
+   * não foi cifrado pelo app (texto puro) não é tocado.
+   *
+   * Só a cifra muda: o que um colega enviou e ainda não chegou aqui continua
+   * sendo novidade. Devolve quantos arquivos foram regravados.
+   */
+  async changePassphrase(root: string, next: string, message: string): Promise<number> {
+    const head = await this.readHead();
+    if (head.status === 409) return 0; // repositório sem nenhum commit
+    if (!head.data) throw this.branchNotFound(head.status);
+    let headSha = head.data.object.sha;
+    // sha de antes → conteúdo e sha novo; null = não é cifrado pelo app.
+    const recoded = new Map<string, { content: unknown; sha: string } | null>();
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const commit = await this.gitJson<{ tree: { sha: string } }>(`/commits/${headSha}`);
+      if (!commit.data) throw new Error(`HTTP ${commit.status} while reading ${this.config.branch}`);
+      const tree = await this.repoTree(commit.data.tree.sha);
+      if (!tree) throw new Error("The repository is too large to list at once. Nothing was changed.");
+      const files = tree.filter((e) => e.type === "blob" && e.path.startsWith(`${root}/`) && /\.json$/i.test(e.path));
+
+      // Tudo lido antes de gravar qualquer coisa.
+      const fresh = files.filter((f) => !recoded.has(f.sha));
+      const opened = await settledInPool(fresh, (f) => this.openEncrypted(f.sha), BLOB_UPLOAD_CONCURRENCY);
+      const locked: string[] = [];
+      opened.forEach((o, i) => {
+        if (o.status === "fulfilled") return;
+        if (!(o.reason instanceof WrongPassphraseError)) throw o.reason;
+        locked.push(fresh[i].path);
+      });
+      if (locked.length > 0) {
+        throw new Error(`The current passphrase does not open ${locked.length} file(s): ${locked.join(", ")}. Nothing was changed.`);
+      }
+      const saved = await settledInPool(
+        fresh,
+        async (f) => {
+          const o = opened[fresh.indexOf(f)];
+          const file = o.status === "fulfilled" ? o.value : null;
+          if (!file) return void recoded.set(f.sha, null);
+          const blob = await this.gitJson<{ sha: string }>("/blobs", {
+            method: "POST",
+            body: { content: await encryptData(file.content, next), encoding: "utf-8" },
+          });
+          if (!blob.data) throw new Error(`HTTP ${blob.status} while uploading ${f.path}`);
+          recoded.set(f.sha, { content: file.content, sha: blob.data.sha });
+        },
+        BLOB_UPLOAD_CONCURRENCY
+      );
+      for (const s of saved) if (s.status === "rejected") throw s.reason;
+
+      const changes = files.flatMap((f) => {
+        const to = recoded.get(f.sha);
+        return to ? [{ path: f.path, old: f.sha, ...to }] : [];
+      });
+      if (changes.length === 0) return 0;
+      const movedTo = await this.commitTree(
+        headSha,
+        commit.data.tree.sha,
+        changes.map((c) => ({ path: c.path, mode: "100644", type: "blob", sha: c.sha })),
+        message
+      );
+      if (movedTo !== null) {
+        headSha = movedTo;
+        continue;
+      }
+      const synced = await loadSyncedShas(this.repoKey);
+      const same: Record<string, string> = {};
+      for (const c of changes) {
+        if (seenShas.get(this.seenKey(c.path)) === c.old) this.rememberSha(c.path, c.sha);
+        if (synced[c.path] === c.old) same[c.path] = c.sha;
+        rememberRecentWrite(this.repoKey, c.path, c.sha, c.old);
+      }
+      await recordSyncedShas(this.repoKey, same);
+      return changes.length;
+    }
+
+    throw new Error("GitHub kept changing while changing the passphrase — nothing was changed. Try again in a moment.");
+  }
+
+  /** O conteúdo de um blob cifrado pelo app; `null` = não é (texto puro, arquivo de outra coisa). */
+  private async openEncrypted(sha: string): Promise<{ content: unknown } | null> {
+    const raw = this.decodeBase64ToUtf8(await this.fetchBlobContent(sha));
+    if (isV2(raw)) return { content: await decryptData(raw, this.passphrase) };
+    // Formato antigo: a chave é fixa. Se não abre com ela, não é nosso.
+    return decryptData(raw, this.passphrase).then((content) => ({ content }), () => null);
   }
 
   // Segmento a segmento: uma branch "feature/x" é o caminho heads/feature/x na

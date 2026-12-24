@@ -109,6 +109,16 @@ describe('Sync Center', () => {
     expect(text()).toContain('Login');
   });
 
+  it('refreshing asks again who changed it last', async () => {
+    await mount('incoming');
+    expect(text()).toContain('Bia');
+    props.lastChangeOf.mockImplementation(async () => ({ authorName: 'Caio', date: new Date().toISOString() }));
+    await click(document.querySelector<HTMLElement>('button[title="Refresh"], button[aria-label="Refresh"]')!);
+    expect(props.loadOverview).toHaveBeenCalledTimes(2);
+    expect(text()).toContain('Caio');
+    expect(text()).not.toContain('Bia');
+  });
+
   it('"Receive only this" on a row receives that item only', async () => {
     await mount('incoming');
     const [receive] = byTitle('Bring only this item from GitHub — the rest stays as it is');

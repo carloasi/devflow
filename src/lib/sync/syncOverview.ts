@@ -190,7 +190,7 @@ export function withContentPreviews(
       if (rootId) extra.rootId = rootId;
     }
     if (item.fields.length === 0 && (item.change === 'new' || item.change === 'deleted') && (mine || theirs)) {
-      extra.fields = [{ field: 'content', before: mine ? itemText(mine) : '', after: theirs ? itemText(theirs) : '', base: null }];
+      extra.fields = [{ field: 'content', before: mine ? itemText(mine) : '', after: theirs ? itemText(theirs, mine) : '', base: null }];
       // Pasta: o detalhe de cada request de dentro, não só o nome.
       if ((mine ?? theirs)?.type === 'folder') {
         const requests = insideRequestTexts(mine, theirs, local, remote);
@@ -205,7 +205,7 @@ export function withContentPreviews(
       // Alterada: além do campo que mudou, a request inteira dos dois lados
       // (com o payload) — a Central a mostra num "ver a request completa".
       const before = itemText(mine);
-      const after = itemText(theirs);
+      const after = itemText(theirs, mine);
       if (before !== after) extra.fields = [...item.fields, { field: 'content', before, after, base: null }];
     }
     return { ...item, ...extra };
@@ -260,7 +260,7 @@ function insideRequestTexts(
         id,
         path: (b ?? a)!.path,
         before: mineAnywhere ? itemText(mineAnywhere) : '',
-        after: theirsAnywhere ? itemText(theirsAnywhere) : '',
+        after: theirsAnywhere ? itemText(theirsAnywhere, mineAnywhere) : '',
       };
     })
     .filter(r => r.before !== r.after);

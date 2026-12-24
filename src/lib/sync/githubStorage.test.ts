@@ -24,7 +24,12 @@ vi.mock('@tauri-apps/plugin-store', () => ({
 // Sem criptografia de verdade (PBKDF2 é lento e não é o que está em teste).
 vi.mock('@/lib/syncCrypto', () => ({
   encryptData: async (data: unknown) => JSON.stringify(data),
-  decryptData: async (text: string) => JSON.parse(text),
+  // "OLD:" = formato antigo (abre sem senha); "OTHER:" = cifrado com outra senha.
+  decryptData: async (text: string) => {
+    if (text.startsWith('OTHER:')) throw new Error('wrong passphrase');
+    return JSON.parse(text.replace(/^OLD:/, ''));
+  },
+  isV2: (text: string) => !text.startsWith('OLD:'),
 }));
 
 // O nome do autor do commit vem do usuário do Windows guardado aqui.
@@ -153,7 +158,7 @@ describe('commitFiles', () => {
     expect(gh.fileAtHead('Postman/W/a.json')).toBe('a0');
   });
 
-  // Caminho do push: resolveWorkspaceFilePaths lista o workspace (sem ler
+  // Caminho do push: workspaceListing lista o workspace (sem ler
   // conteúdo nenhum) e o chamador avisa rememberListedShas com o que achou —
   // só então um arquivo "sobrado" (removedHere) tem sha visto pra a exclusão
   // dele poder dar conflito, igual a uma gravação normal.
@@ -717,6 +722,25 @@ describe('commitFiles — unchanged files are not rewritten', () => {
     expect(gh.head).toBe(head);
   });
 
+  it('a file in the old format (key in the app code) is rewritten with the passphrase even if unchanged', async () => {
+    gh.commit({ 'Postman/W/a.json': 'OLD:"a0"' });
+    const c = client();
+    await c.getFile('Postman/W/a.json');
+    expect((await c.commitFiles([{ path: 'Postman/W/a.json', content: 'a0' }], 'push')).ok).toBe(true);
+    expect(gh.blobs.get(gh.commits.get(gh.head!)!.tree.get('Postman/W/a.json')!)).toBe('"a0"');
+  });
+
+  it('deleting what someone else already deleted is recorded: it is not "removed on GitHub" anymore', async () => {
+    gh.commit({ 'Postman/W/a.json': '"a0"', 'Postman/W/b.json': '"b0"' });
+    const c = client();
+    const a = await c.getFile('Postman/W/a.json');
+    const b = await c.getFile('Postman/W/b.json');
+    await recordSyncedShas(c.repoKey, { 'Postman/W/a.json': a!.sha, 'Postman/W/b.json': b!.sha });
+    gh.commit({ 'Postman/W/b.json': null });
+    await c.commitFiles([{ path: 'Postman/W/a.json', content: 'a0' }, { path: 'Postman/W/b.json', delete: true }], 'push');
+    expect(Object.keys(await loadSyncedShas(c.repoKey))).toEqual(['Postman/W/a.json']);
+  });
+
   it('the version this app just wrote is also known: pushing it again writes nothing', async () => {
     gh.commit({ 'Postman/W/a.json': '"a0"' });
     const c = client();
@@ -744,6 +768,17 @@ describe('diagnose — "Check setup"', () => {
     expect(checks.passphrase.ok).toBe(true);
     expect(checks.rateLimit).toMatchObject({ ok: true });
     expect(checks.rateLimit.detail).toContain('4999 of 5000');
+  });
+
+  it('the passphrase is checked on a file encrypted with one, not on old-format files (any passphrase opens them)', async () => {
+    gh.commit({ 'Postman/W/a.json': 'OLD:"a"' });
+    expect(await client().passphraseOpensRepo('Postman')).toBeNull();
+    gh.commit({ 'Postman/W/b.json': 'OTHER:"b"' });
+    clearRequestCache();
+    expect(await client().passphraseOpensRepo('Postman')).toBe(false);
+    gh.commit({ 'Postman/W/b.json': '"b"' });
+    clearRequestCache();
+    expect(await client().passphraseOpensRepo('Postman')).toBe(true);
   });
 
   it('an invalid token says so, and the items that depend on it are not checked', async () => {

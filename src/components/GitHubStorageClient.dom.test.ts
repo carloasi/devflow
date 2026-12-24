@@ -39,6 +39,7 @@ vi.mock('@/lib/secureStorage', () => ({
 vi.mock('@/lib/syncCrypto', () => ({
   encryptData: async (data: unknown) => JSON.stringify(data),
   decryptData: async (text: string) => JSON.parse(text),
+  isV2: () => true,
   clearDerivedKeyCache: () => undefined,
   MissingPassphraseError: class extends Error {},
 }));
@@ -54,7 +55,7 @@ import { clearRequestCache, noteRateLimit, recentWrites, resetRateLimitInfo } fr
 import { loadSyncedShas, recordSyncedShas } from '@/lib/remoteVersions';
 import { markSyncRemote, recordSyncBase } from '@/lib/syncBase';
 import type { Environment } from '@/app/types/Environment';
-import GitHubSync, { type GitHubSyncHandle } from './GitHubStorageClient';
+import GitHubSync, { COMMIT_PAGE_SIZE, PASSPHRASE_COMMIT_MESSAGE, type GitHubSyncHandle } from './GitHubStorageClient';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -81,8 +82,6 @@ async function render(workspace: string) {
         onPullWithReview,
         currentCollections: [],
         currentEnvironments: [],
-        onPullCollections: () => undefined,
-        onPullEnvironments: () => undefined,
         onImportWorkspace: () => undefined,
         onRemoteWorkspaceDeleted,
         onPullWorkspaceData,
@@ -155,6 +154,31 @@ describe('GitHub panel — Check setup', () => {
   });
 });
 
+describe('GitHub panel — status message', () => {
+  it('an error is not erased by the timer of the message before it', async () => {
+    gh.commit({ 'Postman/W/api.postman_collection.json': '"a"', 'Postman/Old/x.postman_collection.json': '"x"' });
+    await mount();
+    await click(button('List')!);
+    let refuse: () => void = () => undefined;
+    http.fetch.mockImplementation((url: string, init: { method?: string; body?: string }) =>
+      url.includes('/git/trees') && init?.method === 'POST'
+        ? new Promise(resolve => (refuse = () => resolve(res(500, { message: 'REFUSED' }))))
+        : gh.handle(url, init)
+    );
+    await click(document.querySelector('button[aria-label=\'Delete "Old" from GitHub\']')!);
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    await click(button('Delete permanently')!);
+    const expire = timers.mock.calls.filter(([, ms]) => ms === 5000).map(([fn]) => fn as () => void);
+    timers.mockRestore();
+    expect(expire.length).toBeGreaterThan(0);
+    refuse();
+    await flush();
+    expect(document.body.textContent).toContain('REFUSED');
+    await act(async () => expire.forEach(fn => fn()));
+    expect(document.body.textContent).toContain('REFUSED');
+  });
+});
+
 describe('GitHub panel — folders only on GitHub', () => {
   it('are marked, and Delete removes them from GitHub (keeping the others)', async () => {
     gh.commit({
@@ -180,6 +204,152 @@ describe('GitHub panel — folders only on GitHub', () => {
     expect(onRemoteWorkspaceDeleted).toHaveBeenCalledWith('Old');
     // E sai da lista.
     expect(document.querySelector('button[aria-label=\'Delete "Old" from GitHub\']')).toBeNull();
+  });
+});
+
+describe('GitHub panel — changing the team passphrase', () => {
+  const type = async (label: string, value: string) => {
+    const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  it('only goes ahead when both match, and the field then holds the new one', async () => {
+    const head = gh.commit({ 'Postman/W/api.postman_collection.json': '"a"' });
+    await mount();
+    await click(button("Change the team's passphrase…")!);
+    const confirm = () => button('Change passphrase')!;
+    await type('New passphrase', 'brand new');
+    await type('Repeat the new passphrase', 'brand nwe');
+    expect(document.body.textContent).toContain('The two do not match');
+    expect(confirm().disabled).toBe(true);
+    await type('Repeat the new passphrase', ' brand new ');
+    expect(confirm().disabled).toBe(false);
+    await act(async () => confirm().closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    await flush();
+    expect(gh.head).not.toBe(head);
+    expect(document.body.textContent).toContain('Passphrase changed (1 file(s)');
+    // O campo de configuração não pode gravar a antiga de volta ao perder o foco.
+    const field = document.querySelector<HTMLInputElement>('input[placeholder="Required to encrypt what goes to GitHub"]')!;
+    expect(field.value).toBe('brand new');
+  });
+});
+
+describe('GitHub panel — who changed it, after a passphrase change', () => {
+  it('is not whoever changed the passphrase', async () => {
+    gh.commit({ 'Postman/W/pass1.postman_collection.json': '{"id":"pass1"}' });
+    http.fetch.mockImplementation(async (url: string, init: { method?: string; body?: string }) =>
+      url.includes('/commits?')
+        ? res(200, [
+            { sha: 'pass-new', commit: { message: PASSPHRASE_COMMIT_MESSAGE, author: { name: 'Admin' } } },
+            { sha: 'pass-old', commit: { message: 'edit', author: { name: 'Bia' } } },
+          ])
+        : url.includes('ref=pass-') ? res(500, {}) : gh.handle(url, init)
+    );
+    await render('W');
+    await act(async () => void (await sync.current!.fetchWorkspace('W')));
+    expect((await sync.current!.lastChangeOf('W', 'pass1'))?.authorName).toBe('Bia');
+  });
+});
+
+describe('GitHub panel — older commits', () => {
+  it('"Load older commits" brings the next page, without repeating a commit that shifted', async () => {
+    gh.commit({ 'Postman/W/api.postman_collection.json': '"a"' });
+    const all = Array.from({ length: COMMIT_PAGE_SIZE + 5 }, (_, i) => ({ sha: `sha-${i}`, commit: { message: `change ${i}` } }));
+    http.fetch.mockImplementation(async (url: string, init: { method?: string; body?: string }) => {
+      if (!url.includes('/commits?')) return gh.handle(url, init);
+      const page = Number(new URL(url).searchParams.get('page') ?? 1);
+      // Um envio no meio: a página 2 recomeça no último commit da 1.
+      return res(200, page === 1 ? all.slice(0, COMMIT_PAGE_SIZE) : all.slice(COMMIT_PAGE_SIZE - 1));
+    });
+    await mount();
+    await act(async () => sync.current!.openCommitHistory('W'));
+    await flush();
+    const shown = () => [...document.querySelectorAll('button')].filter(b => /^change \d+/.test(b.textContent ?? '')).length;
+    expect(shown()).toBe(COMMIT_PAGE_SIZE);
+    await click(button('Load older commits')!);
+    expect(shown()).toBe(COMMIT_PAGE_SIZE + 5);
+    expect(button('Load older commits')).toBeUndefined();
+  });
+});
+
+describe('GitHub panel — requests to GitHub', () => {
+  it('checking again asks only for the listing; one file changed asks for that file', async () => {
+    const files = Object.fromEntries(['r1', 'r2', 'r3'].map(id => [`Postman/W/${id}.postman_collection.json`, `{"id":"${id}"}`]));
+    gh.commit({ ...files, 'Postman/W/devflow-markers.json': '[{"id":"m","name":"m","color":"red"}]' });
+    await render('W');
+    const check = async () => {
+      gh.calls = [];
+      let data: Awaited<ReturnType<GitHubSyncHandle['fetchWorkspace']>> | undefined;
+      await act(async () => void (data = await sync.current!.fetchWorkspace('W', undefined, undefined, { peek: true })));
+      return { data: data!, calls: gh.calls.map(c => c.url.replace(/^.*\/git\//, '').replace(/\/.*$/, '')) };
+    };
+    expect((await check()).calls.sort()).toEqual(['blobs', 'blobs', 'blobs', 'blobs', 'trees']);
+    const again = await check();
+    expect(again.calls).toEqual(['trees']);
+    expect(again.data.collections).toHaveLength(3);
+    expect(again.data.markers).toHaveLength(1);
+
+    gh.commit({ 'Postman/W/r2.postman_collection.json': '{"id":"r2","v":2}' });
+    const changed = await check();
+    expect(changed.calls.sort()).toEqual(['blobs', 'trees']);
+    expect(changed.data.collections).toContainEqual({ id: 'r2', v: 2 });
+  });
+
+  it('a workspace without markers does not ask for the catalog', async () => {
+    gh.commit({ 'Postman/W/r1.postman_collection.json': '{"id":"r1"}' });
+    await render('W');
+    gh.calls = [];
+    await act(async () => void (await sync.current!.fetchWorkspace('W')));
+    expect(gh.calls.some(c => c.url.includes('devflow-markers'))).toBe(false);
+  });
+});
+
+describe('GitHub panel — after a push or pull', () => {
+  const file = (id: string) => `Postman/W/${id}.postman_collection.json`;
+
+  it('who changed it last follows what the Sync Center just read, not the last pull', async () => {
+    // Nomes próprios: o sha dos commits de mentira se repete entre testes, e a leitura por commit fica guardada.
+    const authors = new Map<string, string>();
+    const commit = (files: Record<string, string>, who: string) => void authors.set(gh.commit(files), who);
+    commit({ [file('who1')]: '{"id":"who1","v":1}' }, 'Bia');
+    http.fetch.mockImplementation(async (url: string, init: { method?: string; body?: string }) => {
+      const asked = /\/commits\?path=([^&]+)/.exec(url);
+      if (!asked) return gh.handle(url, init);
+      const path = decodeURIComponent(asked[1]);
+      const all = [...gh.commits.entries()];
+      const touched = all.filter(([, c], i) => c.tree.get(path) !== all[i - 1]?.[1].tree.get(path)).reverse();
+      return res(200, touched.map(([sha]) => ({ sha, commit: { message: 'm', author: { name: authors.get(sha), date: '2026-01-01T00:00:00Z' } } })));
+    });
+    await render('W');
+    const read = (peek: boolean) => act(async () => void (await sync.current!.fetchWorkspace('W', undefined, undefined, { peek })));
+    const who = async (id: string) => (await sync.current!.lastChangeOf('W', id))?.authorName;
+    await read(false);
+    expect(await who('who1')).toBe('Bia');
+    commit({ [file('who1')]: '{"id":"who1","v":2}', [file('who2')]: '{"id":"who2"}' }, 'Caio');
+    clearRequestCache();
+    await read(true);
+    expect(await who('who1')).toBe('Caio');
+    expect(await who('who2')).toBe('Caio');
+  });
+
+  it('a collection deleted here and also on GitHub leaves "removed on GitHub" once pushed', async () => {
+    gh.commit({ [file('c1')]: '{"id":"c1","name":"c1"}' });
+    await recordSyncedShas('o/r@main', { [file('c1')]: 's1', [file('gone')]: 's2', [file('here')]: 's3' });
+    await mount();
+    await act(async () => void (await sync.current!.fetchWorkspace('W')));
+    const c = (id: string) => ({ id, name: id, item: [] }) as never;
+    await act(async () => {
+      const result = await sync.current!.commitPush({
+        workspaceName: 'W', scope: { kind: 'collection', rootId: 'c1' }, collections: [c('c1')], environments: [], markers: null,
+        allLocal: { collections: [c('c1'), c('here')], environments: [] },
+      });
+      expect(result.status).toBe('pushed');
+    });
+    // "here" ainda existe aqui: apagada só lá, continua a ser avisada.
+    expect(Object.keys(await loadSyncedShas('o/r@main')).sort()).toEqual([file('c1'), file('here')]);
   });
 });
 

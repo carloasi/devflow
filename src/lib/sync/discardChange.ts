@@ -4,6 +4,7 @@ import { applyEnvironmentChanges, diffEnvironments } from '@/lib/environmentDiff
 import { withoutSessionTokens } from '@/lib/jwt';
 import { withLocalOnlyValues } from './pulledEnvironments';
 import { prettyJsonText } from '@/lib/prettyJson';
+import { isLikelySecretValue, maskValueAgainst } from '@/lib/secretScan';
 
 // ─────────────────────────────────────────────────────────────────────────
 // "Descartar" da Central de Sincronização: um item daqui volta a ser como
@@ -250,7 +251,7 @@ function prettyBody(body: string): string {
 // mostrava tudo menos ela na Central.
 const docsBlock = (item: CollectionItem) => (item.description?.trim() ? `\n\nDocs:\n${item.description.trim()}` : '');
 
-function requestText(item: CollectionItem): string {
+function requestText(item: CollectionItem, against?: CollectionItem): string {
   if (item.protocol === 'grpc' && item.grpc) {
     return [`gRPC ${item.grpc.target ?? ''} ${item.grpc.method ?? ''}`.trim(), item.grpc.message ? `\n${item.grpc.message}` : '']
       .filter(Boolean)
@@ -261,7 +262,13 @@ function requestText(item: CollectionItem): string {
   const pathParams = (req?.urlexport?.variable ?? []).filter(v => v.enabled !== false && v.key);
   if (pathParams.length) lines.push('', 'Path params:', ...pathParams.map(v => `  ${v.key} = ${v.value ?? ''}`));
   const headers = (req?.headers ?? []).filter(h => h.enabled !== false && h.key);
-  if (headers.length) lines.push('', 'Headers:', ...headers.map(h => `  ${h.key}: ${h.value ?? ''}`));
+  // Credencial não aparece inteira (mesma regra do diff de headers).
+  const headerText = (h: { key: string; value?: string }) => {
+    if (!isLikelySecretValue(h.key, h.value)) return h.value ?? '';
+    const others = (against?.request?.headers ?? []).filter(o => o.key === h.key).map(o => o.value ?? '');
+    return maskValueAgainst(h.value ?? '', others);
+  };
+  if (headers.length) lines.push('', 'Headers:', ...headers.map(h => `  ${h.key}: ${headerText(h)}`));
   if (req?.auth?.type && req.auth.type !== 'none') lines.push('', `Auth: ${req.auth.type}`);
   // O payload aparece sempre que existe — inclusive com o tipo "none", que
   // guarda o texto mas não o envia (e isso é dito, pra não confundir).
@@ -282,15 +289,19 @@ function treeLines(items: CollectionItem[], depth: number, out: string[]) {
   }
 }
 
-/** O item inteiro como texto: a request (método, URL, headers, body, scripts) ou o que há na pasta. */
-export function itemText(item: CollectionItem): string {
-  if (item.type === 'request') return requestText(item);
+/**
+ * O item inteiro como texto: a request (método, URL, headers, body, scripts) ou
+ * o que há na pasta. `against`: a versão do outro lado, pra um segredo que
+ * mudou não ficar com a mesma máscara.
+ */
+export function itemText(item: CollectionItem, against?: CollectionItem): string {
+  if (item.type === 'request') return requestText(item, against);
   if (item.type === 'example') {
     const ex = item.example;
     return [
       `Example: ${ex?.code ?? ''} ${ex?.status ?? ''}`.trim(),
       // A request que o exemplo documenta (com o payload, quando houver).
-      item.request?.url ? `\nRequest:\n${requestText(item)}` : '',
+      item.request?.url ? `\nRequest:\n${requestText(item, against)}` : '',
       ex?.body ? `\nResponse:\n${prettyBody(ex.body)}` : '',
     ]
       .filter(Boolean)

@@ -8,7 +8,7 @@ import type { OnMount, Monaco } from '@monaco-editor/react';
 import '@/lib/monacoLoader';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import dynamic from 'next/dynamic';
-import {  Globe,  X,  ChevronDown,  ChevronUp,  ChevronRight,  Download,  Send,  Plus,  Copy,  Check, AlertTriangle, Folder, CheckCircle2, XCircle, Settings, Rows2, Columns2, PanelLeft, Save, Code2, MoreHorizontal, Trash2, Clock, Database, ExternalLink, Info, Terminal, ListChecks, Search, History, ChevronsDownUp, ChevronsUpDown, FilePlus2, Pin, PinOff, Sparkles, CopyCheck,} from 'lucide-react';
+import {  Globe,  X,  ChevronDown,  ChevronUp,  ChevronRight,  Download,  Send,  Plus,  Copy,  Check, AlertTriangle, CheckCircle2, XCircle, Settings, Rows2, Columns2, PanelLeft, Save, Code2, MoreHorizontal, Trash2, Clock, Database, ExternalLink, Info, Terminal, ListChecks, Search, History, ChevronsDownUp, ChevronsUpDown, FilePlus2, Pin, PinOff, Sparkles, CopyCheck,} from 'lucide-react';
 import { getCurrentWindow, currentMonitor } from '@tauri-apps/api/window';
 import {
   DropdownMenu,
@@ -101,7 +101,7 @@ import { TabBar } from './TabBar';
 import { MethodDropdown } from './Url-components/MethodDropdown';
 import { TitleBar } from './TitleBar';
 import GitHubSync, { GitHubSyncHandle, type ReviewScope, type FetchedVersions } from './GitHubStorageClient';
-import { ImportResult, usePostmanImport } from './usePostmanImport';
+import { usePostmanImport } from './usePostmanImport';
 import { workspaceRemotePath } from '@/lib/githubDirectory';
 import { ParsedCurlRequest } from '@/lib/curlParser';
 import { ImportCurlDialog } from './SlidePanel/ImportCurlDialog';
@@ -123,7 +123,6 @@ import { parseScriptError } from '@/lib/scriptError';
 import { changesBody, getHistoryKeys, isContentUpdate, renameInHistory } from '@/lib/tabHistoryKeys';
 import { extractSnapshot, forgetHistory, stepHistory, type TabSnapshot } from '@/lib/tabUndo';
 import { isRequestShortcut, undoShortcut } from '@/lib/requestShortcuts';
-import { GitHubConflictError } from './GitHubStorageClient';
 import { changedFieldLabels, describeChanges } from '@/lib/unsavedChanges';
 import { stripTabsForSession, sameSessionTabs } from '@/lib/tabSessions';
 import { safeSetItem, sweepDeadKeys } from '@/lib/safeStorage';
@@ -553,12 +552,6 @@ function reportSaveError(e: unknown) {
   toast.error('Could not save the response', { description: e instanceof Error ? e.message : String(e) });
 }
 
-interface ImportToastProps {
-  result: ImportResult;
-  onClose: () => void;
-  duration?: number; // Tempo de exibição em ms (Padrão: 5000ms)
-}
-
 function ResponseTimer({
   isRequesting,
   startTime,
@@ -586,139 +579,6 @@ function ResponseTimer({
       </span>
     </span>
   );
-}
-
-export function ImportToast({ result, onClose, duration = 5000 }: ImportToastProps) {
-  const hasCollections = Boolean(result.collections && result.collections.length > 0);
-  const hasEnvironments = Boolean(result.environments && result.environments.length > 0);
-  const hasError = !result.collections && !result.environments;
-  const hasWarnings = result.warnings.length > 0;
-
-  const [isPaused, setIsPaused] = useState(false);
-  const [progress, setProgress] = useState(100);
-
-  // Timer para autoclose e barra de progresso sincronizada
-  useEffect(() => {
-    if (isPaused) return;
-
-    const intervalTime = 50;
-    const step = (intervalTime / duration) * 100;
-
-    const timer = setInterval(() => {
-      setProgress((prev) => {
-        if (prev <= 0) {
-          clearInterval(timer);
-          onClose();
-          return 0;
-        }
-        return prev - step;
-      });
-    }, intervalTime);
-
-    return () => clearInterval(timer);
-  }, [isPaused, duration, onClose]);
-
-  return (
-    <div
-      onMouseEnter={() => setIsPaused(true)}
-      onMouseLeave={() => setIsPaused(false)}
-      className={`
-        fixed bottom-5 right-5 z-[9999] w-84 rounded-xl border backdrop-blur-md
-        shadow-2xl shadow-black/70 overflow-hidden text-pm-text
-        animate-in slide-in-from-bottom-3 fade-in duration-200
-        ${
-          hasError
-            ? 'bg-[#1a0f0f]/95 border-red-500/30'
-            : 'bg-[#0f1a12]/95 border-emerald-500/30'
-        }
-      `}
-    >
-      {/* Header */}
-      <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-pm-border bg-pm-hover/40">
-        <div className="flex items-center gap-2">
-          {hasError ? (
-            <XCircle className="w-4 h-4 text-red-400 shrink-0" />
-          ) : (
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          )}
-          <span className="text-[12px] font-semibold tracking-wide text-pm-text">
-            {hasError ? 'Import error' : 'Import complete'}
-          </span>
-        </div>
-
-        <button
-          onClick={onClose}
-          className="p-1 rounded-md text-pm-text-muted hover:text-pm-text hover:bg-pm-hover transition-colors cursor-pointer"
-          aria-label="Close notification"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
-      {/* Body */}
-      <div className="p-3.5 flex flex-col gap-3">
-        <p className="text-[12px] text-pm-text-secondary leading-relaxed font-normal">
-          {result.summary}
-        </p>
-
-        {/* Métricas de Coleções / Ambientes */}
-        {(hasCollections || hasEnvironments) && (
-          <div className="flex items-center gap-2">
-            {hasCollections && (
-              <div className="flex-1 flex items-center gap-2 bg-pm-hover border border-pm-border rounded-lg px-2.5 py-1.5">
-                <Folder className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                <div className="flex flex-col">
-                  <span className="text-[11px] font-bold text-pm-text leading-none tabular-nums">
-                    {result.collections!.length}
-                  </span>
-                  <span className="text-[9px] text-pm-text-muted font-medium mt-0.5">
-                    {result.collections!.length === 1 ? 'collection' : 'collections'}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {hasEnvironments && (
-              <div className="flex-1 flex items-center gap-2 bg-pm-hover border border-pm-border rounded-lg px-2.5 py-1.5">
-                <Globe className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <div className="flex flex-col">
-                  <span className="text-[11px] font-bold text-pm-text leading-none tabular-nums">
-                    {result.environments!.length}
-                  </span>
-                  <span className="text-[9px] text-pm-text-muted font-medium mt-0.5">
-                    {result.environments!.length === 1 ? 'environment' : 'environments'}
-                  </span>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Lista de Alertas / Warnings */}
-        {hasWarnings && (
-          <div className="flex flex-col gap-1.5 bg-amber-500/10 border border-amber-500/20 rounded-lg p-2.5 max-h-32 overflow-y-auto">
-            {result.warnings.map((warning, index) => (
-              <div key={index} className="flex items-start gap-2 text-[11px] text-amber-300/90">
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-                <span className="leading-snug">{warning}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Dynamic Progress Bar */}
-      <div className="h-[2px] bg-pm-border w-full overflow-hidden">
-        <div
-          className={`h-full transition-all ease-linear ${
-            hasError ? 'bg-red-500' : 'bg-emerald-500'
-          }`}
-          style={{ width: `${progress}%` }}
-        />
-      </div>
-    </div>
-  );
-
 }
 
 // Monta um Tab novo a partir de um CollectionItem (request ou Saved Example).
@@ -1244,7 +1104,6 @@ export default function AppLayout() {
   //const [isRequesting,       setIsRequesting]       = useState(false);
   const [isCurlModalOpen,    setIsCurlModalOpen]    = useState(false);
   const [isSendDropdownOpen, setIsSendDropdownOpen] = useState(false);
-  const [importToast,        setImportToast]        = useState<ImportResult | null>(null);
   // F9: escolhe entre print (copia pra área de transferência, não salva nem
   // anexa nada) e gravação de tela (salva em MP4, ver ScreenRecorder).
   const [scrimMode, setScrimMode] = useState<'none' | 'photo' | 'video'>('none');
@@ -4588,98 +4447,9 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     updateExampleFromResponseRef.current = handleUpdateExampleFromResponse;
   }, [saveTryTabAsRequest, handleUpdateExampleFromResponse]);
 
-const handleGitHubPull = useCallback(async (rawData: unknown) => {
-  const result = importData(rawData);
-  const workspace = selectedWorkspaceRef.current; // ✅ sempre atual
-  if (result.collections) {
-    const fixedCollections = backfillExampleRequests(result.collections);
-    // Só a das collections: ligar também a dos environments sem trocá-los
-    // (pull sem environments) deixava a flag acesa, e ela engolia a
-    // PRÓXIMA edição de environment — que nunca era marcada pra push.
-    suppressPendingMarkRef.current = true;
-    setCollections(fixedCollections);
-    await saveWorkspaceCollections(workspace, fixedCollections);
-    // Local = GitHub agora: vira a base (substituindo a anterior). Sem isto,
-    // depois de "Discard mine" tudo parecia "alterado aqui" pro merge.
-    void recordSyncBase(workspace, nodeHashes(fixedCollections), [], 'all');
-  }
-  clearWorkspacePendingPush(workspace);
-  setPendingPush(EMPTY_PENDING);
-  if (result.environments) {
-    suppressEnvPendingMarkRef.current = true;
-    setEnvironments(result.environments);
-    await saveWorkspaceEnvironments(workspace, result.environments);
-    setEnvVersion(v => v + 1);
-    // Os environments também passam a ser o GitHub: sem a base deles, o
-    // merge seguinte via cada variável como "sem base" e ficava sempre com
-    // a daqui.
-    void recordSyncBase(workspace, environmentHashes(result.environments), [ENV_BASE_PREFIX]);
-  }
-  setImportToast(result);
-  setTimeout(() => setImportToast(null), 5000);
-}, [importData, setEnvironments]); // selectedWorkspace removido das deps
-
-  const handleGitHubPullEnvironments = useCallback(async (rawData: unknown) => {
-    const result = importData(rawData);
-    // Do ref, não da closure: o callback pode ter nascido com outro
-    // workspace selecionado.
-    const workspace = selectedWorkspaceRef.current;
-    // O que vem do GitHub não é edição local: sem isto, todo environment
-    // puxado acendia "pendente de push".
-    suppressEnvPendingMarkRef.current = true;
-    // E o que estava pendente deixa de estar — local = GitHub agora.
-    clearEnvironmentsPendingPush(workspace, environmentsRef.current.map(e => e.id));
-
-    if (result.environments) {
-      const incoming = result.environments.map(env => ({
-        id: env.id,
-        name: env.name,
-        values: env.values.map(v => ({
-          id: crypto.randomUUID(),
-          key: v.key,
-          value: v.value,
-          enabled: v.enabled,
-          type: v.type,
-          // Descrição acompanha: sem isto, um pull apagava a documentação
-          // das variáveis toda vez.
-          description: v.description,
-        })),
-        color: undefined,
-        _postman_variable_scope: 'environment',
-      }));
-
-      // ✅ dedup por id — mantém a última ocorrência. Token de sessão (sobe
-      // vazio) e cor continuam os daqui (lib/sync/pulledEnvironments).
-      const deduped = withLocalOnlyValues(
-        Array.from(new Map(incoming.map(env => [env.id, env])).values()),
-        environmentsRef.current
-      );
-
-      setEnvironments(deduped);
-
-      await saveWorkspaceEnvironments(workspace, deduped);
-      setEnvVersion(v => v + 1);
-      // Base sem o token: é o que está lá, e com ele o merge seguinte leria
-      // o vazio de lá como "mudou no GitHub" e apagaria o daqui.
-      void recordSyncBase(workspace, environmentHashes(withoutSessionTokens(deduped)), [ENV_BASE_PREFIX]);
-    } else {
-      // Workspace sem environments válidos no GitHub: o pull substitui pelo
-      // que veio de lá, que é nada.
-      setEnvironments([]);
-      await saveWorkspaceEnvironments(workspace, []);
-      setEnvVersion(v => v + 1);
-      void recordSyncBase(workspace, {}, [ENV_BASE_PREFIX]);
-    }
-    setPendingPush(readPendingPush(workspace));
-
-    setImportToast(result);
-    setTimeout(() => setImportToast(null), 5000);
-  }, [importData, setEnvironments]); // ✅
-
   // Pull de TODOS os workspaces do repositório (GitHubStorageClient chama
-  // isso uma vez por workspace remoto encontrado). Diferente do
-  // handleGitHubPull acima, aqui o workspace-alvo é um parâmetro — não é
-  // necessariamente o workspace ativo no app — então:
+  // isso uma vez por workspace remoto encontrado). O workspace-alvo é um
+  // parâmetro — não é necessariamente o workspace ativo no app — então:
   //   1. garante que o workspace existe localmente (cria se precisar);
   //   2. persiste os dados direto no storage daquele workspace;
   //   3. só atualiza o estado em tela (setCollections/setEnvironments) se
@@ -4725,8 +4495,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     const { collections: existingCollections, environments: existingEnvironments } = await loadWorkspaceLocalData(workspaceName);
     const localEnvironments = (Array.isArray(existingEnvironments) ? existingEnvironments : []) as Environment[];
     // Nenhum arquivo de environment lá: os daqui ficam (o workspace pode
-    // nunca ter enviado os seus). Antes virava lista vazia e os apagava —
-    // o Pull do painel (performPull) já tratava assim.
+    // nunca ter enviado os seus). Antes virava lista vazia e os apagava.
     const keepLocalEnvironments = rawEnvironments.length === 0;
     if (keepLocalEnvironments) environments = localEnvironments;
     // Token de sessão (sobe vazio) e cor são desta máquina (lib/sync/pulledEnvironments).
@@ -5290,12 +5059,15 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     const workspace = selectedWorkspaceRef.current;
     const peek = lastSyncPeekRef.current;
     const failed = (message: string): SyncActionResult => ({ result: 'failed', messages: [{ type: 'error', message }] });
-    if (!peek || peek.workspace !== workspace) return failed(syncText.scDiscardStale);
+    // Trocou de repositório ou branch com a Central aberta: o que ela leu é do outro.
+    if (!peek || peek.workspace !== workspace || peek.remote !== (await currentSyncRemote())) return failed(syncText.scDiscardStale);
     // Workspace que nunca subiu: "igual ao GitHub" seria apagar tudo.
     if (peek.remoteTree.length === 0) return failed(syncText.scDiscardEverythingEmpty);
     const lock = acquireSyncLock('discard');
     if (!lock) return failed(SYNC_BUSY_MESSAGE);
     try {
+      // Como no descarte de um item: a base de outro repositório não pode passar por deste.
+      await forgetBaseOfOtherRemote(workspace, { collectionPaths: Object.keys(peek.shas), envPaths: [] });
       await takeUndoSnapshot(workspace);
       // Os marcadores que os itens de lá usam (união, como no pull).
       if (peek.remoteMarkers) await handlePullMarkers(workspace, peek.remoteMarkers);
@@ -8120,8 +7892,6 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
               workspace={selectedWorkspace}
               currentCollections={collections}
               currentEnvironments={environments}
-              onPullCollections={handleGitHubPull}
-              onPullEnvironments={handleGitHubPullEnvironments}
               onImportWorkspace={handleImportWorkspaceFromGitHub}
               onSyncStatusChange={handleSyncStatusChange}
               onPullWorkspaceData={handlePullWorkspaceData}
@@ -8135,7 +7905,6 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
               onReviewSnapshot={handleReviewSnapshot}
               onConflictPreview={handleConflictPreview}
               onShowConflictHistory={() => void handleShowConflictHistory()}
-              currentMarkers={markers}
               onPullMarkers={handlePullMarkers}
               onRemoteWorkspaceDeleted={handleRemoteWorkspaceDeleted}
             />

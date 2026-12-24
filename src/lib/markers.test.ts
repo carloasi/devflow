@@ -15,7 +15,6 @@ import {
   toggleMarker,
   purgeMarker,
   markerCounts,
-  orphanMarkerIds,
   purgeOrphans,
   nodeMatchesMarkers,
   catalogForPush,
@@ -196,11 +195,6 @@ describe('markers > contagem e órfãos', () => {
     const counts = markerCounts(items);
     expect(counts.get('m1')).toBe(3);
     expect(counts.get('m2')).toBe(1);
-  });
-
-  it('acha ids que não estão no catálogo', () => {
-    const items = applyMarker(applyMarker(tree(), ['r1'], 'm1'), ['r3'], 'sumiu');
-    expect(orphanMarkerIds(items, [flaky]).sort()).toEqual(['sumiu']);
   });
 
   it('purgeOrphans tira só os órfãos', () => {

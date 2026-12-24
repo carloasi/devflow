@@ -12,33 +12,8 @@ import { changedInSubtree, changedSinceBase, movedSinceBase, type NodeHashes } f
 
 export type RootState = 'all' | 'none' | 'partial';
 
-export function toggleNode(selected: ReadonlySet<string>, id: string): Set<string> {
-  const next = new Set(selected);
-  if (next.has(id)) next.delete(id);
-  else next.add(id);
-  return next;
-}
-
 export function nodesOfRoot(nodes: DiffNode[], rootId: string): DiffNode[] {
   return nodes.filter(n => n.rootId === rootId);
-}
-
-/** Marca ou desmarca a collection inteira — o atalho para "aceitar tudo daqui". */
-export function toggleRoot(
-  selected: ReadonlySet<string>,
-  nodes: DiffNode[],
-  rootId: string
-): Set<string> {
-  const ids = nodesOfRoot(nodes, rootId).map(n => n.id);
-  const next = new Set(selected);
-  // Parcial conta como "não está tudo", então o clique completa a seleção em
-  // vez de esvaziá-la: é o que se espera de uma caixa em estado intermediário.
-  if (ids.every(id => next.has(id))) {
-    for (const id of ids) next.delete(id);
-  } else {
-    for (const id of ids) next.add(id);
-  }
-  return next;
 }
 
 export function rootState(

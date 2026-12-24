@@ -3,7 +3,14 @@ import { LazyStore } from '@tauri-apps/plugin-store';
 import { deleteSecret } from '@/lib/secureStorage';
 import { removeSkinImage } from '@/lib/skinImage';
 
-const GH_TOKEN_KEY = 'gh_sync_token';
+// Tudo que o app guarda no Credential Manager do Windows (chave nova entra aqui).
+const SECRET_KEYS = [
+  'gh_sync_token',
+  'gh_sync_passphrase',
+  'claude_api_key',
+  'devflow_mcp_token',
+  'devflow_mcp_token_previous',
+];
 
 // Todo arquivo de Tauri Store usado pelo app (.devflow: cifrado no disco, ver
 // src-tauri/src/storage_crypto.rs — arquivo novo entra na lista de lá também):
@@ -34,7 +41,7 @@ const STORE_FILES = [
 ];
 
 // Apaga TUDO que o app persiste — coleções, environments, workspaces, abas,
-// config e token do GitHub sync, histórico de respostas/load test e
+// config, token e senha do GitHub sync, chave da API do Claude, token do MCP, histórico de respostas/load test e
 // preferências de UI (tema, zoom, tamanhos de painel) — deixando o app como
 // se tivesse acabado de ser instalado. Usado pelo botão "Reset everything"
 // nas configurações. Não tem como desfazer.
@@ -55,13 +62,15 @@ export async function resetAppToFactoryDefaults(): Promise<void> {
     console.error('Erro ao apagar as cópias dos dados durante o reset:', err);
   }
 
-  // O token do GitHub fica no Credential Manager do Windows (keyring), fora
-  // dos stores acima — precisa ser apagado à parte. Falhar aqui (ex: nenhum
-  // token salvo) não pode impedir o resto do reset.
-  try {
-    await deleteSecret(GH_TOKEN_KEY);
-  } catch (err) {
-    console.error('Erro ao apagar o token do GitHub durante o reset:', err);
+  // Os segredos ficam no Credential Manager do Windows (keyring), fora dos
+  // stores acima — precisam ser apagados à parte. Falhar num deles não pode
+  // impedir o resto do reset.
+  for (const key of SECRET_KEYS) {
+    try {
+      await deleteSecret(key);
+    } catch (err) {
+      console.error(`Erro ao apagar ${key} durante o reset:`, err);
+    }
   }
 
   try {

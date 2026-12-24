@@ -311,22 +311,10 @@ export function markerCounts(items: CollectionItem[]): Map<string, number> {
 }
 
 /**
- * Ids atribuídos na árvore que não existem no catálogo.
- *
- * Acontece de verdade: alguém do time apaga um marcador e dá push; quem
- * puxa recebe a árvore com o id ainda nos nós. Sem isso, a marca vira um
- * ponto invisível que nenhum filtro alcança e nenhuma tela mostra.
+ * Tira da árvore toda marca sem marcador correspondente no catálogo. Acontece
+ * de verdade: alguém do time apaga um marcador e envia, e quem puxa recebe a
+ * árvore com o id ainda nos nós — uma marca que nenhuma tela mostra.
  */
-export function orphanMarkerIds(items: CollectionItem[], catalog: Marker[]): string[] {
-  const known = new Set(catalog.map(m => m.id));
-  const orphans = new Set<string>();
-  walk(items, item => {
-    for (const id of markersOf(item)) if (!known.has(id)) orphans.add(id);
-  });
-  return [...orphans];
-}
-
-/** Tira da árvore toda marca sem marcador correspondente no catálogo. */
 export function purgeOrphans(items: CollectionItem[], catalog: Marker[]): CollectionItem[] {
   const known = new Set(catalog.map(m => m.id));
   return mapNodes(items, item => {

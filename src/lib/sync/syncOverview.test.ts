@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import { nodeHashes } from '@/lib/syncBase';
 import { rebaseCollections } from './rebase';
-import { buildSyncOverview, filterOverview, namePathTo, overviewCounts } from './syncOverview';
+import { buildSyncOverview, filterOverview, namePathTo, overviewCounts, withContentPreviews } from './syncOverview';
 
 const req = (id: string, body = ''): CollectionItem => ({
   id,
@@ -48,6 +48,34 @@ it('counts marker changes as incoming, only for the whole workspace', () => {
   });
 });
 
+
+describe('the whole request, as text', () => {
+  const withToken = (id: string, value: string) => {
+    const item = req(id);
+    return { ...item, request: { ...item.request!, headers: [{ key: 'Authorization', value, enabled: true }] } } as CollectionItem;
+  };
+  const contentOf = (local: CollectionItem[], remote: CollectionItem[], base: CollectionItem[]) => {
+    const result = rebaseCollections(local, remote, nodeHashes(base), new Set(['A']));
+    const shown = withContentPreviews(buildSyncOverview(result, noEnv), local, remote);
+    return [...shown.incoming, ...shown.outgoing, ...shown.conflicts][0].fields.find(f => f.field === 'content')!;
+  };
+
+  it('never shows a credential header in full', () => {
+    const local = [col('A', [withToken('new', 'Bearer SECRET-VALUE-123456')])];
+    const content = contentOf(local, [col('A', [])], [col('A', [])]);
+    expect(content.before).toContain('Authorization: Bearer…3456');
+    expect(content.before).not.toContain('SECRET-VALUE');
+    // Com variável não há segredo: aparece como está.
+    expect(contentOf([col('A', [withToken('new', 'Bearer {{token}}')])], [col('A', [])], [col('A', [])]).before).toContain('Bearer {{token}}');
+  });
+
+  it('two different secrets with the same mask still show as a change', () => {
+    const synced = [col('A', [withToken('r', 'aaaaaaaaaa')])];
+    const content = contentOf([col('A', [withToken('r', 'bbbbbbbbbb')])], synced, synced);
+    expect(content.after).toContain('(different)');
+    expect(content.before).not.toBe(content.after);
+  });
+});
 
 describe('recorte numa pasta ou request', () => {
   const tree = col('A', [{ id: 'F', name: 'Flow', type: 'folder', item: [req('step1'), req('step2')] } as CollectionItem, req('other')]);

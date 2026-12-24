@@ -116,20 +116,3 @@ export function acquireWorkspaceChange(
 export function syncLockHolder(): string | null {
   return holder?.what ?? null;
 }
-
-/**
- * Roda `run` com a trava. Ocupada: não roda e devolve `{ busy: true }`.
- * A trava sai mesmo se `run` falhar.
- */
-export async function withSyncLock<T>(
-  what: string,
-  run: (token: string) => Promise<T>
-): Promise<{ busy: true } | { busy: false; value: T }> {
-  const token = acquireSyncLock(what);
-  if (!token) return { busy: true };
-  try {
-    return { busy: false, value: await run(token) };
-  } finally {
-    releaseSyncLock(token);
-  }
-}

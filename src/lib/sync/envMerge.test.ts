@@ -153,6 +153,14 @@ describe('valores pro diff da Central', () => {
     expect(r.values['5by5 › url']).toEqual({ local: 'https://new', remote: 'https://old' });
   });
 
+  it('variável secret, ou com cara de credencial, vem mascarada', () => {
+    const secret = (value: string): Environment[] => [{ id: 'e1', name: 'Dev', values: [{ key: 'pin', value, type: 'secret', enabled: true }] }];
+    expect(rebaseEnvironments(secret('1111'), secret('2222'), environmentHashes(secret('2222'))).values['Dev › pin'])
+      .toEqual({ local: '••••', remote: '•••• (different)' });
+    const r = rebaseEnvironments([env({ url: 'x', client_secret: 'abcdef-0123456789' }, 'e2', 'novo')], [], null);
+    expect(r.values['novo'].local).toBe('url = x\nclient_secret = abcdef…6789 (17 chars)');
+  });
+
   it('environment só daqui vem como "chave = valor", sem token de sessão', () => {
     const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln';
     const local = [env({ url: 'x', bearerToken: JWT }, 'e2', 'novo')];

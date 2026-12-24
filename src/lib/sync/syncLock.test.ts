@@ -7,7 +7,6 @@ import {
   releaseSyncLock,
   syncLockHolder,
   syncQueueLength,
-  withSyncLock,
 } from './syncLock';
 
 describe('sync lock', () => {
@@ -39,16 +38,6 @@ describe('sync lock', () => {
     expect(holdsSyncLock(push)).toBe(false);
   });
 
-  it('withSyncLock releases even when the operation fails, and reports busy', async () => {
-    await expect(
-      withSyncLock('pull', async () => {
-        expect(await withSyncLock('push', async () => 'ran')).toEqual({ busy: true });
-        throw new Error('network');
-      })
-    ).rejects.toThrow('network');
-    expect(syncLockHolder()).toBeNull();
-    expect(await withSyncLock('push', async () => 'ran')).toEqual({ busy: false, value: 'ran' });
-  });
 });
 
 describe('sync lock — queue', () => {

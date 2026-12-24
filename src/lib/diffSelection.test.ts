@@ -1,7 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import {
-  toggleNode,
-  toggleRoot,
   rootState,
   conflictingIds,
   summarize,
@@ -25,44 +23,6 @@ const node = (id: string, rootId: string, change: DiffNode['change'] = 'modified
 });
 
 const nodes = [node('a1', 'c1'), node('a2', 'c1', 'added'), node('b1', 'c2', 'removed')];
-
-describe('toggleNode', () => {
-  it('marca e desmarca', () => {
-    const once = toggleNode(new Set(), 'a1');
-    expect(once.has('a1')).toBe(true);
-    expect(toggleNode(once, 'a1').has('a1')).toBe(false);
-  });
-
-  it('não altera o conjunto recebido', () => {
-    const original = new Set(['a1']);
-    toggleNode(original, 'a2');
-    expect(original.size).toBe(1);
-  });
-});
-
-describe('toggleRoot', () => {
-  it('marca a collection inteira', () => {
-    const next = toggleRoot(new Set(), nodes, 'c1');
-    expect(next.has('a1') && next.has('a2')).toBe(true);
-    expect(next.has('b1')).toBe(false);
-  });
-
-  it('desmarca quando já estava tudo marcado', () => {
-    const all = toggleRoot(new Set(), nodes, 'c1');
-    expect(toggleRoot(all, nodes, 'c1').size).toBe(0);
-  });
-
-  // Caixa em estado intermediário: clicar completa, não esvazia.
-  it('a partir de parcial, completa a seleção', () => {
-    const next = toggleRoot(new Set(['a1']), nodes, 'c1');
-    expect(next.has('a1') && next.has('a2')).toBe(true);
-  });
-
-  it('não mexe nas outras collections', () => {
-    const next = toggleRoot(new Set(['b1']), nodes, 'c1');
-    expect(next.has('b1')).toBe(true);
-  });
-});
 
 describe('rootState', () => {
   it('none, partial e all', () => {
