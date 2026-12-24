@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { save } from '@tauri-apps/plugin-dialog';
+import { open, save } from '@tauri-apps/plugin-dialog';
 import { dirname, join } from '@tauri-apps/api/path';
 import { currentMonitor, type Monitor } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
@@ -553,6 +553,21 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     }
   };
 
+  const editSavedVideo = async () => {
+    try {
+      const folder = await loadDefaultVideoFolder();
+      const path = await open({ defaultPath: folder ?? undefined, filters: [{ name: 'MP4', extensions: ['mp4'] }] });
+      if (!path) return; // desistiu: continua na escolha
+      setSavedPath(path);
+      setPhase('editing');
+    } catch (e) {
+      const message = `Não deu pra escolher o vídeo: ${e instanceof Error ? e.message : String(e)}`;
+      setError(message);
+      setPhase('error');
+      onErrorRef.current?.(message);
+    }
+  };
+
   togglePauseRef.current = () => void togglePause();
   handleStopRef.current = () => void handleStop();
 
@@ -568,7 +583,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       >
         <div
           onClick={e => e.stopPropagation()}
-          className="flex items-center gap-2 rounded-md border border-pm-border bg-pm-surface p-3 shadow-xl"
+          className="flex max-w-[94vw] items-stretch gap-2 rounded-md border border-pm-border bg-pm-surface p-3 shadow-xl"
         >
           <button
             onClick={() => chooseSource('window')}
@@ -590,6 +605,13 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
           >
             Área da tela
             <span className="text-[11px] font-normal text-pm-text-muted">Arrasta pra escolher o tamanho, em qualquer lugar da tela</span>
+          </button>
+          <button
+            onClick={() => void editSavedVideo()}
+            className="flex flex-col items-start gap-0.5 rounded border-l border-pm-border px-3 py-2 text-left text-[13px] font-medium text-pm-text hover:bg-pm-hover"
+          >
+            Editar vídeo salvo
+            <span className="text-[11px] font-normal text-pm-text-muted">Corta ou vira GIF, sem gravar de novo</span>
           </button>
         </div>
       </div>

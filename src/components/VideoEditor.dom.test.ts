@@ -6,7 +6,11 @@ import { createRoot, type Root } from 'react-dom/client';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke, convertFileSrc: (path: string) => `asset://${path}` }));
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke,
+  convertFileSrc: (path: string) => `asset://${path}`,
+  Channel: class { onmessage: (value: number) => void = () => {}; },
+}));
 
 import { VideoEditor } from './VideoEditor';
 
@@ -65,7 +69,7 @@ describe('VideoEditor', () => {
     expect(kinds()).toEqual(['removed', 'kept', 'removed', 'kept', 'removed']);
     expect(container.textContent).toContain('Resultado: 20,0 s, 2 trechos emendados');
     await click('Salvar corte');
-    expect(calls('trim_video')).toEqual([{ path: 'C:\\v.mp4', parts: [[10, 20], [30, 40]] }]);
+    expect(calls('trim_video')).toEqual([{ path: 'C:\\v.mp4', parts: [[10, 20], [30, 40]], progress: expect.anything() }]);
     expect(container.textContent).toContain('v-corte.mp4 (1,0 MB)');
   });
 
@@ -208,6 +212,72 @@ describe('VideoEditor', () => {
     expect(document.activeElement).toBe(container.querySelector('input'));
     await key('Tab', { shiftKey: true });
     expect(document.activeElement).toBe(button('Salvar corte'));
+  });
+
+  it('arrastar a divisa ajusta o corte, num "Desfazer" só; as setas também ajustam', async () => {
+    await open();
+    await goTo('30');
+    await click('Dividir');
+    await click('Remover parte');
+    const grip = container.querySelector<HTMLElement>('[data-boundary]')!;
+    vi.spyOn(grip.parentElement!, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 900.4 } as DOMRect);
+    grip.setPointerCapture = () => {};
+    const pointer = (type: string, clientX: number) => act(async () => {
+      grip.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, pointerId: 1 }));
+    });
+    await pointer('pointermove', 700); // sem apertar, não arrasta
+    expect(container.textContent).toContain('Resultado: 30,0 s');
+    await pointer('pointerdown', 300);
+    await pointer('pointermove', 350);
+    await pointer('pointermove', 400);
+    await key('Delete'); // tecla no meio do arrasto não vale
+    await pointer('lostpointercapture', 400);
+    expect(container.textContent).toContain('Resultado: 40,0 s');
+    expect(container.textContent).not.toContain('Parte removida');
+    for (const repeat of [false, true, true]) { // segurar a seta
+      await act(async () => { grip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, repeat, bubbles: true })); });
+    }
+    expect(container.textContent).toContain('Resultado: 43,0 s');
+    await click('Desfazer');
+    expect(container.textContent).toContain('Resultado: 40,0 s');
+    await click('Desfazer');
+    expect(container.textContent).toContain('Resultado: 30,0 s');
+    await act(async () => { // arrasto rápido: solta antes de a tela redesenhar
+      for (const [type, clientX] of [['pointerdown', 300], ['pointermove', 400], ['lostpointercapture', 400]] as const) {
+        grip.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, pointerId: 1 }));
+      }
+    });
+    expect(container.textContent).toContain('Resultado: 40,0 s');
+    await click('Desfazer');
+    expect(container.textContent).toContain('Resultado: 30,0 s');
+  });
+
+  it('exportação mostra o progresso e dá pra cancelar', async () => {
+    let finish!: (file: null) => void;
+    const base = invoke.getMockImplementation()!;
+    invoke.mockImplementation((cmd: string) => (cmd === 'trim_video' ? new Promise(resolve => { finish = resolve; }) : base(cmd)));
+    await open();
+    await goTo('30');
+    await click('Dividir');
+    await click('Salvar corte');
+    await act(async () => { calls('trim_video')[0].progress.onmessage(42); });
+    expect(container.querySelector('progress')!.value).toBe(42);
+    await click('Cancelar');
+    expect(calls('cancel_export')).toHaveLength(1);
+    expect(button('Cancelar').disabled).toBe(true);
+    await act(async () => { finish(null); });
+    expect(container.textContent).toContain('Exportação cancelada');
+    expect(container.textContent).not.toContain('Salvo:');
+    await key('Escape'); // cancelou: os cortes ainda não foram exportados
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('copia o arquivo exportado e avisa', async () => {
+    await open();
+    await click('Salvar corte');
+    await click('Copiar arquivo');
+    expect(calls('copy_exported_file')).toEqual([{ path: 'C:\\v-corte.mp4' }]);
+    expect(button('Copiado!')).toBeTruthy();
   });
 
   it('tempo passa de um minuto como minutos', async () => {

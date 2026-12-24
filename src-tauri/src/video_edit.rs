@@ -2,7 +2,11 @@
 // (Windows.Media.Editing): nada de ffmpeg junto do instalador. Só existe no
 // Windows, como a gravação (screen_recorder.rs).
 
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::Serialize;
+use tauri::ipc::Channel;
 use tauri::Manager;
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -15,12 +19,20 @@ pub struct ExportedFile {
 /// Trecho do vídeo original (início, fim), em segundos.
 type Part = (f64, f64);
 
+type AnyError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Recebe quanto já foi (0 a 100) e devolve erro se a pessoa cancelou.
+type OnProgress<'a> = &'a dyn Fn(f64) -> Result<(), AnyError>;
+
 #[cfg(target_os = "windows")]
 mod imp {
     use std::collections::HashSet;
     use std::fs::File;
     use std::io::{BufWriter, Write};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
 
     use color_quant::NeuQuant;
     use gif::{DisposalMethod, Encoder, Frame, Repeat};
@@ -37,10 +49,9 @@ mod imp {
         MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_VERSION,
     };
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows_future::{AsyncOperationProgressHandler, AsyncStatus};
 
-    use super::{ExportedFile, Part};
-
-    type AnyError = Box<dyn std::error::Error + Send + Sync>;
+    use super::{AnyError, ExportedFile, OnProgress, Part};
 
     const TICKS_PER_SEC: f64 = 10_000_000.0;
     /// Largura máxima do GIF: texto ainda legível, arquivo que cabe num bug.
@@ -129,7 +140,7 @@ mod imp {
     }
 
     /// MP4 só com as partes escolhidas, uma emendada na outra.
-    pub fn trim(path: &str, parts: &[Part]) -> Result<ExportedFile, AnyError> {
+    pub fn trim(path: &str, parts: &[Part], on_progress: OnProgress) -> Result<ExportedFile, AnyError> {
         let video = Video::open(path)?;
         let composition = MediaComposition::new()?;
         for (start, end) in valid_parts(parts, video.duration)? {
@@ -141,9 +152,29 @@ mod imp {
         export(path, "-corte", "mp4", |file, dest| {
             drop(file); // quem escreve é o Windows, pelo caminho
             let dest = StorageFile::GetFileFromPathAsync(&HSTRING::from(dest))?.join()?;
-            let reason = composition
-                .RenderToFileWithProfileAsync(&dest, MediaTrimmingPreference::Precise, &video.profile)?
-                .join()?;
+            let render = composition.RenderToFileWithProfileAsync(
+                &dest,
+                MediaTrimmingPreference::Precise,
+                &video.profile,
+            )?;
+            let percent = Arc::new(AtomicU64::new(0));
+            let latest = percent.clone();
+            render.SetProgress(&AsyncOperationProgressHandler::new(move |_, value: windows::core::Ref<f64>| {
+                latest.store(value.to_bits(), Ordering::Relaxed);
+                Ok(())
+            }))?;
+            while render.Status()? == AsyncStatus::Started {
+                if let Err(e) = on_progress(f64::from_bits(percent.load(Ordering::Relaxed))) {
+                    render.Cancel()?;
+                    // Só depois de parar de verdade o Windows solta o arquivo.
+                    while render.Status()? == AsyncStatus::Started {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    return Err(e);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let reason = render.join()?;
             if reason != TranscodeFailureReason::None {
                 return Err(format!("o Windows não conseguiu gerar o vídeo (código {}).", reason.0).into());
             }
@@ -152,13 +183,15 @@ mod imp {
     }
 
     /// GIF só com as partes escolhidas, uma emendada na outra.
-    pub fn gif(path: &str, parts: &[Part]) -> Result<ExportedFile, AnyError> {
+    pub fn gif(path: &str, parts: &[Part], on_progress: OnProgress) -> Result<ExportedFile, AnyError> {
         let video = Video::open(path)?;
         let parts = valid_parts(parts, video.duration)?;
         let (width, height) = video.gif_size()?;
         let step = i64::from(GIF_DELAY) * 100_000; // centésimos de segundo em ticks de 100ns
         export(path, "", "gif", |file, _| {
             let mut gif = GifWriter::new(BufWriter::new(file), u16::try_from(width)?, u16::try_from(height)?)?;
+            let total: f64 = parts.iter().map(|(start, end)| end - start).sum();
+            let mut before = 0.0;
             for (start, end) in parts {
                 let first = time(start).Duration;
                 let count = ((time(end).Duration - first + step / 2) / step).max(1);
@@ -166,6 +199,8 @@ mod imp {
                 let mut done = 0;
                 // Um quadro vale até chegar o próximo.
                 read_frames(path, (width, height), first, |frame, at| {
+                    let seconds = (at - first) as f64 / TICKS_PER_SEC;
+                    on_progress((before + seconds.clamp(0.0, end - start)) / total * 100.0)?;
                     let until = ((at - first + step - 1) / step).clamp(done, count);
                     if let (Some(shown), true) = (&shown, until > done) {
                         gif.push(&rgba(shown)?, until - done)?;
@@ -177,6 +212,7 @@ mod imp {
                 if done < count {
                     gif.push(&rgba(&shown.ok_or("nenhum quadro no trecho escolhido.")?)?, count - done)?;
                 }
+                before += end - start;
             }
             gif.finish()
         })
@@ -453,32 +489,53 @@ mod imp {
         #[ignore]
         fn corta_e_exporta_um_video_real() {
             let path = std::env::var("DEVFLOW_VIDEO").unwrap();
+            let highest = std::cell::Cell::new(0.0f64);
+            let on_progress = |percent: f64| {
+                assert!((0.0..=100.0).contains(&percent), "{percent}");
+                highest.set(highest.get().max(percent));
+                Ok(())
+            };
             let started = std::time::Instant::now();
-            let cut = trim(&path, &[(1.3, 3.3), (5.0, 6.0)]).unwrap();
+            let cut = trim(&path, &[(1.3, 3.3), (5.0, 6.0)], &on_progress).unwrap();
             println!("{cut:?} em {:?}", started.elapsed());
             assert!((duration(&cut.path).unwrap() - 3.0).abs() < 0.15);
             let started = std::time::Instant::now();
-            println!("{:?} em {:?}", gif(&path, &[(0.0, 2.0), (4.0, 10.0)]).unwrap(), started.elapsed());
+            println!("MP4 chegou a {}%", highest.replace(0.0));
+            println!("{:?} em {:?}", gif(&path, &[(0.0, 2.0), (4.0, 10.0)], &on_progress).unwrap(), started.elapsed());
+            assert!(highest.get() > 90.0);
+
+            // Cancelar no meio para logo e não deixa arquivo.
+            let files = || std::fs::read_dir(Path::new(&path).parent().unwrap()).unwrap().count();
+            let before = files();
+            for export in [trim, gif] {
+                let started = std::time::Instant::now();
+                let canceled = export(&path, &[(0.0, 10.0)], &|percent| {
+                    if percent > 5.0 { Err("cancelado".into()) } else { Ok(()) }
+                });
+                println!("cancelado em {:?}: {canceled:?}", started.elapsed());
+                assert_eq!(canceled.unwrap_err().to_string(), "cancelado");
+                assert_eq!(files(), before);
+            }
         }
     }
 }
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
-    use super::{ExportedFile, Part};
+    use super::{AnyError, ExportedFile, OnProgress, Part};
 
     const UNSUPPORTED: &str = "Editar vídeo só funciona no Windows.";
 
-    pub fn duration(_: &str) -> Result<f64, &'static str> {
-        Err(UNSUPPORTED)
+    pub fn duration(_: &str) -> Result<f64, AnyError> {
+        Err(UNSUPPORTED.into())
     }
 
-    pub fn trim(_: &str, _: &[Part]) -> Result<ExportedFile, &'static str> {
-        Err(UNSUPPORTED)
+    pub fn trim(_: &str, _: &[Part], _: OnProgress) -> Result<ExportedFile, AnyError> {
+        Err(UNSUPPORTED.into())
     }
 
-    pub fn gif(_: &str, _: &[Part]) -> Result<ExportedFile, &'static str> {
-        Err(UNSUPPORTED)
+    pub fn gif(_: &str, _: &[Part], _: OnProgress) -> Result<ExportedFile, AnyError> {
+        Err(UNSUPPORTED.into())
     }
 }
 
@@ -496,12 +553,56 @@ pub fn open_video(app: tauri::AppHandle, path: String) -> Result<f64, String> {
     Ok(duration)
 }
 
-#[tauri::command(async)]
-pub fn trim_video(path: String, parts: Vec<Part>) -> Result<ExportedFile, String> {
-    imp::trim(&path, &parts).map_err(|e| e.to_string())
+/// A tela só exporta um por vez, então um aviso só basta.
+static CANCELED: AtomicBool = AtomicBool::new(false);
+
+/// Roda a exportação avisando a tela a cada 1%. `None` = a pessoa cancelou.
+fn run_export(
+    progress: Channel<u32>,
+    export: impl FnOnce(OnProgress) -> Result<ExportedFile, AnyError>,
+) -> Result<Option<ExportedFile>, String> {
+    CANCELED.store(false, Ordering::Relaxed);
+    let sent = Cell::new(0);
+    let result = export(&|percent| {
+        if CANCELED.load(Ordering::Relaxed) {
+            return Err("cancelado".into());
+        }
+        let percent = percent as u32;
+        if percent > sent.replace(percent) {
+            let _ = progress.send(percent);
+        }
+        Ok(())
+    });
+    match result {
+        Err(_) if CANCELED.load(Ordering::Relaxed) => Ok(None),
+        result => result.map(Some).map_err(|e| e.to_string()),
+    }
 }
 
 #[tauri::command(async)]
-pub fn export_gif(path: String, parts: Vec<Part>) -> Result<ExportedFile, String> {
-    imp::gif(&path, &parts).map_err(|e| e.to_string())
+pub fn trim_video(path: String, parts: Vec<Part>, progress: Channel<u32>) -> Result<Option<ExportedFile>, String> {
+    run_export(progress, |on_progress| imp::trim(&path, &parts, on_progress))
+}
+
+#[tauri::command(async)]
+pub fn export_gif(path: String, parts: Vec<Part>, progress: Channel<u32>) -> Result<Option<ExportedFile>, String> {
+    run_export(progress, |on_progress| imp::gif(&path, &parts, on_progress))
+}
+
+#[tauri::command]
+pub fn cancel_export() {
+    CANCELED.store(true, Ordering::Relaxed);
+}
+
+/// Copia o ARQUIVO, como o Ctrl+C do Explorer: copiado como imagem, o GIF colava
+/// parado.
+#[tauri::command(async)]
+pub fn copy_exported_file(path: String) -> Result<(), String> {
+    let is_export = std::path::Path::new(&path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gif") || e.eq_ignore_ascii_case("mp4"));
+    if !is_export {
+        return Err("só dá pra copiar vídeos e GIFs.".into());
+    }
+    arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set().file_list(&[path])).map_err(|e| e.to_string())
 }

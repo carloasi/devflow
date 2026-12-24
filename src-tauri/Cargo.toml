@@ -40,6 +40,9 @@ keyring = "2"
 ring = "0.17"
 tauri-plugin-store = "2"
 tauri-plugin-clipboard-manager = "2.3.2"
+# Copiar um ARQUIVO (GIF exportado): o plugin acima, que já usa este crate, só copia
+# texto e imagem parada.
+arboard = { version = "3.6", default-features = false }
 
 # gRPC (grpc.rs): transporte HTTP/2 + TLS com os certificados do sistema
 # (inclui CAs corporativas), mensagens dinâmicas montadas a partir do
@@ -80,6 +83,7 @@ windows-capture = "2.0.1"
 # windows-capture já traz.
 gif = "0.14"
 color_quant = "1.1"
+windows-future = "0.3"
 windows = { version = "0.62", features = [
   "Foundation_Collections",
   "Graphics_Imaging",

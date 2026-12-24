@@ -1,11 +1,11 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { convertFileSrc, invoke } from '@tauri-apps/api/core';
+import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { Pause, Play, Redo2, RotateCcw, Undo2 } from 'lucide-react';
-import { keptRanges, nextPlayable, partIndexAt, removeSide, splitAt, toggleRemoved, type VideoPart } from '@/lib/videoParts';
+import { keptRanges, moveBoundary, nextPlayable, partIndexAt, removeSide, splitAt, toggleRemoved, type VideoPart } from '@/lib/videoParts';
 
-// Corta o vídeo recém-gravado em quantas partes quiser e exporta o que sobrou em
+// Corta um vídeo (recém-gravado ou já salvo) em quantas partes quiser e exporta o que sobrou em
 // MP4 ou GIF (video_edit.rs no backend). O original nunca muda: cada exportação é
 // um arquivo novo ao lado dele. A prévia toca o próprio original, pulando as
 // partes removidas; `open_video` libera só este arquivo pro WebView.
@@ -46,6 +46,23 @@ export function RevealButton({ path }: { path: string }) {
   );
 }
 
+function CopyFileButton({ path, onError }: { path: string; onError: (message: string) => void }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      onClick={() => {
+        invoke('copy_exported_file', { path })
+          .then(() => setCopied(true))
+          .catch(e => onError(`Não deu pra copiar o arquivo: ${messageOf(e)}`));
+      }}
+      title="Copia o arquivo, pra colar no bug, no chat ou numa pasta"
+      className={buttonClass}
+    >
+      {copied ? 'Copiado! Cole com Ctrl+V' : 'Copiar arquivo'}
+    </button>
+  );
+}
+
 export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -59,6 +76,12 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [busy, setBusy] = useState<'mp4' | 'gif' | null>(null);
+  const [progress, setProgress] = useState(0);
+  const [canceling, setCanceling] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const timelineRef = useRef<HTMLDivElement>(null);
+  // Divisa sendo arrastada, e as partes de antes: o arrasto inteiro é um "Desfazer" só.
+  const dragRef = useRef<{ index: number; before: VideoPart[]; latest: VideoPart[]; fromX: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<{ path: string; bytes: number } | null>(null);
 
@@ -141,8 +164,33 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
     // A divisa já é da parte removida: volta um tiquinho pra ficar no que sobrou.
     seek(time - 0.01);
   };
-  // Só dá pra abrir o editor logo depois de gravar: sem perguntar, um Esc sem
-  // querer perdia todos os cortes.
+  // Mostra o quadro do lado que fica: em cima da divisa já é o da parte seguinte.
+  const seekBoundary = (all: VideoPart[], index: number) => seek(all[index].end - (all[index + 1].removed ? 0.01 : 0));
+  const adjustBoundary = (index: number, value: number, repeat: boolean) => {
+    const next = moveBoundary(parts, index, value);
+    // Segurar a seta é um "Desfazer" só, guardado no primeiro toque.
+    if (repeat) setParts(next);
+    else apply(next);
+    seekBoundary(next, index);
+  };
+  const dragBoundary = (clientX: number) => {
+    const drag = dragRef.current;
+    const bar = timelineRef.current?.getBoundingClientRect();
+    if (!drag || !bar) return;
+    const next = moveBoundary(drag.before, drag.index, drag.before[drag.index].end + ((clientX - drag.fromX) / bar.width) * duration);
+    drag.latest = next; // soltar pode vir antes de a tela redesenhar
+    setParts(next);
+    seekBoundary(next, drag.index);
+  };
+  const endDrag = () => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (!drag || drag.latest === drag.before) return;
+    setHistory([...history, drag.before]);
+    setUndone([]);
+    setConfirmingClose(false);
+  };
+  // Sem perguntar, um Esc sem querer perdia todos os cortes.
   const requestClose = () => {
     if (edited && parts !== exported) setConfirmingClose(true);
     else onClose();
@@ -154,12 +202,13 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
   onKeyRef.current = e => {
     if (e.key === 'Tab') {
       // Sem isto o Tab ia pros botões do app, escondidos atrás do editor.
-      const items = [...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])') ?? [])];
+      const items = [...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [data-boundary]') ?? [])];
       const index = items.indexOf(document.activeElement as HTMLElement);
       items.at((index + (e.shiftKey ? -1 : 1)) % items.length)?.focus();
       return true;
     }
     if (busy) return false;
+    if (dragRef.current) return true; // no meio do arrasto, uma tecla bagunçava o "Desfazer"
     const arrow = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
     // Tecla segurada só vale pra andar: Delete ficava removendo e restaurando.
     if (e.repeat && !arrow) return true;
@@ -177,6 +226,12 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return false;
     const step = e.shiftKey ? 1 : STEP;
+    const boundary = e.target instanceof HTMLElement ? e.target.dataset.boundary : undefined;
+    if (arrow && boundary) {
+      const index = Number(boundary);
+      adjustBoundary(index, parts[index].end + (e.key === 'ArrowLeft' ? -step : step), e.repeat);
+      return true;
+    }
     // Num botão focado pelo teclado, espaço continua sendo "apertar o botão".
     if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) togglePlay();
     else if (e.key === 'ArrowLeft') seek(time - step);
@@ -200,19 +255,36 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
   const run = async (kind: 'mp4' | 'gif') => {
     videoRef.current?.pause();
     setBusy(kind);
+    setProgress(0);
     setError(null);
+    setNotice(null);
     setSaved(null);
+    const channel = new Channel<number>();
+    channel.onmessage = setProgress;
     try {
-      setSaved(await invoke(kind === 'gif' ? 'export_gif' : 'trim_video', { path, parts: ranges }));
-      setExported(parts);
-      setConfirmingClose(false);
+      const file = await invoke<{ path: string; bytes: number } | null>(
+        kind === 'gif' ? 'export_gif' : 'trim_video',
+        { path, parts: ranges, progress: channel },
+      );
+      if (file) {
+        setSaved(file);
+        setExported(parts);
+        setConfirmingClose(false);
+      } else {
+        setNotice('Exportação cancelada. Nenhum arquivo foi criado.');
+      }
     } catch (e) {
       const message = `Não deu pra ${kind === 'gif' ? 'gerar o GIF' : 'cortar o vídeo'}: ${messageOf(e)}`;
       setError(message);
       onError?.(message);
     } finally {
       setBusy(null);
+      setCanceling(false);
     }
+  };
+  const cancelExport = () => {
+    setCanceling(true);
+    invoke('cancel_export').catch(e => { setCanceling(false); setError(`Não deu pra cancelar: ${messageOf(e)}`); });
   };
 
   const length = ranges.reduce((total, [start, end]) => total + end - start, 0);
@@ -260,7 +332,7 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
         </div>
 
         {duration > 0 && (
-          <div className="relative h-9 shrink-0">
+          <div ref={timelineRef} className="relative mb-3 h-9 shrink-0">
             {parts.map((part, i) => (
               <div
                 key={part.start}
@@ -283,6 +355,31 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
               onChange={e => seek(Number(e.target.value))}
               className="absolute inset-0 h-full w-full cursor-pointer appearance-none bg-transparent [&::-webkit-slider-thumb]:h-9 [&::-webkit-slider-thumb]:w-0.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:bg-pm-text"
             />
+            {/* Pegadores embaixo da barra: em cima dela disputariam o clique com o
+                cursor, que fica bem na divisa logo depois de dividir. */}
+            {ready && parts.slice(0, -1).map((part, i) => (
+              <div
+                key={i}
+                data-boundary={i}
+                role="slider"
+                tabIndex={0}
+                aria-label={`Divisa ${i + 1}`}
+                aria-valuemin={part.start}
+                aria-valuemax={parts[i + 1].end}
+                aria-valuenow={part.end}
+                aria-valuetext={seconds(part.end)}
+                title="Arraste pra ajustar o corte (ou use ← →)"
+                onPointerDown={e => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  videoRef.current?.pause();
+                  dragRef.current = { index: i, before: parts, latest: parts, fromX: e.clientX };
+                }}
+                onPointerMove={e => dragBoundary(e.clientX)}
+                onLostPointerCapture={endDrag}
+                className="absolute top-full h-3 w-3 -translate-x-1/2 cursor-col-resize touch-none rounded-sm border border-pm-surface bg-pm-text-secondary hover:bg-pm-text"
+                style={{ left: `${(part.end / duration) * 100}%` }}
+              />
+            ))}
           </div>
         )}
 
@@ -316,23 +413,31 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
         </div>
 
         <p className="text-[11px] text-pm-text-muted">
-          Espaço toca · S divide · Delete remove ou restaura · ← → andam 0,1 s (com Shift, 1 s) · Ctrl+Z desfaz · Ctrl+Y refaz
+          Espaço toca · S divide · Delete remove ou restaura · ← → andam 0,1 s (com Shift, 1 s) · arraste o pegador embaixo da divisa pra ajustar · Ctrl+Z desfaz · Ctrl+Y refaz
         </p>
         <div aria-live="polite" className="text-[12px] text-pm-text-secondary">
-          {busy === 'gif' && 'Gerando o GIF... pode levar alguns segundos.'}
-          {busy === 'mp4' && 'Cortando o vídeo...'}
+          {busy && (
+            <div className="flex items-center gap-2">
+              <span>{canceling ? 'Cancelando...' : busy === 'gif' ? 'Gerando o GIF...' : 'Cortando o vídeo...'}</span>
+              <progress max={100} value={progress} aria-label="Progresso da exportação" className="h-1.5 flex-1 appearance-none overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-pm-border [&::-webkit-progress-value]:bg-pm-accent" />
+              <span aria-hidden="true" className="w-9 text-right tabular-nums">{progress}%</span>
+              <button onClick={cancelExport} disabled={canceling} className={buttonClass}>Cancelar</button>
+            </div>
+          )}
           {ready && summary}
+          {!busy && notice && <p>{notice}</p>}
           {!busy && error && <p className="break-words text-red-400">{error}</p>}
           {!busy && saved && (
             <p className="flex items-center gap-2">
               Salvo: {saved.path.split(/[\\/]/).pop()} ({(saved.bytes / 1024 / 1024).toFixed(1).replace('.', ',')} MB)
+              <CopyFileButton key={saved.path} path={saved.path} onError={setError} />
               <RevealButton path={saved.path} />
             </p>
           )}
         </div>
         {confirmingClose && (
           <div role="alert" className="flex items-center justify-end gap-2 text-[12px] text-pm-text">
-            Fechar sem exportar? Os cortes serão perdidos; o vídeo gravado continua salvo.
+            Fechar sem exportar? Os cortes serão perdidos; o vídeo original continua salvo.
             <button onClick={() => setConfirmingClose(false)} className={buttonClass}>Continuar editando</button>
             <button onClick={onClose} className={`${buttonClass} text-red-400`}>Descartar cortes</button>
           </div>

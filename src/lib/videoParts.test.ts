@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { keptRanges, nextPlayable, removeSide, splitAt, toggleRemoved, type VideoPart } from './videoParts';
+import { keptRanges, moveBoundary, nextPlayable, removeSide, splitAt, toggleRemoved, type VideoPart } from './videoParts';
 
 const whole: VideoPart[] = [{ start: 0, end: 10, removed: false }];
 
@@ -24,6 +24,15 @@ describe('videoParts', () => {
     expect(keptRanges(removeSide(parts, 5, 'before'))).toEqual([[5, 10]]);
     expect(keptRanges(removeSide(parts, 5, 'after'))).toEqual([[0, 5]]);
     expect(keptRanges(removeSide(removeSide(parts, 2, 'before'), 8, 'after'))).toEqual([[2, 8]]);
+  });
+
+  it('mover a divisa ajusta as duas partes e para antes de engolir uma delas', () => {
+    const parts = toggleRemoved(splitAt(splitAt(whole, 3), 6), 1);
+    expect(keptRanges(moveBoundary(parts, 0, 4))).toEqual([[0, 4], [6, 10]]);
+    expect(moveBoundary(parts, 0, 9)[0].end).toBeCloseTo(5.9);
+    expect(moveBoundary(parts, 1, -5)[1].end).toBeCloseTo(3.1);
+    expect(moveBoundary(parts, 0, 3)).toBe(parts);
+    expect(moveBoundary(parts, 2, 5)).toBe(parts); // a última parte não tem divisa depois
   });
 
   it('cortar de um lado que já não tem nada não muda nada', () => {

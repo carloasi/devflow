@@ -5,14 +5,14 @@ import { createRoot, type Root } from 'react-dom/client';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const { invoke, save, listeners, globalKeys } = vi.hoisted(() => ({
+const { invoke, save, openFile, listeners, globalKeys } = vi.hoisted(() => ({
   globalKeys: {} as Record<string, (e: { state: string }) => void>,
   invoke: vi.fn(),
-  save: vi.fn(),
+  save: vi.fn(), openFile: vi.fn(),
   listeners: {} as Record<string, () => void>,
 }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke, convertFileSrc: (path: string) => path }));
-vi.mock('@tauri-apps/plugin-dialog', () => ({ save }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke, convertFileSrc: (path: string) => path, Channel: class {} }));
+vi.mock('@tauri-apps/plugin-dialog', () => ({ save, open: openFile }));
 vi.mock('@tauri-apps/api/path', () => ({ join: async (...p: string[]) => p.join('/'), dirname: async () => '/novo' }));
 vi.mock('@tauri-apps/api/window', () => ({ currentMonitor: async () => null }));
 vi.mock('@tauri-apps/api/event', () => ({
@@ -121,6 +121,21 @@ describe('ScreenRecorder', () => {
     expect(Object.keys(globalKeys)).toEqual([]);
   });
 
+  it('"Editar vídeo salvo" abre o arquivo escolhido sem gravar; desistir volta pra escolha', async () => {
+    const pick = async (path: string | null) => {
+      openFile.mockResolvedValue(path);
+      await act(async () => { [...container.querySelectorAll('button')].find(b => b.textContent!.startsWith('Editar vídeo salvo'))!.click(); });
+      await wait(100);
+    };
+    await act(async () => { root.render(React.createElement(ScreenRecorder, { onClose: () => root.render(null) })); });
+    await pick(null);
+    expect(container.textContent).toContain('Tela toda');
+    await pick('/videos/antigo.mp4');
+    expect(calls('open_video')).toEqual([['open_video', { path: '/videos/antigo.mp4' }]]);
+    expect(container.querySelector('[aria-label="Cortar vídeo"]')).toBeTruthy();
+    expect(calls('start_screen_recording')).toHaveLength(0);
+  });
+
   it('depois de salvar, "Cortar / GIF" abre o editor, que não fecha sozinho e exporta', async () => {
     save.mockResolvedValue('/novo/video.mp4');
     const recorder = invoke.getMockImplementation()!;
@@ -137,7 +152,7 @@ describe('ScreenRecorder', () => {
     await act(async () => { button('Cortar / GIF').click(); });
     await wait(11_000);
     await act(async () => { button('Exportar GIF').click(); });
-    expect(calls('export_gif')).toEqual([['export_gif', { path: '/novo/video.mp4', parts: [[0, 20]] }]]);
+    expect(calls('export_gif')).toEqual([['export_gif', { path: '/novo/video.mp4', parts: [[0, 20]], progress: expect.anything() }]]);
     expect(container.textContent).toContain('video.gif (1,5 MB)');
   });
 

@@ -29,6 +29,15 @@ export function splitAt(parts: VideoPart[], time: number): VideoPart[] {
   return parts.toSpliced(index, 1, { ...part, end: time }, { ...part, start: time });
 }
 
+/** Move a divisa entre a parte `index` e a seguinte, sem passar por cima de nenhuma das duas. */
+export function moveBoundary(parts: VideoPart[], index: number, time: number): VideoPart[] {
+  const [left, right] = [parts[index], parts[index + 1]];
+  if (!left || !right) return parts;
+  const at = Math.max(left.start + MIN_PART, Math.min(time, right.end - MIN_PART));
+  if (at === left.end) return parts;
+  return parts.toSpliced(index, 2, { ...left, end: at }, { ...right, start: at });
+}
+
 /** Remove tudo que vem antes (ou depois) de `time`. Se já não há nada desse lado, devolve o mesmo array. */
 export function removeSide(parts: VideoPart[], time: number, side: 'before' | 'after'): VideoPart[] {
   let changed = false;

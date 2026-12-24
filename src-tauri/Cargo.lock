@@ -102,6 +102,7 @@ checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 name = "app"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "base64 0.22.1",
  "boa_engine",
  "color_quant",
@@ -143,6 +144,7 @@ dependencies = [
  "url",
  "windows 0.62.2",
  "windows-capture",
+ "windows-future 0.3.2",
  "winreg 0.52.0",
 ]
 
