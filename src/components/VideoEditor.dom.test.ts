@@ -280,6 +280,28 @@ describe('VideoEditor', () => {
     expect(button('Copiado!')).toBeTruthy();
   });
 
+  it('Ctrl+S salva o corte e nunca chega na request atrás do editor', async () => {
+    const behind = vi.fn();
+    window.addEventListener('keydown', behind);
+    let finish!: (file: unknown) => void;
+    const base = invoke.getMockImplementation()!;
+    invoke.mockImplementation((cmd: string) => (cmd === 'trim_video' ? new Promise(resolve => { finish = resolve; }) : base(cmd)));
+    const ctrlS = (repeat = false) => act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, repeat, bubbles: true }));
+    });
+    await open();
+    await ctrlS();
+    await ctrlS(); // exportando: não começa outra
+    expect(calls('trim_video')).toHaveLength(1);
+    await act(async () => { finish({ path: 'C:\\v-corte.mp4', bytes: 40 * 1024 }); });
+    await ctrlS(true); // tecla ainda segurada
+    expect(calls('trim_video')).toHaveLength(1);
+    expect(behind).not.toHaveBeenCalled();
+    window.removeEventListener('keydown', behind);
+    expect(container.textContent).toContain('(40 KB)');
+    expect(document.activeElement).toBe(container.querySelector('input[type=range]'));
+  });
+
   it('tempo passa de um minuto como minutos', async () => {
     await open();
     expect(container.textContent).toContain('de 1:30,0');

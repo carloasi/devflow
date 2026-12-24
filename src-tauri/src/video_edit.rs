@@ -41,6 +41,7 @@ mod imp {
     use windows::Media::Editing::{MediaClip, MediaComposition, MediaTrimmingPreference};
     use windows::Media::MediaProperties::MediaEncodingProfile;
     use windows::Media::Transcoding::TranscodeFailureReason;
+    use windows::Storage::FileProperties::VideoOrientation;
     use windows::Storage::StorageFile;
     use windows::Win32::Media::MediaFoundation::{
         IMFSample, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Video, MFStartup,
@@ -53,6 +54,8 @@ mod imp {
 
     use super::{AnyError, ExportedFile, OnProgress, Part};
 
+    /// Maior lado que o Windows consegue gravar em MP4 (H.264).
+    const MAX_MP4_SIDE: u32 = 4096;
     const TICKS_PER_SEC: f64 = 10_000_000.0;
     /// Largura máxima do GIF: texto ainda legível, arquivo que cabe num bug.
     const MAX_WIDTH: u32 = 960;
@@ -67,6 +70,18 @@ mod imp {
         TimeSpan { Duration: (seconds * TICKS_PER_SEC) as i64 }
     }
 
+    /// Tamanho da imagem exportada, dado o que está gravado no arquivo.
+    fn export_size(width: u32, height: u32, sideways: bool) -> (u32, u32) {
+        let (width, height) = if sideways { (height, width) } else { (width, height) };
+        let longest = width.max(height);
+        if longest <= MAX_MP4_SIDE {
+            return (width, height);
+        }
+        // O codificador só aceita lado par.
+        let fit = |side: u32| ((u64::from(side) * u64::from(MAX_MP4_SIDE) / u64::from(longest)) as u32 & !1).max(2);
+        (fit(width), fit(height))
+    }
+
     struct Video {
         clip: MediaClip,
         profile: MediaEncodingProfile,
@@ -77,6 +92,17 @@ mod imp {
         fn open(path: &str) -> Result<Self, AnyError> {
             let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?;
             let profile = MediaEncodingProfile::CreateFromFileAsync(&file)?.join()?;
+            // Celular grava em pé com a imagem deitada e a ordem de girar: sem trocar os
+            // lados, ela saía pequena, entre duas faixas pretas.
+            let orientation = file.Properties()?.GetVideoPropertiesAsync()?.join()?.Orientation()?;
+            let sideways = matches!(orientation, VideoOrientation::Rotate90 | VideoOrientation::Rotate270);
+            let video = profile.Video()?;
+            let original = (video.Width()?, video.Height()?);
+            let size = export_size(original.0, original.1, sideways);
+            if size != original {
+                video.SetWidth(size.0)?;
+                video.SetHeight(size.1)?;
+            }
             let clip = MediaClip::CreateFromFileAsync(&file)?.join()?;
             Ok(Self { duration: clip.OriginalDuration()?.Duration as f64 / TICKS_PER_SEC, clip, profile })
         }
@@ -473,6 +499,14 @@ mod imp {
             assert!(export(&source, "", "gif", |_, _| Err("falhou".into())).is_err());
             assert!(!dir.join("video.gif").exists());
             std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        fn tamanho_gira_video_de_celular_e_cabe_no_limite_do_windows() {
+            assert_eq!(export_size(1920, 1080, false), (1920, 1080));
+            assert_eq!(export_size(1920, 1080, true), (1080, 1920));
+            assert_eq!(export_size(5120, 1440, false), (4096, 1152));
+            assert_eq!(export_size(4500, 3001, true), (2730, 4096));
         }
 
         #[test]

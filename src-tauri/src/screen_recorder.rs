@@ -438,7 +438,9 @@ mod windows_impl {
                 let monitor = Window::from_raw_hwnd(hwnd.0 as *mut c_void)
                     .monitor()
                     .map_or_else(|| Monitor::primary().map_err(|e| e.to_string()), Ok)?;
-                capture(monitor, false, flags)?
+                // Com área escolhida, a borda é a nossa, em volta dela: a do Windows
+                // contorna o monitor todo e daria a entender que ele todo é gravado.
+                capture(monitor, region.is_some(), flags)?
             }
         };
 

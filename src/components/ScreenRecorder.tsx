@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { dirname, join } from '@tauri-apps/api/path';
-import { currentMonitor, type Monitor } from '@tauri-apps/api/window';
+import { currentMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize, type Monitor } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut';
 import { clampPoint, MIN_VIDEO_SIZE, normalizeRect, scaleRect, timestampForFileName } from './ScreenshotScrim';
@@ -12,6 +12,7 @@ import { RevealButton, VideoEditor } from './VideoEditor';
 import { DEFAULT_SCRIM_SHORTCUTS, isGlobalCombo, loadScrimShortcuts, matchesCombo, type ScrimShortcuts } from '@/lib/scrimShortcuts';
 import { loadDefaultVideoFolder, saveDefaultVideoFolder } from '@/lib/scrimVideoFolder';
 import { loadVideoQuality } from '@/lib/scrimVideoQuality';
+import { frameRect, type RecorderFrameState } from '@/lib/recorderFrame';
 import { loadClickHighlightEnabled, saveClickHighlightEnabled } from '@/lib/scrimClickHighlight';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -48,6 +49,7 @@ type CaptureMode = 'window' | 'fullScreen';
 type RegionArg = { x: number; y: number; width: number; height: number };
 type BarWindow = { close: () => Promise<void>; emit: (event: string, payload?: unknown) => Promise<void> };
 type RegionWindow = { close: () => Promise<void> };
+type FrameWindow = BarWindow & { region: boolean; stopFollowing?: () => void };
 
 interface Point {
   x: number;
@@ -65,6 +67,10 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   const [current, setCurrent] = useState<Point | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [countdown, setCountdown] = useState(3);
+  // Janela da borda e da contagem: a contagem espera ela abrir e, se não abrir,
+  // aparece aqui mesmo.
+  const [frame, setFrame] = useState<'opening' | 'ready' | 'failed'>('opening');
+  const frameWindowRef = useRef<FrameWindow | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [savedPath, setSavedPath] = useState<string | null>(null);
   // Destaque de clique (anel no ponto clicado, só cosmético): liga/desliga
@@ -72,6 +78,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   const [clickHighlightEnabled, setClickHighlightEnabled] = useState(false);
   const [pings, setPings] = useState<{ id: number; x: number; y: number }[]>([]);
   const pingIdRef = useRef(0);
+  const pickingRef = useRef(false);
 
   useEffect(() => {
     void loadClickHighlightEnabled().then(setClickHighlightEnabled);
@@ -172,6 +179,77 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     });
   };
 
+  const closeFrameWindow = () => {
+    const win = frameWindowRef.current;
+    frameWindowRef.current = null;
+    win?.stopFollowing?.();
+    if (win) void win.close().catch(() => {});
+  };
+
+  // Borda da área e contagem regressiva (recorder-frame/page.tsx), numa janela
+  // fora da captura: desenhada no próprio DevFlow, a contagem entrava no vídeo se
+  // a tela demorasse a redesenhar.
+  const openFrameWindow = async (mode: CaptureMode, region?: RegionArg) => {
+    const session = sessionRef.current;
+    const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+    const monitor = activeMonitorRef.current ?? await currentMonitor();
+    if (!monitor) throw new Error('Monitor do DevFlow não encontrado.');
+    const main = getCurrentWindow();
+    const [origin, bounds] = mode === 'window'
+      ? await Promise.all([main.innerPosition(), main.innerSize()])
+      : [monitor.position, monitor.size];
+    if (!mountedRef.current || sessionRef.current !== session) return; // cancelou
+    const rect = frameRect(region, bounds, monitor.scaleFactor);
+    const position = new PhysicalPosition(origin.x + rect.x, origin.y + rect.y);
+    const size = new PhysicalSize(rect.width, rect.height);
+    const { x, y } = position.toLogical(monitor.scaleFactor);
+    const { width, height } = size.toLogical(monitor.scaleFactor);
+    const win = new WebviewWindow(`recorder-frame-${Date.now()}`, {
+      url: '/recorder-frame',
+      x,
+      y,
+      width,
+      height,
+      resizable: false,
+      decorations: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      shadow: false,
+      transparent: true,
+      focus: false,
+      contentProtected: true,
+    });
+    const entry: FrameWindow = { close: () => win.close(), emit: (event, payload) => win.emit(event, payload), region: !!region };
+    frameWindowRef.current = entry;
+    const fail = (e: unknown) => {
+      console.error('Gravação de tela: falha ao abrir a borda da área', e);
+      if (frameWindowRef.current !== entry) return;
+      // Sem deixar o clique passar, ela travaria o que está sendo gravado.
+      closeFrameWindow();
+      setFrame('failed');
+    };
+    win.once('tauri://error', fail);
+    win.once('tauri://created', () => {
+      if (frameWindowRef.current !== entry) { void win.close().catch(() => {}); return; }
+      void (async () => {
+        await win.setIgnoreCursorEvents(true);
+        // De novo em px físicos: a posição lógica da criação erra com DPI misto.
+        await win.setPosition(position);
+        await win.setSize(size);
+        if (mode !== 'window') return;
+        // A área é da janela do DevFlow: a borda anda junto com ela.
+        const stop = await main.onMoved(() => {
+          void main.innerPosition()
+            .then(p => win.setPosition(new PhysicalPosition(p.x + rect.x, p.y + rect.y)))
+            .catch(() => {});
+        });
+        if (frameWindowRef.current === entry) entry.stopFollowing = stop;
+        else stop();
+      })().catch(fail);
+    });
+    setTimeout(() => setFrame(f => (f === 'opening' ? 'failed' : f)), 4000);
+  };
+
   // Overlay de seleção de área pro modo "Tela toda" (recorder-region/page.tsx):
   // janela transparente cobrindo o monitor inteiro (não só a área útil —
   // a gravação inclui a barra de tarefas), pra arrastar fora da janela do
@@ -245,6 +323,20 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     };
   }, []);
 
+  useEffect(() => {
+    const unlisten = listen('recorder-frame:ready', () => { if (frameWindowRef.current) setFrame('ready'); });
+    return () => { void unlisten.then(f => f()); };
+  }, []);
+
+  useEffect(() => {
+    const state: RecorderFrameState = {
+      countdown: phase === 'countdown' ? countdown : null,
+      hint: `Organize a tela... ${shortcuts.cancel} no DevFlow cancela.`,
+      border: !!frameWindowRef.current?.region,
+    };
+    if (frame === 'ready') void frameWindowRef.current?.emit('recorder-frame:state', state).catch(() => {});
+  }, [frame, phase, countdown, shortcuts.cancel]);
+
   // Mesma ideia pro overlay de seleção de área no modo "Tela toda"
   // (recorder-region/page.tsx): área escolhida ou Esc chegam por evento.
   useEffect(() => {
@@ -263,6 +355,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     return () => {
       mountedRef.current = false;
       closeBarWindow();
+      closeFrameWindow();
       closeRegionWindow();
       recordingRef.current = false;
       const session = sessionRef.current;
@@ -427,11 +520,16 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     sessionRef.current = loadVideoQuality().then(quality => invoke<string>('start_screen_recording', { mode, region, quality }));
     sessionRef.current.catch(() => {}); // o erro é tratado em beginRecording
     setCountdown(3);
+    setFrame('opening');
     setPhase('countdown');
+    openFrameWindow(mode, region).catch(e => {
+      console.error('Gravação de tela: falha ao abrir a borda da área', e);
+      setFrame('failed');
+    });
   };
 
   useEffect(() => {
-    if (phase !== 'countdown') return;
+    if (phase !== 'countdown' || frame === 'opening') return;
     // Ao chegar em "1", passa 1s mostrando ele e só DEPOIS começa — nunca
     // mostra "0" na tela.
     if (countdown <= 1) {
@@ -441,7 +539,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     const id = setTimeout(() => setCountdown(c => c - 1), 1000);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, countdown]);
+  }, [phase, countdown, frame]);
 
   const beginRecording = async () => {
     try {
@@ -452,6 +550,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       await invoke('pause_screen_recording', { paused: true });
       if (!mountedRef.current) return; // Esc: a desmontagem já parou e descartou
       setPhase('starting');
+      if (!frameWindowRef.current?.region) closeFrameWindow(); // era só a contagem
       // Tempo de chegar um quadro sem a contagem: retomar grava o último visto.
       await new Promise(resolve => setTimeout(resolve, 200));
       if (!mountedRef.current) return;
@@ -473,6 +572,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       const message = e instanceof Error ? e.message : String(e);
       console.error('Gravação de tela: falha ao iniciar', e);
       closeBarWindow();
+      closeFrameWindow();
       setError(`Não deu pra começar a gravar: ${message}`);
       setPhase('error');
       try { onErrorRef.current?.(`Falha ao iniciar a gravação: ${message}`); } catch { /* nada a fazer */ }
@@ -510,6 +610,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     recordingRef.current = false;
     sessionRef.current = null;
     closeBarWindow();
+    closeFrameWindow();
     let tempPath: string | null = null;
     try {
       tempPath = await invoke<string>('stop_screen_recording');
@@ -554,6 +655,8 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   };
 
   const editSavedVideo = async () => {
+    if (pickingRef.current) return; // clique duplo abria duas janelas de escolha
+    pickingRef.current = true;
     try {
       const folder = await loadDefaultVideoFolder();
       const path = await open({ defaultPath: folder ?? undefined, filters: [{ name: 'MP4', extensions: ['mp4'] }] });
@@ -565,6 +668,8 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       setError(message);
       setPhase('error');
       onErrorRef.current?.(message);
+    } finally {
+      pickingRef.current = false;
     }
   };
 
@@ -652,6 +757,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   // apareceria no vídeo — é a barrinha (janela separada, com
   // contentProtected) que mostra tempo/pausar/parar nessas fases.
   if (phase === 'countdown') {
+    if (frame !== 'failed') return null;
     return (
       <div data-blocking-overlay className="fixed inset-0 z-[20000] flex flex-col items-center justify-center gap-2 bg-black/40">
         <span className="text-[64px] font-bold text-white">{countdown}</span>

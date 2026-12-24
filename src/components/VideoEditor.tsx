@@ -31,6 +31,10 @@ const seconds = (value: number) => {
   return text.replace('.', ',');
 };
 
+const fileSize = (bytes: number) => (bytes < 1024 * 1024
+  ? `${Math.ceil(bytes / 1024)} KB`
+  : `${(bytes / 1024 / 1024).toFixed(1).replace('.', ',')} MB`);
+
 export function RevealButton({ path }: { path: string }) {
   return (
     <button
@@ -101,6 +105,11 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
       .catch(e => { if (!stale) setError(`Não deu pra abrir o vídeo: ${messageOf(e)}`); });
     return () => { stale = true; };
   }, [path]);
+
+  // A linha do tempo fica desabilitada ao exportar e perdia o foco do teclado.
+  useEffect(() => {
+    if (!busy) timelineRef.current?.querySelector('input')?.focus();
+  }, [busy]);
 
   const seek = (value: number) => {
     const next = Math.max(0, Math.min(value, duration));
@@ -205,6 +214,11 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
       const items = [...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [data-boundary]') ?? [])];
       const index = items.indexOf(document.activeElement as HTMLElement);
       items.at((index + (e.shiftKey ? -1 : 1)) % items.length)?.focus();
+      return true;
+    }
+    // Antes do `busy`: passando daqui, o app salvava a request atrás do editor.
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      if (canExport && !e.repeat && !dragRef.current) void run('mp4');
       return true;
     }
     if (busy) return false;
@@ -314,7 +328,6 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
               <video
                 ref={videoRef}
                 src={convertFileSrc(path)}
-                muted
                 playsInline
                 preload="auto"
                 aria-label="Prévia do vídeo"
@@ -429,7 +442,7 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
           {!busy && error && <p className="break-words text-red-400">{error}</p>}
           {!busy && saved && (
             <p className="flex items-center gap-2">
-              Salvo: {saved.path.split(/[\\/]/).pop()} ({(saved.bytes / 1024 / 1024).toFixed(1).replace('.', ',')} MB)
+              Salvo: {saved.path.split(/[\\/]/).pop()} ({fileSize(saved.bytes)})
               <CopyFileButton key={saved.path} path={saved.path} onError={setError} />
               <RevealButton path={saved.path} />
             </p>
@@ -444,7 +457,7 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
         )}
         <div className="flex justify-end gap-2">
           <button onClick={requestClose} disabled={!!busy} className={buttonClass}>Fechar</button>
-          <button onClick={() => void run('mp4')} disabled={!canExport} className={buttonClass}>Salvar corte (MP4)</button>
+          <button onClick={() => void run('mp4')} disabled={!canExport} title="Salva um MP4 novo ao lado do original (Ctrl+S)" className={buttonClass}>Salvar corte (MP4)</button>
           <button
             onClick={() => void run('gif')}
             disabled={!canExport || tooLong}

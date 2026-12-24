@@ -5,24 +5,42 @@ import { createRoot, type Root } from 'react-dom/client';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const { invoke, save, openFile, listeners, globalKeys } = vi.hoisted(() => ({
+const { invoke, save, openFile, listeners, globalKeys, screen, windows } = vi.hoisted(() => ({
+  // `null` = sem monitor: a janela da borda não abre, e a contagem cai pro DevFlow.
+  screen: { monitor: null as unknown },
+  windows: [] as { label: string; options: Record<string, unknown>; closed: boolean; clickThrough: boolean; states: { countdown: number | null; border: boolean }[] }[],
   globalKeys: {} as Record<string, (e: { state: string }) => void>,
   invoke: vi.fn(),
   save: vi.fn(), openFile: vi.fn(),
-  listeners: {} as Record<string, () => void>,
+  listeners: {} as Record<string, (e?: unknown) => void>,
 }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke, convertFileSrc: (path: string) => path, Channel: class {} }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ save, open: openFile }));
 vi.mock('@tauri-apps/api/path', () => ({ join: async (...p: string[]) => p.join('/'), dirname: async () => '/novo' }));
-vi.mock('@tauri-apps/api/window', () => ({ currentMonitor: async () => null }));
+vi.mock('@tauri-apps/api/window', () => {
+  class Physical {
+    constructor(public a: number, public b: number) {}
+    toLogical() { return { x: this.a, y: this.b, width: this.a, height: this.b }; }
+  }
+  return { currentMonitor: async () => screen.monitor, getCurrentWindow: () => ({}), PhysicalPosition: Physical, PhysicalSize: Physical };
+});
 vi.mock('@tauri-apps/api/event', () => ({
-  listen: async (name: string, cb: () => void) => { listeners[name] = cb; return () => {}; },
+  listen: async (name: string, cb: (e?: unknown) => void) => { listeners[name] = cb; return () => {}; },
 }));
 vi.mock('@tauri-apps/api/webviewWindow', () => ({
   WebviewWindow: class {
+    entry;
+    constructor(label: string, options: Record<string, unknown>) {
+      this.entry = { label, options, closed: false, clickThrough: false, states: [] as { countdown: number | null; border: boolean }[] };
+      windows.push(this.entry);
+      if (label.startsWith('recorder-frame')) setTimeout(() => listeners['recorder-frame:ready'](), 1000);
+    }
     once(event: string, cb: () => void) { if (event === 'tauri://created') setTimeout(cb, 0); }
-    async close() {}
-    async emit() {}
+    async close() { this.entry.closed = true; }
+    async emit(event: string, payload: { countdown: number | null; border: boolean }) { if (event === 'recorder-frame:state') this.entry.states.push(payload); }
+    async setIgnoreCursorEvents(value: boolean) { this.entry.clickThrough = value; }
+    async setPosition() {}
+    async setSize() {}
   },
 }));
 vi.mock('@tauri-apps/plugin-global-shortcut', () => ({
@@ -59,6 +77,9 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
   invoke.mockReset();
   save.mockReset();
+  openFile.mockReset();
+  screen.monitor = null;
+  windows.length = 0;
   invoke.mockImplementation(async (cmd: string, args?: { destPath?: string }) => {
     if (cmd === 'save_recording' && args?.destPath?.startsWith('/sumiu')) throw new Error('pasta não existe');
     return cmd.endsWith('_screen_recording') ? 'temp.mp4' : undefined;
@@ -92,6 +113,31 @@ describe('ScreenRecorder', () => {
     expect(calls('pause_screen_recording')).toHaveLength(1);
     await wait(300);
     expect(calls('pause_screen_recording').map(c => c[1].paused)).toEqual([true, false]);
+  });
+
+  it('borda e contagem ficam numa janela fora da captura, e nada é desenhado no DevFlow', async () => {
+    const size = { width: 1920, height: 1080, toLogical: () => ({ width: 1920, height: 1080 }) };
+    const position = { x: 0, y: 0, toLogical: () => ({ x: 0, y: 0 }) };
+    screen.monitor = { position, size, scaleFactor: 1, workArea: { position, size } };
+    await act(async () => { root.render(React.createElement(ScreenRecorder, { onClose: () => root.render(null) })); });
+    await act(async () => { [...container.querySelectorAll('button')].find(b => b.textContent!.startsWith('Área da tela'))!.click(); });
+    await wait(100);
+    await act(async () => { listeners['recorder-region:selected']({ payload: { x: 100, y: 200, width: 640, height: 360 } }); });
+    await wait(500);
+    const frame = windows.find(w => w.label.startsWith('recorder-frame'))!;
+    expect(frame.options).toMatchObject({ x: 97, y: 197, width: 646, height: 366, contentProtected: true, transparent: true, focus: false });
+    expect(frame.clickThrough).toBe(true);
+    expect(frame.states).toEqual([]); // ainda abrindo: a contagem espera
+    const drawn: string[] = [];
+    for (let i = 0; i < 40; i++) { await wait(100); drawn.push(container.innerHTML); }
+    expect(new Set(drawn)).toEqual(new Set(['']));
+    expect(frame.states.map(s => s.countdown).slice(0, 4)).toEqual([3, 2, 1, null]);
+    expect(frame.states.every(s => s.border)).toBe(true);
+    await wait(1000);
+    expect(calls('pause_screen_recording').map(c => c[1].paused)).toEqual([true, false]);
+    expect(frame.closed).toBe(false); // a borda fica enquanto grava
+    await act(async () => { listeners['recorder-bar:stop'](); });
+    expect(frame.closed).toBe(true);
   });
 
   it('Esc na contagem para a captura preparada e descarta o temporário', async () => {
@@ -134,6 +180,18 @@ describe('ScreenRecorder', () => {
     expect(calls('open_video')).toEqual([['open_video', { path: '/videos/antigo.mp4' }]]);
     expect(container.querySelector('[aria-label="Cortar vídeo"]')).toBeTruthy();
     expect(calls('start_screen_recording')).toHaveLength(0);
+  });
+
+  it('clique duplo em "Editar vídeo salvo" abre uma janela de escolha só', async () => {
+    openFile.mockResolvedValue(null);
+    await act(async () => { root.render(React.createElement(ScreenRecorder, { onClose: () => root.render(null) })); });
+    const edit = [...container.querySelectorAll('button')].find(b => b.textContent!.startsWith('Editar vídeo salvo'))!;
+    await act(async () => { edit.click(); edit.click(); });
+    await wait(100);
+    expect(openFile).toHaveBeenCalledTimes(1);
+    await act(async () => { edit.click(); }); // desistiu: dá pra abrir de novo
+    await wait(100);
+    expect(openFile).toHaveBeenCalledTimes(2);
   });
 
   it('depois de salvar, "Cortar / GIF" abre o editor, que não fecha sozinho e exporta', async () => {
