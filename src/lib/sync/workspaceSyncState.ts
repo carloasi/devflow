@@ -3,8 +3,9 @@ import type { Environment } from '@/app/types/Environment';
 import { diffEnvironments } from '@/lib/environmentDiff';
 import { withoutSessionTokens } from '@/lib/jwt';
 import { compareWorkspaces } from '@/lib/remoteComparison';
-import type { NodeHashes } from '@/lib/syncBase';
-import { rebaseEnvironments } from './envMerge';
+import { matchesSyncBase, type NodeHashes } from '@/lib/syncBase';
+import { ENV_BASE_PREFIX, environmentHashes, envVarsPrefix, rebaseEnvironments } from './envMerge';
+import { ROOT_FIELD } from './fieldMerge';
 import { rebaseCollections } from './rebase';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -80,6 +81,38 @@ export function pendingIdsToKeepLocal(
 }
 
 /**
+ * Voltou a um repositório/branch em que já tinha sincronizado: o que daqui
+ * difere da base DELE (enviado só pro outro) espera push. A pendência tinha
+ * sido zerada no envio pro outro. `deleted`: algo que a base tem não existe
+ * mais aqui.
+ */
+export function pendingSinceBase(
+  base: NodeHashes,
+  collections: CollectionItem[],
+  environments: Environment[]
+): { collectionIds: string[]; environmentIds: string[]; deleted: boolean } {
+  const baseKeys = Object.keys(base);
+  const envMatches = (env: Environment) => {
+    const mine = environmentHashes(withoutSessionTokens([env]));
+    const prefix = envVarsPrefix(env.id);
+    return (
+      Object.entries(mine).every(([key, value]) => base[key] === value) &&
+      baseKeys.every(key => !key.startsWith(prefix) || key in mine)
+    );
+  };
+  const roots = new Set(collections.map(c => c.id));
+  const envIds = new Set(environments.map(e => `${ENV_BASE_PREFIX}${e.id}`));
+  return {
+    collectionIds: collections.filter(c => c.id && !matchesSyncBase(base, c)).map(c => c.id),
+    environmentIds: environments.filter(e => e.id && !envMatches(e)).map(e => e.id),
+    // O environment em si é a chave que vale '1' (environmentHashes).
+    deleted: baseKeys.some(key =>
+      key.endsWith(`#${ROOT_FIELD}`) ? !roots.has(base[key]) : key.startsWith(ENV_BASE_PREFIX) && base[key] === '1' && !envIds.has(key)
+    ),
+  };
+}
+
+/**
  * Apagada a pasta de um workspace no GitHub: os arquivos dele que saem do
  * registro de sincronizados (null = não existe mais lá). `remotePath` sem a
  * barra final; a barra no prefixo evita pegar "W2" ao apagar "W".
@@ -92,8 +125,7 @@ export function syncedPathsToForget(synced: Record<string, string>, remotePath: 
 }
 
 /**
- * A base da última sincronização fala DESTE GitHub? Ela é guardada só pelo
- * nome do workspace. Com a pasta vazia lá (repositório novo, ou apagada por
+ * A base da última sincronização fala DESTE GitHub? Com a pasta vazia lá (repositório novo, ou apagada por
  * alguém) ou num repositório/branch em que ele nunca foi sincronizado
  * (`synced`: os arquivos dele registrados neste), tudo o que falta lá
  * parecia "apagado no GitHub" — e a mescla apagava daqui.

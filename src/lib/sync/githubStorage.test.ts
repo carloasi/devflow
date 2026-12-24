@@ -384,7 +384,7 @@ describe('revertCommit', () => {
   });
 
   it('rename PRO workspace vindo de fora: só apaga o lado de dentro, não mexe no arquivo de origem', async () => {
-    gh.commit({ 'Postman/Other/b.json': '"b0"' });
+    gh.commit({ 'Postman/Other/b.json': '"b0"', 'Postman/W/a.json': '"a0"' });
     const sha2 = gh.commit(
       { 'Postman/Other/b.json': null, 'Postman/W/b.json': '"b0"' },
       'move pro workspace W',
@@ -395,6 +395,17 @@ describe('revertCommit', () => {
     expect(gh.fileAtHead('Postman/W/b.json')).toBeUndefined();
     // O arquivo de origem, fora do workspace W, continua como o commit deixou.
     expect(gh.fileAtHead('Postman/Other/b.json')).toBeUndefined();
+  });
+
+  it('o commit que renomeou o workspace não é revertido: apagaria a pasta inteira', async () => {
+    gh.commit({ 'Postman/Old/a.json': '"a0"', 'Postman/Old/environments/e.json': '"e0"' });
+    const sha2 = gh.commit(
+      { 'Postman/Old/a.json': null, 'Postman/Old/environments/e.json': null, 'Postman/W/a.json': '"a0"', 'Postman/W/environments/e.json': '"e0"' },
+      'rename',
+      [{ from: 'Postman/Old/a.json', to: 'Postman/W/a.json' }, { from: 'Postman/Old/environments/e.json', to: 'Postman/W/environments/e.json' }]
+    );
+    await expect(client().revertCommit(sha2, 'Postman/W')).rejects.toThrow(/renamed the workspace \(it was "Old"\)/);
+    expect(gh.head).toBe(sha2);
   });
 
   it('rename dentro do mesmo workspace continua revertendo os dois lados', async () => {
@@ -418,6 +429,13 @@ describe('githubRequest — rate limit, temporary errors, conditional reads', ()
     const file = await client().getFile('Postman/W/a.json');
     expect(file?.content).toBe('a0');
     expect(requestTiming.sleep).toHaveBeenCalledWith(2000);
+  });
+
+  it('hourly limit while reading a file keeps its type (the push schedules itself by it)', async () => {
+    gh.commit({ 'Postman/W/a.json': '"a0"' });
+    const reset = String(Math.floor(Date.now() / 1000) + 1800);
+    gh.queued.push({ match: (m, u) => m === 'GET' && u.includes('/contents/'), response: res(403, {}, { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': reset }) });
+    await expect(client().getFile('Postman/W/a.json')).rejects.toBeInstanceOf(GitHubRateLimitError);
   });
 
   it('secondary rate limit (403 + Retry-After) also waits and retries', async () => {

@@ -48,9 +48,11 @@ vi.mock('sonner', () => ({
   toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn(), custom: vi.fn(), dismiss: vi.fn() }),
 }));
 
+import { toast } from 'sonner';
 import { FakeGitHub, res } from '@/lib/sync/testing/fakeGitHub';
 import { clearRequestCache, noteRateLimit, recentWrites, resetRateLimitInfo } from '@/lib/sync/githubStorage';
 import { loadSyncedShas, recordSyncedShas } from '@/lib/remoteVersions';
+import { markSyncRemote, recordSyncBase } from '@/lib/syncBase';
 import type { Environment } from '@/app/types/Environment';
 import GitHubSync, { type GitHubSyncHandle } from './GitHubStorageClient';
 
@@ -69,12 +71,14 @@ async function flush(times = 10) {
   });
 }
 
-async function mount() {
+const onPullWithReview = vi.fn(async () => undefined);
+async function render(workspace: string) {
   await act(async () => {
     root.render(
       React.createElement(GitHubSync, {
         ref: sync,
-        workspace: 'W',
+        workspace,
+        onPullWithReview,
         currentCollections: [],
         currentEnvironments: [],
         onPullCollections: () => undefined,
@@ -86,6 +90,10 @@ async function mount() {
     );
   });
   await flush();
+}
+
+async function mount() {
+  await render('W');
   // Abre o painel (o botão "GitHub Sync" da barra).
   const toggle = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.title.startsWith('GitHub Sync'));
   await click(toggle!);
@@ -212,6 +220,115 @@ describe('GitHub panel — nothing of the team is lost', () => {
 
     expect(onPullWorkspaceData).toHaveBeenCalledWith('Closed', [{ id: 'c1' }], [], { fromCommit: true });
     expect(Object.keys(await loadSyncedShas('o/r@main'))).toEqual(expect.arrayContaining([file('c1'), file('c2')]));
+  });
+});
+
+describe('GitHub panel — replace all from GitHub', () => {
+  it('leaves out a workspace last synced with another branch: what was only sent there would be lost', async () => {
+    gh.commit({ 'Postman/W/c1.postman_collection.json': '{"id":"c1"}', 'Postman/Other/c2.postman_collection.json': '{"id":"c2"}' });
+    kv.set('gh_sync_config', { owner: 'o', repo: 'r', branch: 'dev' });
+    await recordSyncBase('W', { c1: 'h' });
+    kv.set('gh_sync_config', { owner: 'o', repo: 'r', branch: 'main' });
+    await mount();
+    const replaceAll = async () => {
+      onPullWorkspaceData.mockClear();
+      await act(async () => void (await sync.current!.replaceAllFromGitHub()));
+      return onPullWorkspaceData.mock.calls.map(call => call[0]).sort();
+    };
+    expect(await replaceAll()).toEqual(['Other']);
+    // Um pull ou push normal aqui já juntou os dois: volta a entrar.
+    await markSyncRemote('W');
+    expect(await replaceAll()).toEqual(['Other', 'W']);
+  });
+});
+
+describe('GitHub panel — a late answer does not land on another workspace', () => {
+  it('the "changed on GitHub" notice of W leaves the screen when another workspace opens', async () => {
+    const path = 'Postman/W/c1.postman_collection.json';
+    gh.commit({ [path]: '{"id":"c1"}' });
+    await recordSyncedShas('o/r@main', { [path]: 'older' });
+    http.fetch.mockImplementation(async (url: string, init: { method?: string; body?: string }) =>
+      url.includes('/commits?') ? res(200, []) : gh.handle(url, init)
+    );
+    vi.mocked(toast.custom).mockClear();
+    await render('W');
+    await flush();
+    expect(vi.mocked(toast.custom).mock.calls.map(call => call[1]?.id)).toEqual(['remote-change:W']);
+    vi.mocked(toast.dismiss).mockClear();
+    await render('W');
+    expect(toast.dismiss).not.toHaveBeenCalled();
+    await render('B');
+    expect(toast.dismiss).toHaveBeenCalledWith('remote-change:W');
+  });
+
+  it('switching while the notice is still being prepared: it waits for W to open again', async () => {
+    const path = 'Postman/W/c1.postman_collection.json';
+    gh.commit({ [path]: '{"id":"c1"}' });
+    await recordSyncedShas('o/r@main', { [path]: 'older' });
+    let release = () => {};
+    http.fetch.mockImplementation((url: string, init: { method?: string; body?: string }) =>
+      url.includes('/commits?') ? new Promise(resolve => { release = () => resolve(res(200, [])); }) : gh.handle(url, init)
+    );
+    vi.mocked(toast.custom).mockClear();
+    await render('W');
+    await render('B');
+    release();
+    await flush();
+    expect(toast.custom).not.toHaveBeenCalled();
+    await render('W');
+    release();
+    await flush();
+    expect(vi.mocked(toast.custom).mock.calls.map(call => call[1]?.id)).toEqual(['remote-change:W']);
+  });
+
+  it('commit history: the commits of W arriving late do not show up in the window of B', async () => {
+    const answer: Record<string, () => void> = {};
+    http.fetch.mockImplementation((url: string, init: { method?: string; body?: string }) => {
+      const name = /\/commits\?path=Postman%2F(\w+)&/.exec(url)?.[1];
+      if (!name) return gh.handle(url, init);
+      return new Promise(resolve => {
+        answer[name] = () => resolve(res(200, [{ sha: name.repeat(7), commit: { message: `commit of ${name}` } }]));
+      });
+    });
+    await mount();
+    await act(async () => sync.current!.openCommitHistory('W'));
+    await act(async () => sync.current!.openCommitHistory('B'));
+    answer.W();
+    await flush();
+    expect(document.body.textContent).not.toContain('commit of W');
+    expect(document.body.textContent).toContain('Loading commits');
+    answer.B();
+    await flush();
+    expect(document.body.textContent).toContain('commit of B');
+  });
+});
+
+describe('GitHub panel — a read that failed is tried again', () => {
+  it('the last synced version and the versions of the history', async () => {
+    const path = 'Postman/W/c1.postman_collection.json';
+    const sha = gh.commit({ [path]: '{"id":"c1","v":1}' });
+    await recordSyncedShas('o/r@main', { [path]: gh.commits.get(sha)!.tree.get(path)! });
+    let offline = false;
+    http.fetch.mockImplementation(async (url: string, init: { method?: string; body?: string }) => {
+      if (url.includes('/commits?')) return res(200, [{ sha, commit: { message: 'm' } }]);
+      if (offline) throw new Error('offline');
+      return gh.handle(url, init);
+    });
+    await mount();
+    await act(async () => void (await sync.current!.fetchWorkspace('W')));
+    clearRequestCache();
+    const read = async () => {
+      let out: unknown[] = [];
+      await act(async () => {
+        const history = await sync.current!.fileHistoryOf('W', 'c1');
+        out = [await sync.current!.syncedVersionOf('W', 'c1'), await history!.read(sha)];
+      });
+      return out;
+    };
+    offline = true;
+    expect(await read()).toEqual([null, null]);
+    offline = false;
+    expect(await read()).toEqual([{ id: 'c1', v: 1 }, { id: 'c1', v: 1 }]);
   });
 });
 

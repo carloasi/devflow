@@ -155,7 +155,7 @@ import { pruneEmptyGroups, type TabGroup } from '@/lib/tabGroups';
 import { canPlaceInFolder, cycleTabId, expandGroupOfTab, neighborAfterClose, placedRequestId, splitCloseAfterSave, splitNeverSaved, tabAfterPlacing } from '@/lib/tabClose';
 import { applySelectedChanges } from '@/lib/applyDiff';
 import { diffEnvironments, applyEnvironmentChanges } from '@/lib/environmentDiff';
-import { nodeHashes, recordSyncBase, loadSyncBase, clearSyncBase, reviewedBase, matchesSyncBase, adoptedRemoteBase, pendingChanges as pendingChangesSince, type NodeHashes } from '@/lib/syncBase';
+import { nodeHashes, recordSyncBase, loadSyncBase, clearSyncBase, reviewedBase, currentSyncRemote, deleteSyncBase, markSyncRemote, moveSyncBase, syncRemoteChanged, matchesSyncBase, adoptedRemoteBase, pendingChanges as pendingChangesSince, type NodeHashes } from '@/lib/syncBase';
 import type { PendingDetail } from '@/components/collection-tree/CollectionTree';
 import { alignedBaseUpdate, alignIds, applyReview, rebaseCollections, reviewInput } from '@/lib/sync/rebase';
 import { buildRemoteChangePreview, commitChangeItems, detailItems } from '@/lib/sync/remoteChangeAlert';
@@ -190,7 +190,7 @@ import { withLocalOnlyValues } from '@/lib/sync/pulledEnvironments';
 import { buildSyncOverview, namePathTo, withContentPreviews, type SyncOverview } from '@/lib/sync/syncOverview';
 import { discardEnvironmentChange, discardEverything, discardLocalChange } from '@/lib/sync/discardChange';
 import { GitHubRateLimitError, requestTiming } from '@/lib/sync/githubStorage';
-import { collectionStillIncoming, environmentsSeenAfterDiscard, envPendingAfterDiscard, pendingAfterDiscard, baseIsFromRemote, pendingIdsToKeepLocal, pushVoidsUndo, remoteRenameFailure, undoDecision } from '@/lib/sync/workspaceSyncState';
+import { collectionStillIncoming, environmentsSeenAfterDiscard, envPendingAfterDiscard, pendingAfterDiscard, baseIsFromRemote, pendingIdsToKeepLocal, pendingSinceBase, pushVoidsUndo, remoteRenameFailure, undoDecision } from '@/lib/sync/workspaceSyncState';
 import { asCancelled, SyncCancelledError, isSyncCancelRequested, requestSyncCancel, resetSyncCancel, SYNC_CANCELLED_MESSAGE, throwIfSyncCancelled, captureSyncStatus, withoutActions, markResumeAfterReview, openSyncCenter, reportSyncStatus, setKnownConflicts, setSyncCenterBusy, takeResumeAfterReview, type SyncAction, type SyncActionResult, type SyncActionScope, type SyncCenterTab } from '@/lib/sync/syncCenterStore';
 import { SyncCenter } from '@/components/SyncCenter/SyncCenter';
 import { isInSubtree, movedAcrossCollections, withSubtreeFrom } from '@/lib/sync/subtreePush';
@@ -1022,7 +1022,7 @@ export default function AppLayout() {
   const deferredPushRef = useRef<Promise<void> | null>(null);
   // O GitHub que a Central leu por último (ver handleSyncDiscard).
   const lastSyncPeekRef = useRef<{
-    workspace: string; remoteTree: CollectionItem[]; remoteEnvs: Environment[]; remoteMarkers: Marker[] | null;
+    workspace: string; remote: string; remoteTree: CollectionItem[]; remoteEnvs: Environment[]; remoteMarkers: Marker[] | null;
   } & FetchedVersions | null>(null);
   // Conflito ao enviar um workspace que pode não ser o selecionado agora (menu
   // de workspaces) — guarda o NOME pra saber qual reenviar depois da mescla.
@@ -1098,6 +1098,8 @@ export default function AppLayout() {
     pending: PendingPush;
     base: NodeHashes | null;
     synced: FileShas;
+    /** De qual repositório/branch são `base` e `synced`. */
+    remote: string;
     // O catálogo também: o pull o mescla (handlePullMarkers), e desfazer só
     // a árvore deixava marcadores do GitHub (ou remaps) no catálogo daqui.
     markers: Marker[];
@@ -1860,7 +1862,7 @@ const handleSelectWorkspace = useCallback(async (path: string, heldLock?: string
 const forgetWorkspaceSyncState = async (path: string) => {
   if (!path) return;
   await Promise.all([
-    clearSyncBase(path),
+    deleteSyncBase(path),
     saveWorkspaceMarkers(path, []),
     saveTabGroups(path, []),
     saveActiveEnvironmentId(path, null),
@@ -1879,16 +1881,22 @@ const forgetWorkspaceSyncState = async (path: string) => {
 // ele volta a ser um workspace que nunca subiu, e o que existe aqui fica
 // marcado pra enviar. Usado ao apagar a pasta do GitHub e quando o renomear
 // não conseguiu mover a pasta pro nome novo.
-const forgetRemoteBaseKeepLocal = async (workspaceName: string) => {
+//
+// `keepBase`: a base DESTE repositório continua valendo (voltou a ele depois de
+// sincronizar com outro); só o que difere dela fica marcado.
+const forgetRemoteBaseKeepLocal = async (workspaceName: string, keepBase?: NodeHashes) => {
   if (!workspaceName) return;
-  await clearSyncBase(workspaceName);
+  if (!keepBase) await clearSyncBase(workspaceName);
   const isOpen = selectedWorkspaceRef.current === workspaceName;
   const local = isOpen
     ? { collections: collectionsRef.current, environments: environmentsRef.current }
     : await loadWorkspaceLocalData(workspaceName);
-  const { collectionIds, environmentIds } = pendingIdsToKeepLocal(local.collections, local.environments);
+  const { collectionIds, environmentIds, deleted } = keepBase
+    ? pendingSinceBase(keepBase, (local.collections as CollectionItem[]) ?? [], (local.environments as Environment[]) ?? [])
+    : { ...pendingIdsToKeepLocal(local.collections, local.environments), deleted: false };
   if (collectionIds.length > 0) markCollectionsPendingPush(workspaceName, collectionIds);
   if (environmentIds.length > 0) markEnvironmentsPendingPush(workspaceName, environmentIds);
+  if (deleted) markFullPushRequired(workspaceName);
   // O Desfazer de um pull voltaria a base de antes dele — a do GitHub que
   // já não existe.
   if (undoRef.current?.workspace === workspaceName) undoRef.current = null;
@@ -1901,11 +1909,18 @@ const isBaseFromRemote = async (workspaceName: string, remote: { collectionPaths
 // Antes de mesclar: base de outro GitHub (ver baseIsFromRemote) é esquecida, e
 // o daqui fica marcado pra enviar. Gravado, e não só ignorado agora: depois de
 // enviar UMA collection, a pasta de lá já não está vazia, e o sync seguinte
-// apagaria as outras. Devolve se esqueceu.
+// apagaria as outras. Devolve se esqueceu. Trocou de repositório ou branch
+// desde o último sync (syncRemoteChanged): a pendência daqui é a do outro, e
+// sem marcá-la a mescla traria o deste por cima, sem perguntar.
 const forgetBaseOfOtherRemote = async (workspaceName: string, remote: { collectionPaths: string[]; envPaths: string[] }) => {
-  if (!(await loadSyncBase(workspaceName)) || (await isBaseFromRemote(workspaceName, remote))) return false;
-  await forgetRemoteBaseKeepLocal(workspaceName);
-  return true;
+  const changed = await syncRemoteChanged(workspaceName);
+  const base = await loadSyncBase(workspaceName);
+  if (!base && !changed) return false;
+  const usable = base && (await isBaseFromRemote(workspaceName, remote)) ? base : undefined;
+  if (usable && !changed) return false;
+  await forgetRemoteBaseKeepLocal(workspaceName, usable);
+  await markSyncRemote(workspaceName);
+  return !usable;
 };
 
 // Environments daqui casados com os do GitHub só pelo nome passam a ter o
@@ -2016,13 +2031,12 @@ const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorksp
     // própria chave namespaced por workspace, igual tabs/collections/
     // environments, mas não estavam sendo migrados — o rename "perdia" esses
     // dados (ficavam órfãos sob o path antigo).
-    const [oldTabs, oldActiveId, oldLocalData, oldTabGroups, oldActiveEnvId, oldSyncBase, oldMarkers] = await Promise.all([
+    const [oldTabs, oldActiveId, oldLocalData, oldTabGroups, oldActiveEnvId, oldMarkers] = await Promise.all([
       loadTabs(oldPath),
       loadActiveTabId(oldPath),
       loadWorkspaceLocalData(oldPath),
       loadTabGroups(oldPath),
       loadActiveEnvironmentId(oldPath),
-      loadSyncBase(oldPath),
       loadWorkspaceMarkers(oldPath),
     ]);
 
@@ -2033,7 +2047,7 @@ const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorksp
       saveWorkspaceEnvironments(newPath, oldLocalData.environments),
       saveTabGroups(newPath, oldTabGroups),
       saveActiveEnvironmentId(newPath, oldActiveEnvId),
-      oldSyncBase ? recordSyncBase(newPath, oldSyncBase) : Promise.resolve(),
+      moveSyncBase(oldPath, newPath),
       saveWorkspaceMarkers(newPath, oldMarkers),
     ]);
 
@@ -2045,7 +2059,6 @@ const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorksp
       saveWorkspaceEnvironments(oldPath, []),
       saveTabGroups(oldPath, []),
       saveActiveEnvironmentId(oldPath, null),
-      clearSyncBase(oldPath),
       saveWorkspaceMarkers(oldPath, []),
     ]);
 
@@ -4901,6 +4914,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       environments: environmentsRef.current,
       pending: readPendingPush(workspaceName),
       base: await loadSyncBase(workspaceName),
+      remote: await currentSyncRemote(),
       synced: (await githubSyncRef.current?.snapshotSynced(workspaceName)) ?? {},
       markers: markersRef.current,
     };
@@ -4924,7 +4938,8 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       toast.error(syncText.undoAfterPush);
       return;
     }
-    if (decision.kind === 'expired') {
+    // Trocou de repositório/branch depois do pull: a base guardada é do outro.
+    if (decision.kind === 'expired' || (snap && snap.remote !== (await currentSyncRemote()))) {
       undoRef.current = null;
       toast.error(syncText.undoExpired);
       return;
@@ -5056,17 +5071,19 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     // peek: o aviso roda sozinho, até com uma revisão aberta — se marcasse
     // a versão como lida, a revisão registraria como sincronizado o que
     // ninguém viu, e o push que a segue passaria por cima.
+    const remoteKey = await currentSyncRemote();
     const remote = await githubSyncRef.current?.fetchWorkspace(workspaceName, undefined, undefined, { peek: true });
     if (!remote || remote.failedPaths.length > 0) return null;
     const remoteTree = backfillExampleRequests(importData(remote.collections).collections ?? []);
     // Base de outro GitHub: a prévia mostra o que o push faria (sem gravar nada).
     const sameRemote = await isBaseFromRemote(workspaceName, remote);
     const base = sameRemote ? await loadSyncBase(workspaceName) : null;
+    const othersPending = !sameRemote || (!base && (await syncRemoteChanged(workspaceName)));
     const result = rebaseCollections(
       collectionsRef.current,
       remoteTree,
       base,
-      new Set(sameRemote ? readPendingPush(workspaceName).collections : collectionsRef.current.map(c => c.id))
+      new Set(othersPending ? collectionsRef.current.map(c => c.id) : readPendingPush(workspaceName).collections)
     );
     const byId = new Map(result.nodes.map(n => [n.id, n]));
     // O que mudou nas variáveis de environment (só os nomes: valor costuma
@@ -5104,7 +5121,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     // prévia nunca entra em lastFetched (de propósito, ver fetchRemoteWorkspace),
     // então quem descarta tem que levar essa versão consigo.
     return {
-      result, envResult, baseItemOf, markers, remoteTree, remoteEnvs, remoteMarkers: remote.markers ?? null,
+      result, envResult, baseItemOf, markers, remoteKey, remoteTree, remoteEnvs, remoteMarkers: remote.markers ?? null,
       wsRemotePath: workspaceRemotePath(workspaceName), shas: remote.shas, idsByPath: remote.idsByPath,
     };
   }, [importData]);
@@ -5166,7 +5183,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     // O que a Central acabou de ler do GitHub: é contra isto que o
     // "Descartar" volta um item (sem ler de novo).
     lastSyncPeekRef.current = {
-      workspace, remoteTree: merge.remoteTree, remoteEnvs: merge.remoteEnvs, remoteMarkers: merge.remoteMarkers,
+      workspace, remote: merge.remoteKey, remoteTree: merge.remoteTree, remoteEnvs: merge.remoteEnvs, remoteMarkers: merge.remoteMarkers,
       wsRemotePath: merge.wsRemotePath, shas: merge.shas, idsByPath: merge.idsByPath,
     };
     const overview = withContentPreviews(
@@ -5193,7 +5210,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
     const workspace = selectedWorkspaceRef.current;
     const peek = lastSyncPeekRef.current;
     const failed = (message: string): SyncActionResult => ({ result: 'failed', messages: [{ type: 'error', message }] });
-    if (!peek || peek.workspace !== workspace) return failed(syncText.scDiscardStale);
+    if (!peek || peek.workspace !== workspace || peek.remote !== (await currentSyncRemote())) return failed(syncText.scDiscardStale);
     // Um sync por vez (lib/sync/syncLock): descartar grava a árvore (ou os
     // environments) daqui, e no meio de um push começado fora da Central —
     // que não desativa os botões dela — o push aplicava a mescla que montou
@@ -5445,7 +5462,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       if (remote.failedPaths.length > 0) {
         const description = `${remote.failedPaths.length} file(s) could not be read from GitHub: ${remote.failedPaths
           .map(p => p.split('/').pop())
-          .join(', ')}. Try again.`;
+          .join(', ')}. ${remote.failedReason ?? 'Try again.'}`;
         toast.error('Pull cancelled — nothing was changed here', { description });
         reportSyncStatus('error', `Pull cancelled — nothing was changed here. ${description}`);
         return;
@@ -5457,6 +5474,8 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
         return;
       }
       const remoteEnvs = importData(remote.environments).environments ?? [];
+      // Antes de casar os environments, que grava na base (como no push).
+      await forgetBaseOfOtherRemote(workspace, remote);
       // Casados só pelo nome: o daqui adota o id de lá antes da revisão.
       await adoptRemoteEnvIdsHere(workspace, remoteEnvs);
 
@@ -5469,7 +5488,6 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
         reportSyncStatus('info', note);
       }
 
-      await forgetBaseOfOtherRemote(workspace, remote);
       // Estado de antes — pro "Desfazer" do toast no fim. ANTES dos
       // marcadores: mesclados primeiro, o Desfazer não os voltava.
       await takeUndoSnapshot(workspace);
@@ -6117,9 +6135,9 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       // apagaria daqui. Mesma regra do pull do workspace inteiro.
       if (remote.failedPaths.length > 0) {
         toast.error('Pull cancelled — nothing was changed here', {
-          description: `${remote.failedPaths.length} file(s) could not be read from GitHub. Try again.`,
+          description: `${remote.failedPaths.length} file(s) could not be read from GitHub. ${remote.failedReason ?? 'Try again.'}`,
         });
-        reportSyncStatus('error', `Could not read ${remote.failedPaths.length} file(s) from GitHub — nothing was changed or sent. Try again.`);
+        reportSyncStatus('error', `Could not read ${remote.failedPaths.length} file(s) from GitHub — nothing was changed or sent. ${remote.failedReason ?? 'Try again.'}`);
         // Sem revisão, o envio que esperava por ela não acontece: desmarca
         // (senão a próxima revisão aplicada enviaria este item).
         setPushAfterDiff(null);
@@ -6210,7 +6228,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
       return;
     }
     if (remote.failedPaths.length > 0) {
-      fail('Nothing was received', `${remote.failedPaths.length} file(s) could not be read from GitHub. Try again.`);
+      fail('Nothing was received', `${remote.failedPaths.length} file(s) could not be read from GitHub. ${remote.failedReason ?? 'Try again.'}`);
       return;
     }
     throwIfSyncCancelled();
@@ -6397,7 +6415,7 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
           fail(
             `Could not read ${remote.failedPaths.length} file(s) from GitHub (${remote.failedPaths
               .map(p => p.split('/').pop())
-              .join(', ')}). Nothing was pushed — try again.`
+              .join(', ')}). Nothing was pushed. ${remote.failedReason ?? 'Try again.'}`
           );
           return 'failed';
         }
@@ -6438,6 +6456,15 @@ const handleGitHubPull = useCallback(async (rawData: unknown) => {
 
         // 3. Conflito no alcance: a revisão, e o envio continua ao aplicá-la.
         if (prepared.status === 'review') {
+          // O reenvio automático (limite do GitHub) roda com outro workspace
+          // aberto, e a revisão de uma collection só existe pro aberto. Enviar o
+          // workspace inteiro no lugar mandaria o que ninguém pediu.
+          if (!isCurrent && scope.kind !== 'workspace') {
+            const id = scope.kind === 'item' ? scope.itemId : scope.kind === 'collection' ? scope.rootId : '';
+            const name = findNodeById(local.collections, id)?.name ?? label;
+            fail(`"${name}" changed both here and on GitHub. Nothing was sent — open "${workspace}" and push it again to decide.`);
+            return 'failed';
+          }
           // Os environments não perguntam: o que mudou só lá já entra aqui.
           if (prepared.environments) {
             await applyPushedLocally(workspace, isCurrent, { collections: null, environments: prepared.environments });

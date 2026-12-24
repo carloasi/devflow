@@ -178,7 +178,11 @@ export function CommitChangesView({ loading, error, files, commitLabel }: Props)
 
           {!file.error && file.changes.length === 0 && (
             <div className="px-1 text-[11px] italic text-pm-text-muted">
-              File was re-saved with no content changes.
+              {file.kind === 'other'
+                ? 'The details of this file are not shown here.'
+                : (file.beforeText ?? null) !== (file.afterText ?? null)
+                  ? 'Something not listed here changed — open Diff to see it.'
+                  : 'File was re-saved with no content changes.'}
             </div>
           )}
 

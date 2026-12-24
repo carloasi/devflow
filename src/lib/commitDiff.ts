@@ -9,6 +9,7 @@
 // ─────────────────────────────────────────────────────────────────────────
 
 import { docSummary } from '@/lib/docsPrompt';
+import { isVarReference } from '@/lib/secretScan';
 
 export type ChangeKind = 'added' | 'removed' | 'modified';
 
@@ -173,6 +174,8 @@ interface NormalizedNode {
   grpc?: NormalizedGrpc;
   // Documentação (aba Docs) — de request e de pasta.
   description: string;
+  markers: string[];
+  markerNotes: string;
 }
 
 // Request gRPC (CollectionItem.protocol === 'grpc').
@@ -286,7 +289,10 @@ function flattenCollection(roots: any[]): Map<string, NormalizedNode> {
       const id = str(node.id ?? node._postman_id ?? node.info?._postman_id ?? `${parentId ?? ''}/${name}#${index}`);
       const type = nodeType(node);
 
-      const normalized: NormalizedNode = { id, name, type, path, parentId, childIds: [], description: docText(node.description) };
+      const normalized: NormalizedNode = { id, name, type, path, parentId, childIds: [], description: docText(node.description),
+        markers: Array.isArray(node.markers) ? node.markers : [],
+        markerNotes: Object.values(node.markerNotes ?? {}).map(str).join('\n'),
+      };
       if (type === 'request' && node.protocol === 'grpc') normalized.grpc = normalizeGrpc(node.grpc);
       else if (type === 'request') normalized.request = normalizeRequest(node);
       if (type === 'example') {
@@ -424,6 +430,14 @@ export function diffCollection(beforeContent: unknown, afterContent: unknown): I
     // Commit só de doc aparecia como "re-saved with no content changes".
     const docs = textChange('Docs', b.description, a.description);
     if (docs) fields.push(docs);
+    // Só a contagem: o nome dos marcadores mora no catálogo, em outro arquivo.
+    const added = a.markers.filter((m) => !b.markers.includes(m)).length;
+    const removed = b.markers.filter((m) => !a.markers.includes(m)).length;
+    if (added || removed) {
+      fields.push({ field: 'Markers', after: [added && `${added} added`, removed && `${removed} removed`].filter(Boolean).join(', ') });
+    }
+    const notes = textChange('Marker notes', b.markerNotes, a.markerNotes);
+    if (notes) fields.push(notes);
 
     if (a.request && b.request) fields.push(...requestFieldChanges(b.request, a.request));
     if (a.grpc && b.grpc) fields.push(...grpcFieldChanges(b.grpc, a.grpc));
@@ -539,6 +553,8 @@ export function diffEnvironment(beforeContent: unknown, afterContent: unknown): 
       if (str(av.type) !== str(bv.type) && (av.type || bv.type)) {
         fields.push({ field: 'Type', before: str(bv.type) || 'default', after: str(av.type) || 'default' });
       }
+      const description = textChange('Description', str(bv.description), str(av.description));
+      if (description) fields.push(description);
       if (fields.length) {
         changes.push({ kind: 'modified', itemType: 'variable', name: str(av.key), path: envName, fields });
       }
@@ -548,13 +564,41 @@ export function diffEnvironment(beforeContent: unknown, afterContent: unknown): 
   return changes;
 }
 
-// JSON formatado e estável pro diff lado a lado. Tira as marcas locais de
-// favorito, que não sobem pro GitHub mas podem aparecer em arquivos antigos.
-export function prettyContent(content: unknown): string | null {
-  if (content == null) return null;
-  const parsed = typeof content === 'string' ? (() => { try { return JSON.parse(content); } catch { return content; } })() : content;
-  if (typeof parsed === 'string') return parsed;
-  return JSON.stringify(parsed, (key, value) => (key === 'starred' || key === 'starredAfterId' ? undefined : value), 2);
+// JSON formatado e estável, dos dois lados, pro diff lado a lado. Tira as marcas
+// locais de favorito, que não sobem pro GitHub mas podem aparecer em arquivos
+// antigos, e esconde o que a lista de mudanças esconde: credenciais de auth e
+// valores de variável, header ou parâmetro sensível. O número do valor escondido
+// é o mesmo dos dois lados quando ele não mudou.
+export function prettySides(before: unknown, after: unknown): { beforeText: string | null; afterText: string | null } {
+  const numbers = new Map<string, number>();
+  const hide = (value: unknown): unknown => {
+    if (value == null || value === '' || typeof value === 'boolean' || isVarReference(String(value))) return value;
+    const text = str(value);
+    if (!numbers.has(text)) numbers.set(text, numbers.size + 1);
+    return `[hidden ${numbers.get(text)}]`;
+  };
+  // `inAuth`: em auth tudo é escondido, menos o tipo e os nomes dos campos.
+  const masked = (node: unknown, inAuth: boolean): unknown => {
+    if (Array.isArray(node)) return node.map((n) => masked(n, inAuth));
+    if (!node || typeof node !== 'object') return inAuth ? hide(node) : node;
+    const entry = node as Record<string, unknown>;
+    const secret = 'key' in entry && (entry.type === 'secret' || SECRET_KEY_REGEX.test(str(entry.key)));
+    return Object.fromEntries(
+      Object.entries(entry)
+        .filter(([key]) => key !== 'starred' && key !== 'starredAfterId')
+        .map(([key, value]) => {
+          if (key === 'value' && secret) return [key, hide(value)];
+          if (inAuth && (key === 'type' || key === 'key')) return [key, value];
+          return [key, masked(value, inAuth || (key === 'auth' && typeof value === 'object'))];
+        })
+    );
+  };
+  const text = (content: unknown): string | null => {
+    if (content == null) return null;
+    const parsed = typeof content === 'string' ? (() => { try { return JSON.parse(content); } catch { return content; } })() : content;
+    return typeof parsed === 'string' ? parsed : JSON.stringify(masked(parsed, false), null, 2);
+  };
+  return { beforeText: text(before), afterText: text(after) };
 }
 
 // Nome amigável do arquivo: nome da collection/environment se der pra ler,

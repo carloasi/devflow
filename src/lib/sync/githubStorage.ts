@@ -2,7 +2,7 @@ import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { invoke } from "@tauri-apps/api/core";
 import { throwIfSyncCancelled } from "@/lib/sync/syncCenterStore";
 import { encryptData, decryptData } from "@/lib/syncCrypto";
-import { diffCollection, diffEnvironment, fileTitle, prettyContent, type FileChange } from "@/lib/commitDiff";
+import { diffCollection, diffEnvironment, fileTitle, prettySides, type FileChange } from "@/lib/commitDiff";
 import { loadSyncedShas, recordSyncedShas, repoKeyOf, type FileShas } from "@/lib/remoteVersions";
 import { MARKERS_FILE } from "@/lib/sync/pushPlan";
 
@@ -889,6 +889,8 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
       }
     } catch (err: any) {
       console.error(`❌ Erro ao baixar ${path}:`, err);
+      // Como veio: é por ele que o envio se agenda pra quando o limite acabar.
+      if (err instanceof GitHubRateLimitError) throw err;
       throw new Error(`Error downloading ${path}: ${err.message}`);
     }
   }
@@ -1110,8 +1112,7 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
             kind,
             title: fileTitle(filename, after ?? before),
             changes: kind === "environment" ? diffEnvironment(before, after) : diffCollection(before, after),
-            beforeText: prettyContent(before),
-            afterText: prettyContent(after),
+            ...prettySides(before, after),
           };
         } catch (e: any) {
           return {
@@ -1156,6 +1157,14 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
     if (files.length === 0) throw new Error("This commit didn't change any file in this workspace.");
 
     const read = async (path: string, ref: string) => (await this.getFile(path, ref))?.content ?? null;
+
+    // A pasta do workspace nasceu de uma renomeação neste commit: apagar "o que
+    // entrou" apagava o workspace inteiro do GitHub.
+    const movedFrom = files.find((f: any) => f.status === "renamed" && inWorkspace(String(f.filename)) && !inWorkspace(String(f.previous_filename)));
+    if (movedFrom && !(await this.workspaceListing(workspacePath, parentSha)).exists) {
+      const oldName = String(movedFrom.previous_filename).split("/")[prefix.split("/").length - 2];
+      throw new Error(`This commit renamed the workspace (it was "${oldName}"), so undoing it would delete every file here from GitHub. Nothing was reverted — to go back, rename the workspace.`);
+    }
 
     const changes: { path: string; content?: unknown; delete?: boolean; noCheck?: boolean }[] = [];
     for (const f of files) {

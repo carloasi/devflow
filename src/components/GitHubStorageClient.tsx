@@ -26,7 +26,7 @@ import type { FileChange } from "@/lib/commitDiff";
 import { CommitChangesView } from "@/components/CommitChangesView";
 import { ModalCard } from "@/components/ui/modal-card";
 import { catalogForPush, MARKER_BASE_PREFIX, markerBaseAfterPush, remapMarkers, withRemoteTwins, type Marker } from "@/lib/markers";
-import { loadSyncBase, recordSyncBase } from "@/lib/syncBase";
+import { loadSyncBase, recordSyncBase, syncRemoteChanged } from "@/lib/syncBase";
 import {
   applyShaChanges,
   behindPaths,
@@ -377,6 +377,8 @@ async function downloadWorkspaceFilesData(
   collections: any[];
   environments: any[];
   failedPaths: string[];
+  /** O que fazer quanto aos `failedPaths`, quando tentar de novo não adianta. */
+  failedReason?: string;
   /** sha de cada arquivo lido (os que falharam ficam de fora). */
   shas: FileShas;
   /** Ids das collections raiz em cada arquivo — pra saber qual arquivo uma revisão de UMA collection cobriu. */
@@ -408,6 +410,14 @@ async function downloadWorkspaceFilesData(
   });
 
   const envSettled = await Promise.allSettled(ePaths.map((p) => storage.getFile(p, ref, { peek })));
+
+  const errors = [...collectionSettled, ...envSettled].flatMap((s) => (s.status === "rejected" ? [s.reason] : []));
+  // O limite por hora não é "arquivo ilegível": quem envia se agenda por ele.
+  const rateLimit = errors.find((e) => e instanceof GitHubRateLimitError);
+  if (rateLimit) throw rateLimit;
+  const failedReason = errors.some((e) => /passphrase/i.test(e?.message ?? ""))
+    ? "The sync passphrase does not open them — check it in the GitHub Sync settings."
+    : undefined;
   envSettled.forEach((settled, i) => {
     if (settled.status === "rejected" || !settled.value || !settled.value.content) {
       failedPaths.push(ePaths[i]);
@@ -461,7 +471,7 @@ async function downloadWorkspaceFilesData(
     new Map(rawEnvironments.map((env: any) => [env.id, env])).values()
   );
 
-  return { collections, environments, failedPaths, shas, idsByPath, superseded };
+  return { collections, environments, failedPaths, failedReason, shas, idsByPath, superseded };
 }
 
 // ─── O que a última leitura do remoto trouxe, por workspace ─────────────
@@ -523,6 +533,19 @@ const lastCommitCache = new Map<string, CommitInfo | null>();
 const syncedVersionCache = new Map<string, Promise<unknown | null>>();
 // Arquivo como estava num commit (ver fileHistoryOf) — commit não muda.
 const fileAtCommitCache = new Map<string, Promise<unknown | null>>();
+
+/** Lê uma vez por chave. Uma leitura que falhou (`null`) não fica guardada: a próxima tenta de novo. */
+function cachedRead(cache: Map<string, Promise<unknown | null>>, key: string, load: () => Promise<unknown>): Promise<unknown | null> {
+  let pending = cache.get(key);
+  if (!pending) {
+    pending = load().catch(() => {
+      cache.delete(key);
+      return null;
+    });
+    cache.set(key, pending);
+  }
+  return pending;
+}
 
 function rememberFetched(storage: GitHubStorageClient, workspaceName: string, data: FetchedVersions) {
   lastFetched.set(`${storage.repoKey}|${workspaceName}`, data);
@@ -600,6 +623,7 @@ export interface RemoteWorkspaceData {
   collectionPaths: string[];
   envPaths: string[];
   failedPaths: string[];
+  failedReason?: string;
   shas: FileShas;
   idsByPath: Record<string, string[]>;
   // Catálogo de marcadores do workspace. `null` = não tem (ou falhou a
@@ -716,7 +740,7 @@ async function fetchRemoteWorkspace(
   // ele entram (ou saem) mesmo que a listagem ainda não os mostre.
   const { collectionPaths, envPaths } = !ref && peek ? withRecentWrites(storage.repoKey, wsRemotePath, listed) : listed;
 
-  const [{ collections, environments, failedPaths, shas, idsByPath, superseded }, markers] = await Promise.all([
+  const [{ collections, environments, failedPaths, failedReason, shas, idsByPath, superseded }, markers] = await Promise.all([
     downloadWorkspaceFilesData(storage, collectionPaths, envPaths, ref, peek),
     fetchRemoteMarkers(storage, wsRemotePath, ref),
   ]);
@@ -724,7 +748,7 @@ async function fetchRemoteWorkspace(
   if (!ref && peek) lastPeeked.set(`${storage.repoKey}|${workspaceName}`, { wsRemotePath, shas, idsByPath, superseded });
   else if (!ref) rememberFetched(storage, workspaceName, { wsRemotePath, shas, idsByPath, superseded });
   return {
-    collections, environments, collectionPaths, envPaths, failedPaths, shas, idsByPath, markers,
+    collections, environments, collectionPaths, envPaths, failedPaths, failedReason, shas, idsByPath, markers,
     supersededPaths: Object.keys(superseded),
   };
 }
@@ -1248,17 +1272,17 @@ useEffect(() => {
       // O commit que mudou o CONTEÚDO (lib/sync/whoChanged): um push de outra
       // collection, por uma versão do app que regravava tudo, não conta.
       const commits = await storage.listCommits(path, WHO_CHANGED_MAX_READS + 2);
-      const read = (sha: string) => {
-        const at = `${storage.repoKey}|${path}@${sha}`;
-        let pending = fileAtCommitCache.get(at);
-        if (!pending) {
-          pending = storage.getFile(path, sha).then((f) => f?.content ?? null).catch(() => null);
-          fileAtCommitCache.set(at, pending);
-        }
-        return pending;
+      let incomplete = false;
+      const read = async (sha: string) => {
+        const content = await cachedRead(fileAtCommitCache, `${storage.repoKey}|${path}@${sha}`, () =>
+          storage.getFile(path, sha).then((f) => f?.content ?? null)
+        );
+        if (content === null) incomplete = true;
+        return content;
       };
       const latest = await firstRealChange(commits, read);
-      lastCommitCache.set(key, latest ?? null);
+      // Sem ler alguma versão, a resposta é a melhor possível agora, não a certa.
+      if (!incomplete) lastCommitCache.set(key, latest ?? null);
       return latest ?? null;
     } catch {
       // Sem cache em falha: a próxima tentativa pode dar certo.
@@ -1277,13 +1301,7 @@ useEffect(() => {
     if (!path) return null;
     const sha = (await loadSyncedShas(storage.repoKey))[path];
     if (!sha) return null;
-    const key = `${storage.repoKey}|${sha}`;
-    let pending = syncedVersionCache.get(key);
-    if (!pending) {
-      pending = storage.readBlob(sha).catch(() => null);
-      syncedVersionCache.set(key, pending);
-    }
-    return pending;
+    return cachedRead(syncedVersionCache, `${storage.repoKey}|${sha}`, () => storage.readBlob(sha));
   }, [client]);
 
   // ── Aviso em segundo plano: alguém mudou o workspace no GitHub ─────────
@@ -1316,6 +1334,13 @@ useEffect(() => {
       window.removeEventListener("focus", tick);
     };
   }, [canSync, resolveWorkspaceFiles]);
+
+  // O Pull do aviso puxa o workspace ABERTO: trocado o workspace (ou o
+  // repositório), o aviso do anterior sai da tela.
+  const noticeScope = `${repoKey}|${workspace}`;
+  const noticeScopeRef = useRef(noticeScope);
+  noticeScopeRef.current = noticeScope;
+  useEffect(() => () => void toast.dismiss(`remote-change:${workspace}`), [noticeScope, workspace]);
 
   useEffect(() => {
     if (!remoteShas || !remotePath || busyRef.current || syncLockHolder()) return;
@@ -1392,6 +1417,14 @@ useEffect(() => {
           check = null;
         }
       }
+      // Trocou enquanto lia: o aviso já nasceria do workspace errado. Volta a
+      // contar como não avisado, pra aparecer quando este for reaberto.
+      if (noticeScopeRef.current !== noticeScope) {
+        const notified = loadNotified();
+        for (const p of [...fresh, ...gone]) delete notified[p];
+        saveNotified(notified);
+        return;
+      }
       const commits: RemoteCommitInfo[] = [
         ...entries.map((e) => ({ name: e.name, author: e.author, date: e.date, message: e.message })),
         ...gone.slice(0, Math.max(0, 5 - entries.length)).map((p) => ({ name: labelOf(p).name, author: "", date: "", message: "", removed: true })),
@@ -1446,6 +1479,7 @@ useEffect(() => {
     currentEnvironments,
     onPullWithReview,
     onConflictPreview,
+    noticeScope,
   ]);
 
   // Compartilhada por markReviewed (revisão de verdade, versão de
@@ -1696,8 +1730,13 @@ useEffect(() => {
   // O Pull de UM workspace (menu de workspaces) saiu: receber é pela Central
   // de Sincronização, com merge; substituir tudo, em Configurações → Avançado.
 
+  // Muda a cada abertura e fechamento da janela: a resposta de uma anterior,
+  // que chega depois, não pode cair na de outro workspace.
+  const historySeqRef = useRef(0);
+
   // Abre a janela de histórico e busca os commits daquele workspace.
   const openCommitHistory = useCallback((workspaceName: string) => {
+    const seq = ++historySeqRef.current;
     setCommitHistoryWorkspace(workspaceName);
     setSelectedCommitSha(null);
     setCommitChanges({});
@@ -1706,6 +1745,7 @@ useEffect(() => {
     setCommitFilter('');
 
     if (!isConfigValid) {
+      setCommitsLoading(false);
       setCommitsError("Configure GitHub sync before browsing commit history.");
       return;
     }
@@ -1714,6 +1754,7 @@ useEffect(() => {
     client()
       .listCommits(`${WORKSPACES_ROOT}/${workspaceName}`)
       .then((commits) => {
+        if (seq !== historySeqRef.current) return;
         setCommitList(commits);
         if (commits.length === 0) {
           setCommitsError(`No commits found for "${workspaceName}" on GitHub.`);
@@ -1721,9 +1762,11 @@ useEffect(() => {
       })
       .catch((e: any) => {
         console.error("❌ Erro ao listar commits:", e);
-        setCommitsError(e?.message || "Failed to load commit history.");
+        if (seq === historySeqRef.current) setCommitsError(e?.message || "Failed to load commit history.");
       })
-      .finally(() => setCommitsLoading(false));
+      .finally(() => {
+        if (seq === historySeqRef.current) setCommitsLoading(false);
+      });
   }, [isConfigValid, client]);
 
   // Seleciona um commit e calcula o que ele mudou (uma vez por SHA).
@@ -1731,14 +1774,17 @@ useEffect(() => {
     setSelectedCommitSha(sha);
     if (!commitHistoryWorkspace || commitChanges[sha]) return;
 
+    const seq = historySeqRef.current;
     setCommitChanges((prev) => ({ ...prev, [sha]: { loading: true, error: null, files: null } }));
     client()
       .getCommitChanges(sha, `${WORKSPACES_ROOT}/${commitHistoryWorkspace}`)
       .then((files) => {
+        if (seq !== historySeqRef.current) return;
         setCommitChanges((prev) => ({ ...prev, [sha]: { loading: false, error: null, files } }));
       })
       .catch((e: any) => {
         console.error("❌ Erro ao comparar commit:", e);
+        if (seq !== historySeqRef.current) return;
         setCommitChanges((prev) => ({
           ...prev,
           [sha]: { loading: false, error: e?.message || "Failed to load the changes of this commit.", files: null },
@@ -1748,6 +1794,7 @@ useEffect(() => {
 
   const closeCommitHistory = useCallback(() => {
     if (restoringCommit || revertingCommit) return;
+    historySeqRef.current++;
     setCommitHistoryWorkspace(null);
     setCommitChanges({});
     setCommitList([]);
@@ -1796,7 +1843,7 @@ useEffect(() => {
         return;
       }
 
-      const { collections, environments, failedPaths } =
+      const { collections, environments, failedPaths, failedReason } =
         await downloadWorkspaceFilesData(storage, cPaths, ePaths, sha);
 
       // Workspace aberto: revisão em vez de substituir tudo. Nada é marcado
@@ -1804,7 +1851,7 @@ useEffect(() => {
       if (workspaceName === workspace && onReviewSnapshot) {
         onReviewSnapshot(workspaceName, collections, environments, sha.slice(0, 7));
         if (failedPaths.length > 0) {
-          showStatus("error", `${failedPaths.length} file(s) could not be read from that commit — they are not in the review.`);
+          showStatus("error", `${failedPaths.length} file(s) could not be read from that commit — they are not in the review. ${failedReason ?? ""}`);
         } else {
           showStatus("info", `Pick what to bring back from commit ${sha.slice(0, 7)}.`);
         }
@@ -1818,7 +1865,7 @@ useEffect(() => {
       if (failedPaths.length > 0) {
         showStatus(
           "error",
-          `Restore cancelled — ${failedPaths.length} file(s) could not be read from commit ${sha.slice(0, 7)}. Nothing was changed here.`
+          `Restore cancelled — ${failedPaths.length} file(s) could not be read from commit ${sha.slice(0, 7)}. Nothing was changed here. ${failedReason ?? ""}`
         );
         return;
       }
@@ -2248,7 +2295,12 @@ useEffect(() => {
       for (let i = 0; i < folders.length; i++) {
         const folder = folders[i];
         // O aberto conta também as abas com edição (hasUnsyncedChanges).
-        if (folder.name === workspace ? !!hasUnsyncedChanges : !isPendingEmpty(readPendingPush(folder.name))) {
+        // Sincronizado por último com outro repositório/branch: o que só foi
+        // enviado pra lá não está pendente, mas também não está neste.
+        if (
+          (folder.name === workspace ? !!hasUnsyncedChanges : !isPendingEmpty(readPendingPush(folder.name))) ||
+          (await syncRemoteChanged(folder.name))
+        ) {
           skippedUnsynced.push(folder.name);
           continue;
         }
@@ -2359,15 +2411,8 @@ useImperativeHandle(ref, () => ({
     const path = fetched && Object.keys(fetched.idsByPath).find((p) => fetched.idsByPath[p].includes(rootId));
     if (!path) return null;
     const commits = await storage.listCommits(path, limit);
-    const read = (sha: string) => {
-      const key = `${storage.repoKey}|${path}@${sha}`;
-      let pending = fileAtCommitCache.get(key);
-      if (!pending) {
-        pending = storage.getFile(path, sha).then((f) => f?.content ?? null).catch(() => null);
-        fileAtCommitCache.set(key, pending);
-      }
-      return pending;
-    };
+    const read = (sha: string) =>
+      cachedRead(fileAtCommitCache, `${storage.repoKey}|${path}@${sha}`, () => storage.getFile(path, sha).then((f) => f?.content ?? null));
     return { commits, read };
   },
 }));

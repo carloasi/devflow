@@ -2,6 +2,8 @@ import { LazyStore } from '@tauri-apps/plugin-store';
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import { canonicalString } from './canonicalCompare';
 import { hashText } from './contentHash';
+import { repoKeyOf } from './remoteVersions';
+import { storeGet } from './tauriStore';
 import { stripStarredFlags } from '@/components/collection-tree/utils/tree.utils';
 import { fieldHashesOf, fieldHashKey, ORDER_FIELD, PARENT_FIELD, ROOT_FIELD } from './sync/fieldMerge';
 
@@ -40,24 +42,105 @@ const store = new LazyStore('sync-base.devflow', { autoSave: 300 });
 
 const KEY_PREFIX = 'base:';
 
+/**
+ * O registro de um workspace: uma base por repositório/branch. Com uma só, ir
+ * da main pra outra branch e voltar comparava a main com a base da outra: o
+ * que só existia lá parecia "apagado no GitHub" e saía daqui.
+ */
+interface StoredBases {
+  v: 2;
+  /** O último repositório/branch com que este workspace foi mesclado. */
+  last?: string;
+  byRemote: Record<string, NodeHashes>;
+}
+
+/** O repositório/branch configurado agora ('' = nenhum). */
+export async function currentSyncRemote(): Promise<string> {
+  try {
+    const config = await storeGet<{ owner?: string; repo?: string; branch?: string }>('gh_sync_config');
+    return config?.owner && config.repo
+      ? repoKeyOf({ owner: config.owner, repo: config.repo, branch: config.branch || 'main' })
+      : '';
+  } catch {
+    return '';
+  }
+}
+
 export async function loadSyncBase(workspace: string): Promise<NodeHashes | null> {
   if (!workspace) return null;
+  const remote = await currentSyncRemote();
   // Espera o que já está na fila de gravação deste workspace. O pull grava a
   // base sem esperar (void recordSyncBase) e solta a trava; um envio logo em
   // seguida ("Sincronizar tudo") lia a base de ANTES do pull.
   await (writeQueue.get(workspace) ?? Promise.resolve());
-  return readStoredBase(workspace);
-}
-
-/** A base gravada agora, sem esperar a fila (só pra quem já está nela). */
-async function readStoredBase(workspace: string): Promise<NodeHashes | null> {
   try {
-    const stored = await store.get<NodeHashes>(KEY_PREFIX + workspace);
-    return stored && typeof stored === 'object' ? stored : null;
+    return (await readStoredBases(workspace, remote)).byRemote[remote] ?? null;
   } catch (e) {
     console.log('Could not read the sync base:', e);
     return null;
   }
+}
+
+/** O registro gravado agora, sem esperar a fila (só pra quem já está nela). */
+async function readStoredBases(workspace: string, remote: string): Promise<StoredBases> {
+  const stored = await store.get<StoredBases | NodeHashes>(KEY_PREFIX + workspace);
+  if (!stored || typeof stored !== 'object') return { v: 2, byRemote: {} };
+  if ((stored as StoredBases).v === 2) return stored as StoredBases;
+  // Formato antigo, sem dizer de qual repositório: é do configurado agora.
+  return { v: 2, byRemote: { [remote]: stored as NodeHashes } };
+}
+
+/**
+ * Uma alteração no registro, em fila por workspace: é ler → mesclar → gravar,
+ * e duas chamadas seguidas (a base dos environments e a das collections no
+ * mesmo pull, ou o fim de um push e a revisão) liam o mesmo estado — a segunda
+ * gravava por cima da primeira e perdia o que ela tinha registrado.
+ */
+async function updateStored(workspace: string, what: string, change: (remote: string) => Promise<void>): Promise<void> {
+  if (!workspace) return;
+  const remote = currentSyncRemote();
+  const next = (writeQueue.get(workspace) ?? Promise.resolve()).then(async () => {
+    try {
+      await change(await remote);
+    } catch (e) {
+      // Perder a base não pode derrubar o push que acabou de dar certo: a
+      // comparação só volta a avisar demais até a próxima sincronização.
+      console.log(`Could not ${what} the sync base:`, e);
+    }
+  });
+  writeQueue.set(workspace, next);
+  await next;
+}
+
+/** Este workspace foi mesclado por último com OUTRO repositório/branch? */
+export async function syncRemoteChanged(workspace: string): Promise<boolean> {
+  if (!workspace) return false;
+  const remote = await currentSyncRemote();
+  await (writeQueue.get(workspace) ?? Promise.resolve());
+  try {
+    const { last } = await readStoredBases(workspace, remote);
+    return last !== undefined && last !== remote;
+  } catch {
+    return false;
+  }
+}
+
+/** A troca de repositório/branch já foi tratada: o de agora é o último. */
+export async function markSyncRemote(workspace: string): Promise<void> {
+  await updateStored(workspace, 'record the remote of', async remote => {
+    await store.set(KEY_PREFIX + workspace, { ...(await readStoredBases(workspace, remote)), last: remote });
+  });
+}
+
+/** Renomear: o registro inteiro (todos os repositórios) vai pro nome novo. */
+export async function moveSyncBase(from: string, to: string): Promise<void> {
+  if (!from || !to || from === to) return;
+  await (writeQueue.get(from) ?? Promise.resolve());
+  await updateStored(to, 'move', async () => {
+    const stored = await store.get(KEY_PREFIX + from);
+    if (stored) await store.set(KEY_PREFIX + to, stored);
+  });
+  await deleteSyncBase(from);
 }
 
 /**
@@ -83,26 +166,17 @@ export async function recordSyncBase(
   // dois lados não pode continuar na base).
   dropKeys: string[] = []
 ): Promise<void> {
-  if (!workspace) return;
-  // Em fila por workspace: é ler → mesclar → gravar, e duas chamadas
-  // seguidas (a base dos environments e a das collections no mesmo pull, ou
-  // o fim de um push e a revisão) liam o mesmo estado — a segunda gravava
-  // por cima da primeira e perdia o que ela tinha registrado.
-  const previous = writeQueue.get(workspace) ?? Promise.resolve();
-  const next = previous.then(async () => {
-    try {
-      // Dentro da fila: ler pelo loadSyncBase esperaria por esta própria gravação.
-      const current = dropReplaced({ ...((await readStoredBase(workspace)) ?? {}) }, replacePrefixes, replaceRoots);
-      for (const key of dropKeys) delete current[key];
-      await store.set(KEY_PREFIX + workspace, { ...current, ...hashes });
-    } catch (e) {
-      // Perder a base não pode derrubar o push que acabou de dar certo: a
-      // comparação só volta a avisar demais até a próxima sincronização.
-      console.log('Could not record the sync base:', e);
-    }
+  await updateStored(workspace, 'record', async remote => {
+    // Dentro da fila: ler pelo loadSyncBase esperaria por esta própria gravação.
+    const stored = await readStoredBases(workspace, remote);
+    const current = dropReplaced({ ...stored.byRemote[remote] }, replacePrefixes, replaceRoots);
+    for (const key of dropKeys) delete current[key];
+    await store.set(KEY_PREFIX + workspace, {
+      v: 2,
+      last: stored.last ?? remote,
+      byRemote: { ...stored.byRemote, [remote]: { ...current, ...hashes } },
+    });
   });
-  writeQueue.set(workspace, next);
-  await next;
 }
 
 const writeQueue = new Map<string, Promise<void>>();
@@ -205,20 +279,21 @@ export function adoptedRemoteBase(
   return { hashes, dropKeys };
 }
 
+/** Esquece a base do repositório/branch de agora (as dos outros ficam). */
 export async function clearSyncBase(workspace: string): Promise<void> {
-  if (!workspace) return;
   // Na mesma fila das gravações: uma gravação ainda pendente, terminando
   // depois, traria de volta a base que acabou de ser apagada.
-  const previous = writeQueue.get(workspace) ?? Promise.resolve();
-  const next = previous.then(async () => {
-    try {
-      await store.delete(KEY_PREFIX + workspace);
-    } catch (e) {
-      console.log('Could not clear the sync base:', e);
-    }
+  await updateStored(workspace, 'clear', async remote => {
+    const stored = await readStoredBases(workspace, remote);
+    const byRemote = { ...stored.byRemote };
+    delete byRemote[remote];
+    await store.set(KEY_PREFIX + workspace, { ...stored, byRemote });
   });
-  writeQueue.set(workspace, next);
-  await next;
+}
+
+/** Esquece tudo, de todos os repositórios (o workspace deixou de existir aqui). */
+export async function deleteSyncBase(workspace: string): Promise<void> {
+  await updateStored(workspace, 'delete', () => store.delete(KEY_PREFIX + workspace).then(() => undefined));
 }
 
 const hash = hashText;
