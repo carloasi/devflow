@@ -1,0 +1,94 @@
+/* Skin Zen — limpo e calmo: a lateral se funde ao fundo, a área de trabalho é uma
+   folha só e quase não há linhas. As cores vêm todas do tema.
+   No fundo, uma gota abre ondas bem lentas; um tema animado traz a arte dele no
+   lugar (o :where() está explicado em globals.css). */
+:where(html[data-skin='zen']) {
+  --theme-veil: 72%;
+  --theme-header: transparent;
+  --theme-side: transparent;
+  --theme-art:
+    radial-gradient(ellipse 70% 60% at 15% 100%, color-mix(in srgb, var(--color-pm-accent) 16%, transparent), transparent 75%),
+    radial-gradient(ellipse 60% 55% at 100% 0%, color-mix(in srgb, var(--color-pm-accent-2, var(--color-pm-accent)) 10%, transparent), transparent 75%);
+  --theme-fx: radial-gradient(closest-side,
+    transparent 45%, color-mix(in srgb, var(--color-pm-accent) 18%, transparent) 47%, transparent 50%,
+    transparent 69%, color-mix(in srgb, var(--color-pm-accent) 27%, transparent) 71.5%, transparent 74%,
+    transparent 94%, color-mix(in srgb, var(--color-pm-accent) 36%, transparent) 97%, transparent);
+  --theme-fx-inset: calc(88vh - 42vmax) calc(82vw - 42vmax) calc(12vh - 42vmax) calc(18vw - 42vmax);
+  --theme-fx-anim: zen-ripple 30s steps(150) infinite;
+}
+/* steps() vale por trecho: 3 trechos de 150 dão 15 quadros por segundo. */
+@keyframes zen-ripple {
+  from { transform: scale(0.1); opacity: 0; }
+  20% { transform: scale(0.28); opacity: 0.7; }
+  60% { transform: scale(0.64); opacity: 0.4; }
+  to { transform: scale(1); opacity: 0; }
+}
+
+[data-skin='zen'] :is(#app-root, #app-root .font-sans) {
+  font-family: var(--font-geist-sans), sans-serif;
+}
+/* Todas as linhas do app ficam quase invisíveis. */
+[data-skin='zen'] #app-root {
+  --color-pm-border: color-mix(in srgb, var(--color-pm-text) 9%, transparent);
+}
+html[data-skin='zen'] :is(header[data-tauri-drag-region], #status-bar) {
+  border-color: transparent;
+}
+[data-skin='zen'] #status-bar {
+  background: none;
+}
+
+/* ── Folha ─────────────────────────────────────────────────────────────
+   A folga é uma borda transparente, e não margem: não mexe na conta de tamanho
+   do react-resizable-panels, que põe border:none inline (daí o !important). */
+[data-skin='zen'] #app-root #main-panel {
+  border: 0 solid transparent !important;
+  border-width: 0 10px 4px 0 !important;
+  border-radius: 28px;
+  background: color-mix(in srgb, var(--color-pm-surface) var(--theme-veil), transparent) padding-box;
+}
+[data-skin='zen'] #app-root #sidebar-panel {
+  border: 0 !important;
+  background: var(--theme-side);
+}
+/* Divisórias: um fio que some nas pontas. */
+[data-skin='zen'] [data-slot='resizable-handle']:not(:hover, :focus-visible) {
+  background: transparent;
+}
+[data-skin='zen'] #main-panel [data-slot='resizable-handle']:not(:hover, :focus-visible) {
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--color-pm-text) 16%, transparent), transparent);
+}
+
+/* ── Abas ──────────────────────────────────────────────────────────────*/
+[data-skin='zen'] #tab-bar [data-tab-id] {
+  padding: 4px 2px;
+  border-right: 0;
+}
+[data-skin='zen'] #tab-bar [data-tab-id] > div {
+  border-radius: 12px;
+}
+[data-skin='zen'] #tab-bar [data-tab-id] > span.bg-\[\#047ae7\] {
+  inset: auto calc(50% - 8px) 4px;
+  border-radius: 2px;
+  background: var(--color-pm-accent);
+}
+
+/* ── Controles ─────────────────────────────────────────────────────────*/
+[data-skin='zen'] button:not(.rounded-full) {
+  border-radius: 10px;
+}
+[data-skin='zen'] :is(#url-bar, #save-split-button, #env-selector) {
+  border-radius: 16px;
+}
+[data-skin='zen'] #url-bar {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--color-pm-text) 5%, transparent);
+  transition: box-shadow 0.3s ease;
+}
+[data-skin='zen'] #url-bar:focus-within {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-pm-accent) 28%, transparent);
+}
+/* !important: a linha da árvore arredonda por style inline. */
+[data-skin='zen'] [role='treeitem'] {
+  border-radius: 10px !important;
+}

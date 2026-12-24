@@ -5,6 +5,7 @@
 @import "./skins/image.css";
 @import "./skins/gamer.css";
 @import "./skins/lofi.css";
+@import "./skins/zen.css";
 
 @theme {
   --color-pm-bg: #1c1c1c;
@@ -712,6 +713,7 @@ html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'],
   :where(&) {
     --theme-veil: 86%;
     --theme-header: color-mix(in srgb, var(--color-pm-bg) 62%, transparent);
+    --theme-side: color-mix(in srgb, var(--color-pm-bg) var(--theme-veil), transparent);
     --theme-art: none;
     --theme-art-inset: 0;
     --theme-art-anim: none;
@@ -729,7 +731,7 @@ html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'],
   &:not([data-theme='cyberpunk']) #cyberpunk-backdrop > :not(.cp-crt) {
     display: none;
   }
-  :is(&, html[data-skin='gamer'], html[data-skin='lofi']) {
+  :is(&, html[data-skin='gamer'], html[data-skin='lofi'], html[data-skin='zen']) {
     :is(body, body > .bg-background, #app-root) {
       background: none;
     }

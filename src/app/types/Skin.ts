@@ -34,6 +34,12 @@ export const SKINS: SkinDefinition[] = [
     treeRowHeight: 26,
   },
   {
+    id: 'zen',
+    name: 'Zen',
+    description: 'Limpo e calmo: quase sem linhas, uma folha só e ondas lentas ao fundo.',
+    treeRowHeight: 28,
+  },
+  {
     id: 'image',
     name: 'Imagem de fundo',
     description: 'Uma imagem sua atrás do app, com as cores e a animação do tema escolhido.',
