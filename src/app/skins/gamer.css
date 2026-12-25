@@ -106,9 +106,8 @@ html:is([data-theme='gamer'], [data-skin='gamer']) #gamer-run {
 }
 #gamer-run[data-phase='over'] :is(canvas, .gm-run-hud) { opacity: 0.4; }
 
-/* Luta em pixel atrás dos painéis: cada linha da imagem é um golpe de 30 quadros,
-   em dobro do tamanho. GamerFight.tsx sorteia a linha (--move), guarda o lugar
-   (--x e --y, de 0 a 1) e cuida da vida, que são os dois <i> dentro das molduras desenhadas. */
+/* Luta em pixel atrás dos painéis, em dobro do tamanho. GamerFight.tsx desenha no
+   canvas e guarda o lugar (--x e --y, de 0 a 1). */
 #gamer-fight-spot { display: none; }
 html:not([data-still]):is([data-theme='gamer'], [data-skin='gamer']) #gamer-fight-spot {
   display: contents;
@@ -130,6 +129,10 @@ html:not([data-still]):is([data-theme='gamer'], [data-skin='gamer']) #gamer-figh
 }
 @keyframes gm-tick {
   to { opacity: 0.999; }
+}
+/* O editor do body (request e response) tem fundo opaco e tapava a luta. */
+:is([data-theme='gamer'], [data-skin='gamer']) #main-panel :is(.monaco-editor, .monaco-editor-background, .monaco-editor .margin) {
+  background-color: transparent !important;
 }
 /* Alça de arrastar, entre as duas barras de vida. Fica na frente dos painéis; a
    luta só vem pra frente enquanto é arrastada. */
