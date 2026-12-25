@@ -137,6 +137,27 @@ export function baseIsFromRemote(
   return remote.collectionPaths.length + remote.envPaths.length > 0 && Object.keys(synced).length > 0;
 }
 
+/**
+ * A pasta deste workspace sumiu do GitHub: foi renomeada por alguém? Renomear
+ * leva os mesmos arquivos (mesmo sha), então é a pasta com mais arquivos
+ * iguais aos sincronizados aqui. `null` = nenhuma (apagada de verdade).
+ * shortcut: não acha se todos os arquivos mudaram depois de renomeados; comparar os ids das collections se acontecer.
+ */
+export function renamedWorkspaceFolder(
+  files: { path: string; sha?: string }[],
+  synced: Record<string, string>,
+  root: string,
+  workspaceName: string
+): string | null {
+  const known = new Set(Object.values(synced));
+  const matches = new Map<string, number>();
+  for (const { path, sha } of files) {
+    const folder = path.startsWith(`${root}/`) ? path.slice(root.length + 1).split('/')[0] : '';
+    if (folder && folder !== workspaceName && sha && known.has(sha)) matches.set(folder, (matches.get(folder) ?? 0) + 1);
+  }
+  return [...matches].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+}
+
 export type RemoteRenameOutcome = 'renamed' | 'nothing' | 'failed';
 
 /**

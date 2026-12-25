@@ -188,6 +188,11 @@ export function markFullPushRequired(workspace: string): void {
   mutate(workspace, p => ({ ...p, requiresFullPush: true }));
 }
 
+/** A exclusão foi descartada: nada mais a apagar no GitHub. */
+export function clearFullPushRequired(workspace: string): void {
+  mutate(workspace, p => ({ ...p, requiresFullPush: false }));
+}
+
 export function clearCollectionsPendingPush(workspace: string, collectionIds: string[]): void {
   mutate(workspace, p => removePending(p, 'collections', collectionIds));
 }

@@ -28,6 +28,7 @@ import {
   markerChangesFromRemote,
   markerBaseHashes as baseOfCatalog,
   remapMarkers,
+  markersArriving,
 } from './markers';
 
 // Árvore de teste com a mesma forma das reais: collection > pasta > request,
@@ -563,5 +564,16 @@ describe('renaming only the letter case', () => {
     const old = { 'marker:~catalog': '1', 'marker:m1': JSON.stringify(['flaky', flaky.color]) };
     expect(mergeCatalogs([], [Flaky], old).catalog).toEqual([]);
     expect(mergeCatalogs([Flaky], [], old).catalog).toEqual([]);
+  });
+});
+
+describe('markersArriving', () => {
+  const m = (id: string): Marker => ({ id, name: id, color: MARKER_COLORS[0] });
+  const items: CollectionItem[] = [{ id: 'c', name: 'c', type: 'folder', markers: ['new', 'mine', 'gone', 'nowhere'] }];
+
+  it('only the ones used by the items, unknown here, and not deleted here', () => {
+    const base = baseOfCatalog([m('gone')]);
+    expect(markersArriving(items, [m('mine')], [m('new'), m('mine'), m('gone'), m('unused')], base)).toEqual([m('new')]);
+    expect(markersArriving(items, [], null)).toEqual([]);
   });
 });

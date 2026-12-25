@@ -524,6 +524,17 @@ export function mergeCatalogs(
   return { catalog, remapped };
 }
 
+/**
+ * Marcadores do GitHub que `items` (acabados de chegar de lá) usam e o catálogo
+ * daqui não tem: sem eles a marca chega, mas nenhuma tela a mostra. O que você
+ * apagou (a base conhece) não volta.
+ */
+export function markersArriving(items: CollectionItem[], local: Marker[], remote: Marker[] | null, base?: MarkerBase): Marker[] {
+  const here = new Set(local.map(m => m.id));
+  const used = markerCounts(items);
+  return (remote ?? []).filter(m => used.has(m.id) && !here.has(m.id) && baseOf(base, m.id) === undefined);
+}
+
 export interface MarkerChanges {
   /** Nomes dos marcadores que chegariam (criados lá). */
   added: string[];

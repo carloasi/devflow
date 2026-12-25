@@ -251,3 +251,37 @@ describe('secret or not', () => {
     expect(result.keptMine).toBe(0);
   });
 });
+
+describe('an environment deleted on one side and changed on the other', () => {
+  const before = env({ a: '1' }, 'e1', 'Dev');
+  const b = environmentHashes([before]);
+  const off = { key: 'x', value: 'saved', type: 'default', enabled: false };
+
+  it.each([
+    ['renamed', { ...before, name: 'Dev 2' }],
+    ['with a variable turned off', { ...before, values: [...before.values, off] }],
+    ['with a variable made secret', { ...before, values: [{ ...before.values[0], type: 'secret' }] }],
+  ])('deleted on GitHub, %s here: stays here and says so', (_what, mine) => {
+    const r = rebaseEnvironments([mine], [], b);
+    expect([r.merged, r.incomingNames, r.keptMineNames]).toEqual([[mine], [], [mine.name]]);
+  });
+
+  it('deleted on GitHub and untouched here: leaves, even with a base from before names were recorded', () => {
+    const mine = { ...before, values: [...before.values, off] };
+    const old = Object.fromEntries(Object.entries(environmentHashes([mine])).filter(([k]) => !/::(name|off:|type:)/.test(k)));
+    expect(rebaseEnvironments([before], [], b).merged).toEqual([]);
+    expect(rebaseEnvironments([mine], [], old).merged).toEqual([]);
+  });
+
+  it('deleted here, changed on GitHub: stays deleted, reported as changed on both sides', () => {
+    const r = rebaseEnvironments([], [env({ a: 'theirs' }, 'e1', 'Dev')], b);
+    expect([r.merged, r.keptMineNames, r.outgoingNames]).toEqual([[], ['Dev'], []]);
+    const same = rebaseEnvironments([], [before], b);
+    expect([same.keptMineNames, same.outgoingNames]).toEqual([[], ['Dev']]);
+  });
+
+  it('the same for one variable', () => {
+    const r = rebaseEnvironments([env({}, 'e1', 'Dev')], [env({ a: 'theirs' }, 'e1', 'Dev')], b);
+    expect([r.merged[0].values, r.keptMineNames, r.outgoingNames]).toEqual([[], ['Dev › a'], []]);
+  });
+});

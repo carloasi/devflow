@@ -71,7 +71,7 @@ const en = {
     reload: n === 1 ? 'Discard and load the new one' : 'Discard and load the new ones',
     close: 'Close (keeps your edits)',
   }),
-  undoLosesEdits: 'You edited things after the pull. Undoing goes back to before the pull and discards those edits too.',
+  undoLosesEdits: 'You edited things after that. Undoing goes back to how it was before and discards those edits too.',
   undoAnyway: 'Undo anyway',
   historyButton: 'History',
   historyTitle: 'Conflict decisions',
@@ -252,6 +252,14 @@ const en = {
   wsImportEmpty: (name: string, reason: string) =>
     `Workspace "${name}" was created here, but its data was not downloaded: ${reason} To try again, open Sync and choose "Receive only".`,
   wsRenameDataFailed: 'Workspace renamed, but some of its saved data could not be moved to the new name.',
+  wsRenamedThere: (from: string, to: string) =>
+    `"${from}" was renamed to "${to}" on GitHub. Nothing was sent or received: rename it here too, then sync again.`,
+  wsRenamedThereTaken: (from: string, to: string) =>
+    `"${from}" was renamed to "${to}" on GitHub, and you already have a workspace called "${to}" here. Nothing was sent or received: use "${to}", or rename "${from}" here to keep it as a separate workspace.`,
+  wsRenameHere: (to: string) => `Rename to "${to}"`,
+  wsRenamedHere: (to: string) => `Workspace renamed to "${to}", as on GitHub. Sync again to continue.`,
+  autoPushDropped: (label: string) =>
+    `The automatic push of "${label}" was cancelled: the repository, the branch or the workspace changed. Push it again to send.`,
   wsRenameRemoteFailed: 'Workspace renamed here, but its folder on GitHub could not be renamed.',
   wsRenameRemoteBusy: 'Another sync was running.',
   wsRenameRemoteNext:
@@ -613,7 +621,7 @@ const ptBR: SyncDiffStrings = {
     reload: n === 1 ? 'Descartar e usar a nova' : 'Descartar e usar as novas',
     close: 'Fechar (mantém suas edições)',
   }),
-  undoLosesEdits: 'Você editou coisas depois do pull. Desfazer volta ao estado de antes dele e descarta essas edições também.',
+  undoLosesEdits: 'Você editou coisas depois disso. Desfazer volta ao estado de antes e descarta essas edições também.',
   undoAnyway: 'Desfazer mesmo assim',
   historyButton: 'Histórico',
   historyTitle: 'Decisões de conflito',
@@ -789,6 +797,14 @@ const ptBR: SyncDiffStrings = {
   wsImportEmpty: (name: string, reason: string) =>
     `O workspace "${name}" foi criado aqui, mas os dados não foram baixados: ${reason} Para tentar de novo, abra a Sincronização e escolha "Só receber".`,
   wsRenameDataFailed: 'Workspace renomeado, mas parte dos dados salvos não pôde ser levada para o nome novo.',
+  wsRenamedThere: (from: string, to: string) =>
+    `"${from}" foi renomeado para "${to}" no GitHub. Nada foi enviado nem recebido: renomeie aqui também e sincronize de novo.`,
+  wsRenamedThereTaken: (from: string, to: string) =>
+    `"${from}" foi renomeado para "${to}" no GitHub, e você já tem um workspace "${to}" aqui. Nada foi enviado nem recebido: use o "${to}", ou renomeie o "${from}" aqui para mantê-lo separado.`,
+  wsRenameHere: (to: string) => `Renomear para "${to}"`,
+  wsRenamedHere: (to: string) => `Workspace renomeado para "${to}", como no GitHub. Sincronize de novo para continuar.`,
+  autoPushDropped: (label: string) =>
+    `O envio automático de "${label}" foi cancelado: o repositório, a branch ou o workspace mudou. Envie de novo.`,
   wsRenameRemoteFailed: 'Workspace renomeado aqui, mas a pasta no GitHub não pôde ser renomeada.',
   wsRenameRemoteBusy: 'Outra sincronização estava rodando.',
   wsRenameRemoteNext:

@@ -842,8 +842,15 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
       const recent = ref ? undefined : recentWriteOf(this.repoKey, path);
       // Fora da prévia, um arquivo gravado há pouco é lido pela Contents API: a
       // listagem pode estar atrasada, e o sha dela seria o de antes do envio.
-      const known = opts?.peek && typeof recent === "string" ? recent : recent === undefined ? opts?.sha : undefined;
-      const metaRes = known ? null : await githubRequest(targetUrl, { method: "GET", headers: this.headers() });
+      let known = opts?.peek && typeof recent === "string" ? recent : recent === undefined ? opts?.sha : undefined;
+      let metaRes = known ? null : await githubRequest(targetUrl, { method: "GET", headers: this.headers() });
+      let metaData = metaRes?.ok ? ((await metaRes.json()) as any) : undefined;
+      // Atrasada também: receber logo depois de enviar aplicava a versão de
+      // antes do envio por cima da sua.
+      if (typeof recent === "string" && metaRes && (metaRes.status === 404 || isVersionBeforeWrite(this.repoKey, path, metaData?.sha))) {
+        known = recent;
+        metaRes = null;
+      }
 
       if (metaRes && metaRes.status === 404) {
         console.warn(`⚠️ Arquivo não encontrado (404): ${path}`);
@@ -855,7 +862,7 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
 
       if (metaRes && !metaRes.ok) throw rateLimitErrorFrom(metaRes) ?? new Error(`HTTP ${metaRes.status}`);
 
-      const metaData = metaRes ? ((await metaRes.json()) as any) : { sha: known };
+      if (!metaRes) metaData = { sha: known };
       // Só a versão do topo da branch conta como "vista": ler um commit
       // antigo (histórico) não diz nada sobre o que está lá agora.
       if (remember) this.rememberSha(path, metaData?.sha);
@@ -1812,6 +1819,10 @@ export function forgetSupersededWrites(repoKey: string, listed: FileShas) {
     const entry = recentWrites.get(`${repoKey}|${path}`);
     if (entry && entry.sha !== sha && !entry.before.includes(sha)) recentWrites.delete(`${repoKey}|${path}`);
   }
+}
+/** `sha` é uma versão que a gravação recente daqui substituiu? (leitura atrasada) */
+function isVersionBeforeWrite(repoKey: string, path: string, sha: string | undefined): boolean {
+  return !!sha && !!recentWrites.get(`${repoKey}|${path}`)?.before.includes(sha);
 }
 export function recentWriteOf(repoKey: string, path: string): string | null | undefined {
   const entry = recentWrites.get(`${repoKey}|${path}`);

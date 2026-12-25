@@ -129,7 +129,7 @@ import { changedFieldLabels, describeChanges } from '@/lib/unsavedChanges';
 import { stripTabsForSession, sameSessionTabs } from '@/lib/tabSessions';
 import { safeSetItem, sweepDeadKeys } from '@/lib/safeStorage';
 import { loadWorkspaceLocalData, loadWorkspaceMarkers, saveWorkspaceCollections, saveWorkspaceEnvironments, saveWorkspaceMarkers } from '@/storage/localSyncStore';
-import { type Marker, MARKER_BASE_PREFIX, markerBaseHashes, markerChangeCount, markerChangesFromRemote, markerChangesToSend, mergeCatalogs, purgeOrphans, remapMarkers } from '@/lib/markers';
+import { type Marker, MARKER_BASE_PREFIX, markerBaseHashes, markerChangeCount, markerChangesFromRemote, markerChangesToSend, markersArriving, mergeCatalogs, purgeOrphans, remapMarkers } from '@/lib/markers';
 import {
   markCollectionsPendingPush,
   markEnvironmentsPendingPush,
@@ -137,6 +137,7 @@ import {
   clearWorkspacePendingPush,
   clearCollectionsPendingPush,
   clearEnvironmentsPendingPush,
+  clearFullPushRequired,
   readPendingPush,
   isPendingEmpty,
   EMPTY_PENDING,
@@ -208,10 +209,12 @@ import { SyncDiffDialog } from '@/components/SyncDiff/SyncDiffDialog';
 import { pushResponseHistory, getResponseHistory, loadResponseHistory, historyEntryUpdates, isOmittedBody, ResponseHistoryEntry } from '@/storage/responseHistoryStore';
 import {
   createWorkspace as createWorkspaceStore,
+  computeRenamedWorkspaces,
   deleteWorkspace as deleteWorkspaceStore,
   getSelectedWorkspace,
   setSelectedWorkspace as persistSelectedWorkspace,
   listWorkspaces,
+  renameWorkspace as renameWorkspaceStore,
   WorkspaceInfo,
 } from '@/storage/workspaceStore';
 import WorkspaceSelector from './WorkspaceSelector';
@@ -731,7 +734,32 @@ export default function AppLayout() {
   // nos deixaria a arvore apontando pra um id que nao existe mais.
   const handleMarkersChange = useCallback((next: Marker[]) => {
     setMarkers(next);
+    // O Desfazer volta o catálogo também: pergunta antes de descartar isto.
+    lastLocalEditRef.current = Date.now();
     void saveWorkspaceMarkers(selectedWorkspaceRef.current, next);
+  }, []);
+
+  /**
+   * O catálogo daqui com os marcadores do GitHub que os itens recebidos por um
+   * envio (ou um Descartar) usam. Já na base: não são novidade sua.
+   */
+  const adoptArrivingMarkers = useCallback(async (
+    workspaceName: string,
+    items: CollectionItem[],
+    local: Marker[],
+    remote: Marker[] | null,
+    base: NodeHashes | null
+  ): Promise<Marker[]> => {
+    const arriving = markersArriving(items, local, remote, base);
+    if (arriving.length === 0) return local;
+    const catalog = [...local, ...arriving];
+    if (selectedWorkspaceRef.current === workspaceName) {
+      markersRef.current = catalog;
+      setMarkers(catalog);
+    }
+    await saveWorkspaceMarkers(workspaceName, catalog);
+    await recordSyncBase(workspaceName, markerBaseHashes(arriving));
+    return catalog;
   }, []);
 
   /**
@@ -1902,7 +1930,8 @@ const handleImportWorkspaceFromGitHub = useCallback(async (name: string) => {
   }
 }, [canChangeWorkspace, handleCreateWorkspace, handleSelectWorkspace]);
 
-const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorkspace: WorkspaceInfo) => {
+// `alreadyOnGitHub`: a pasta lá já tem o nome novo (stopIfRenamedOnGitHub).
+const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorkspace: WorkspaceInfo, alreadyOnGitHub = false) => {
   const newPath = newWorkspace.path;
 
   // O nome já mudou na lista (WorkspaceSelector, depois do canChangeWorkspace):
@@ -1935,6 +1964,7 @@ const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorksp
       saveActiveEnvironmentId(newPath, oldActiveEnvId),
       moveSyncBase(oldPath, newPath),
       saveWorkspaceMarkers(newPath, oldMarkers),
+      alreadyOnGitHub ? githubSyncRef.current?.moveSynced(oldPath, newPath) : undefined,
     ]);
 
     // Limpa as chaves antigas pra não deixar lixo órfão no storage.
@@ -1977,6 +2007,11 @@ const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorksp
     releaseSyncLock(lock);
   }
 
+  if (alreadyOnGitHub) {
+    toast.success(syncDiffStrings(getLanguage()).wsRenamedHere(newPath));
+    return;
+  }
+
   // Renomeia a pasta remota também, se este workspace estiver sincronizado.
   // Sem isso, a pasta antiga ("Postman/<nome antigo>") continua existindo no
   // GitHub, e um Pull de todos os workspaces mais tarde a redescobre como se
@@ -2008,6 +2043,34 @@ const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorksp
     );
   }
 }, []);
+
+// A pasta deste workspace sumiu do GitHub porque alguém a renomeou: enviar a
+// recriaria com o nome antigo e o time ficaria com dois workspaces. Avisa,
+// oferece o mesmo nome aqui e devolve true (quem chama para).
+const stopIfRenamedOnGitHub = useCallback(async (workspaceName: string, remote: { collectionPaths: string[]; envPaths: string[] }) => {
+  if (remote.collectionPaths.length + remote.envPaths.length > 0) return false;
+  const to = await githubSyncRef.current?.renamedOnGitHub(workspaceName);
+  if (!to) return false;
+  const text = syncDiffStrings(getLanguage());
+  // O mesmo cálculo do renomear: nome já usado aqui, ou que aqui viraria outro.
+  const possible = computeRenamedWorkspaces(await listWorkspaces(), workspaceName, to)?.renamed.path === to;
+  const message = possible ? text.wsRenamedThere(workspaceName, to) : text.wsRenamedThereTaken(workspaceName, to);
+  const action = possible
+    ? {
+        label: text.wsRenameHere(to),
+        run: () => void (async () => {
+          const lock = beginWorkspaceChange();
+          if (!lock) return;
+          releaseSyncLock(lock);
+          const renamed = await renameWorkspaceStore(workspaceName, to);
+          if (renamed) await handleRenameWorkspaceLocal(workspaceName, renamed, true);
+        })(),
+      }
+    : undefined;
+  toast.warning(message, { duration: 20000, action: action && { label: action.label, onClick: action.run } });
+  reportSyncStatus('error', message, action);
+  return true;
+}, [beginWorkspaceChange, handleRenameWorkspaceLocal]);
 
 useEffect(() => {
   if (!tabsHydrated.current || isSwitchingWorkspaceRef.current) return;
@@ -3144,6 +3207,22 @@ const handleRenameFromTree = (id: string, newName: string) => {
   };
   updateActiveTab({ scripts: updated });
 }, [activeTab, updateActiveTab]);
+
+  // O indicador é por workspace, então recalcula ao trocar de workspace.
+  //
+  // E zera as impressões da árvore junto: elas são do workspace anterior, e
+  // comparar contra elas faria a primeira edição no workspace novo acusar
+  // TODAS as collections como alteradas — nada em comum entre as duas
+  // árvores. As impressões do workspace novo são tiradas pelos efeitos de
+  // collections/environments logo abaixo. ANTES deles: depois, a supressão
+  // ficava ligada e engolia a primeira edição (ela não marcava "para enviar").
+  useEffect(() => {
+    setPendingPush(readPendingPush(selectedWorkspace));
+    rootPrintsRef.current = new Map();
+    envPrintsRef.current = new Map();
+    suppressPendingMarkRef.current = true;
+    suppressEnvPendingMarkRef.current = true;
+  }, [selectedWorkspace]);
 
 useEffect(() => {
   if (!tabsHydrated.current || isSwitchingWorkspaceRef.current) return;
@@ -4765,8 +4844,10 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     try {
       undoRef.current = null;
       const workspace = snap.workspace;
-      suppressPendingMarkRef.current = true;
-      suppressEnvPendingMarkRef.current = true;
+      // Só no que vai mudar: sem mudança o efeito não roda, e a supressão
+      // ligada engoliria a próxima edição.
+      if (snap.collections !== collectionsRef.current) suppressPendingMarkRef.current = true;
+      if (snap.environments !== environmentsRef.current) suppressEnvPendingMarkRef.current = true;
       collectionsRef.current = snap.collections;
       environmentsRef.current = snap.environments;
       setCollections(snap.collections);
@@ -5006,6 +5087,14 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     return overview;
   }, [peekSyncMerge, syncText, markEnvironmentSynced]);
 
+  // Descartada a última exclusão, nada mais falta apagar no GitHub: o "para
+  // enviar" que ela acendeu sai.
+  const settleDiscardedDeletion = useCallback(async (workspace: string) => {
+    const base = readPendingPush(workspace).requiresFullPush ? await loadSyncBase(workspace) : null;
+    if (base && !pendingSinceBase(base, collectionsRef.current, environmentsRef.current).deleted) clearFullPushRequired(workspace);
+    setPendingPush(readPendingPush(workspace));
+  }, []);
+
   // "Descartar" da Central: o item (ou a variável) daqui volta a ser o do
   // GitHub — o que a Central acabou de ler. Nada é enviado. Com "Desfazer"
   // (o mesmo snapshot do pull: árvore, environments, pendência e base).
@@ -5021,10 +5110,12 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     const lock = acquireSyncLock('discard');
     if (!lock) return failed(SYNC_BUSY_MESSAGE);
     try {
+      // Sem a pasta, tudo parece criado aqui: descartar apagaria o que só mudou de nome lá.
+      if (await stopIfRenamedOnGitHub(workspace, { collectionPaths: Object.keys(peek.shas), envPaths: [] })) return failed(syncText.scDiscardStale);
       // Antes de gravar a base abaixo: a de outro repositório não pode passar por deste.
       await forgetBaseOfOtherRemote(workspace, { collectionPaths: Object.keys(peek.shas), envPaths: [] });
       await takeUndoSnapshot(workspace);
-      const undo = { label: syncText.undo, run: () => void undoLastPull(true) };
+      const undo = { label: syncText.undo, run: () => void undoLastPull() };
       const fetched = { wsRemotePath: peek.wsRemotePath, shas: peek.shas, idsByPath: peek.idsByPath };
 
       if (target.envName) {
@@ -5045,11 +5136,11 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
             clearEnvironmentsPendingPush(workspace, [env.id]);
             markEnvironmentSynced(env.id);
           }
-          setPendingPush(readPendingPush(workspace));
-        }
+        } else if (before) clearEnvironmentsPendingPush(workspace, [before.id]);
         // O que ficou igual ao GitHub vira base: com a antiga, o valor de lá
         // parecia mudança SUA, e a próxima do colega era desfeita no push.
         await recordAdoptedBase(workspace, adoptedRemoteEnvBase(next, peek.remoteEnvs, await loadSyncBase(workspace)));
+        await settleDiscardedDeletion(workspace);
         // Sem nada mais a receber, o arquivo conta como visto, e o "↓N mudou
         // no GitHub" (e o aviso) deixa de contá-lo.
         const seen = environmentsSeenAfterDiscard(next, peek.remoteEnvs, await loadSyncBase(workspace), env?.name ?? envName);
@@ -5068,6 +5159,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       suppressPendingMarkRef.current = true;
       collectionsRef.current = tree;
       setCollections(tree);
+      await adoptArrivingMarkers(workspace, tree, markersRef.current, peek.remoteMarkers ?? null, base);
       await saveWorkspaceCollections(workspace, tree);
       // O que ficou igual ao GitHub vira base (mesma razão do environment acima).
       await recordAdoptedBase(workspace, alignedBaseUpdate(adoptedRemoteBase(tree, aligned.remote, aligned.base), aligned.links, base));
@@ -5076,7 +5168,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
         const pending = pendingAfterDiscard(tree, aligned.remote, rootId);
         if (pending === 'mark') markCollectionsPendingPush(workspace, [rootId]);
         else if (pending === 'clear') clearCollectionsPendingPush(workspace, [rootId]);
-        setPendingPush(readPendingPush(workspace));
+        await settleDiscardedDeletion(workspace);
         const waiting = new Set(readPendingPush(workspace).collections);
         if (!collectionStillIncoming(tree, peek.remoteTree, await loadSyncBase(workspace), waiting, rootId)) {
           await githubSyncRef.current?.markDiscardedSynced({ rootIds: [rootId] }, fetched);
@@ -5086,7 +5178,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     } finally {
       releaseSyncLock(lock);
     }
-  }, [setEnvironments, markEnvironmentSynced, takeUndoSnapshot, undoLastPull, syncText]);
+  }, [setEnvironments, markEnvironmentSynced, takeUndoSnapshot, undoLastPull, adoptArrivingMarkers, settleDiscardedDeletion, stopIfRenamedOnGitHub, syncText]);
 
   // "Descartar tudo" da Central: o workspace fica igual ao GitHub que ela
   // acabou de ler — nada do que iria no commit sobra. Nada é enviado, e o
@@ -5146,7 +5238,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       const fetched = { wsRemotePath: peek.wsRemotePath, shas: peek.shas, idsByPath: peek.idsByPath };
       await githubSyncRef.current?.markDiscardedSynced('collections', fetched);
       await githubSyncRef.current?.markDiscardedSynced('environments', fetched);
-      const undo = { label: syncText.undo, run: () => void undoLastPull(true) };
+      const undo = { label: syncText.undo, run: () => void undoLastPull() };
       return { result: 'done', messages: [{ type: 'success', message: syncText.scDiscardedEverything, action: undo }] };
     } finally {
       releaseSyncLock(lock);
@@ -5265,6 +5357,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       );
       if (!remote) return;
 
+      if (await stopIfRenamedOnGitHub(workspace, remote)) return;
       if (remote.collectionPaths.length === 0 && remote.envPaths.length === 0) {
         toast.info(`"${workspace}" isn't on GitHub yet — push it first.`);
         reportSyncStatus('info', `"${workspace}" isn't on GitHub yet — push it first.`);
@@ -5408,7 +5501,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       pullingCollectionRef.current = false;
       releaseSyncLock(lock);
     }
-  }, [environments, importData, adoptRemoteEnvIdsHere, handleCompareRemote, handlePullMarkers, openEnvironmentReview, setEnvironments, takeUndoSnapshot, mergeReportSections, undoLastPull, syncText]);
+  }, [environments, importData, adoptRemoteEnvIdsHere, handleCompareRemote, handlePullMarkers, openEnvironmentReview, setEnvironments, takeUndoSnapshot, mergeReportSections, undoLastPull, stopIfRenamedOnGitHub, syncText]);
 
   // Envia UM environment, com o mesmo merge por variável do push do
   // workspace (lib/sync/envMerge) — o "Só enviar" da Central aberta a partir
@@ -5973,6 +6066,12 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
         return;
       }
 
+      if (await stopIfRenamedOnGitHub(workspace, remote)) {
+        setPushAfterDiff(null);
+        setPushItemAfterDiff(null);
+        return;
+      }
+
       // Fechava um ponto cego: pull de UMA collection só comparava a
       // árvore, nunca o catálogo de marcadores (renomear/recolorir um
       // marcador existente nunca chegava aqui antes). Mesma mescla do pull
@@ -6032,7 +6131,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     } finally {
       pullingCollectionRef.current = false;
     }
-  }, [collections, importData, handlePullMarkers, takeUndoSnapshot, setPushAfterDiff, setPushItemAfterDiff]);
+  }, [collections, importData, handlePullMarkers, takeUndoSnapshot, setPushAfterDiff, setPushItemAfterDiff, stopIfRenamedOnGitHub]);
 
   // "Receber só este" (Central): traz do GitHub SÓ um item — collection,
   // pasta ou request —, sem mexer no resto da árvore. Mesma mescla do pull
@@ -6060,6 +6159,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       return;
     }
     throwIfSyncCancelled();
+    if (await stopIfRenamedOnGitHub(workspace, remote)) return;
 
     // O catálogo de marcadores vem junto, como no pull de uma collection
     // (união, nunca substituição): sem ele, um marcador que o colega criou e
@@ -6166,7 +6266,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       cancel: { label: syncText.undo, onClick: undo },
     });
     reportSyncStatus('success', `"${label}" received from GitHub.`, { label: syncText.undo, run: undo });
-  }, [importData, handlePullCollection, handlePullMarkers, takeUndoSnapshot, undoLastPull, syncText]);
+  }, [importData, handlePullCollection, handlePullMarkers, takeUndoSnapshot, undoLastPull, stopIfRenamedOnGitHub, syncText]);
 
   const handleReceiveItem = useCallback(async (itemId: string, label: string) => {
     // Um sync por vez (lib/sync/syncLock).
@@ -6252,6 +6352,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
           );
           return 'failed';
         }
+        if (await stopIfRenamedOnGitHub(workspace, remote)) return 'failed';
         const remoteTree = backfillExampleRequests(importData(remote.collections).collections ?? []);
         const remoteEnvs = importData(remote.environments).environments ?? [];
         if (await forgetBaseOfOtherRemote(workspace, remote)) {
@@ -6268,7 +6369,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
           collections: isCurrent ? collectionsRef.current : ((stored?.collections as CollectionItem[]) ?? []),
           environments: isCurrent ? environmentsRef.current : ((stored?.environments as Environment[]) ?? []),
         };
-        const markers = isCurrent ? markersRef.current : ((await loadWorkspaceMarkers(workspace)) as Marker[]);
+        let markers = isCurrent ? markersRef.current : ((await loadWorkspaceMarkers(workspace)) as Marker[]);
         throwIfSyncCancelled();
 
         // 2. A decisão.
@@ -6341,6 +6442,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
           await applyPushedLocally(workspace, isCurrent, localNext);
           await recordAdoptedBase(workspace, prepared.baseAdopt);
         }
+        if (localNext.collections) markers = await adoptArrivingMarkers(workspace, localNext.collections, markers, remote.markers, base);
         const sentLocal = {
           collections: localNext.collections ?? local.collections,
           environments: localNext.environments ?? local.environments,
@@ -6414,9 +6516,19 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
         const retries = rateLimitRetryRef.current;
         const retryKey = JSON.stringify([request.workspace, request.scope]);
         clearTimeout(retries.get(retryKey));
+        const scheduledFor = await currentSyncRemote();
         const { retry, delay, scheduled, notice } = rateLimitRetry({ ...request, message }, { message: e.message, retryAfterMs: e.retryAfterMs }, label);
-        retries.set(retryKey, setTimeout(() => {
+        retries.set(retryKey, setTimeout(async () => {
           retries.delete(retryKey);
+          // Trocou de repositório ou branch, ou o workspace foi renomeado ou
+          // excluído nessa espera: iria pro lugar errado.
+          const exists = (await listWorkspaces()).some(w => w.path === workspace);
+          if (!exists || (await currentSyncRemote()) !== scheduledFor) {
+            const dropped = syncDiffStrings(getLanguage()).autoPushDropped(label);
+            toast.warning(dropped, { duration: 15000 });
+            reportSyncStatus('error', dropped);
+            return;
+          }
           void runPushRef.current?.(retry);
         }, delay));
         const cancel = () => {
@@ -6441,7 +6553,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     // applyPushedLocally / finishPush / pushMessageFor são funções deste
     // componente (abaixo), estáveis pelos refs que usam.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [importData, handleCompareRemote, handleWorkspacePushConflict, handlePullCollection]);
+  }, [importData, handleCompareRemote, handleWorkspacePushConflict, handlePullCollection, stopIfRenamedOnGitHub, adoptArrivingMarkers]);
 
   useEffect(() => {
     runPushRef.current = runPush;
@@ -6655,21 +6767,6 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
   useEffect(() => {
     pushCollectionRef.current = handlePushCollection;
   }, [handlePushCollection]);
-
-  // O indicador é por workspace, então recalcula ao trocar de workspace.
-  //
-  // E zera as impressões da árvore junto: elas são do workspace anterior, e
-  // comparar contra elas faria a primeira edição no workspace novo acusar
-  // TODAS as collections como alteradas — nada em comum entre as duas
-  // árvores. As impressões do workspace novo são tiradas no próximo passe dos
-  // efeitos de collections/environments.
-  useEffect(() => {
-    setPendingPush(readPendingPush(selectedWorkspace));
-    rootPrintsRef.current = new Map();
-    envPrintsRef.current = new Map();
-    suppressPendingMarkRef.current = true;
-    suppressEnvPendingMarkRef.current = true;
-  }, [selectedWorkspace]);
 
   // ── Servidor MCP (Claude Code → DevFlow) ────────────────────────────────
   // Grava um script na request. Só mexe no estado local (a persistência e a

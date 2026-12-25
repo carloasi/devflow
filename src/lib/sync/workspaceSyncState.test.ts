@@ -12,6 +12,7 @@ import {
   pendingIdsToKeepLocal,
   pushVoidsUndo,
   remoteRenameFailure,
+  renamedWorkspaceFolder,
   syncedPathsToForget,
   UNDO_WINDOW_MS,
   undoDecision,
@@ -184,5 +185,19 @@ describe('after discarding one item: is there more to receive?', () => {
   it('environment they deleted on GitHub, discarded here: all of them count as seen (its file is forgotten)', () => {
     const e2 = env({ X: '0' }, 'e2');
     expect(environmentsSeenAfterDiscard([e2], [e2], environmentHashes([e2]), 'e1')).toBe('environments');
+  });
+});
+
+describe('renamedWorkspaceFolder', () => {
+  const synced = { 'Postman/A/x.json': 's1', 'Postman/A/environments/d.json': 's2' };
+  const find = (files: Record<string, string>) =>
+    renamedWorkspaceFolder(Object.entries(files).map(([path, sha]) => ({ path, sha })), synced, 'Postman', 'A');
+
+  it('is the folder that has the same files, even if one was edited after the rename', () => {
+    expect(find({ 'Postman/B/x.json': 'other', 'Postman/A2/x.json': 's9', 'Postman/A2/environments/d.json': 's2' })).toBe('A2');
+  });
+
+  it('is nothing when the folder was really deleted (same file names are not enough)', () => {
+    expect(find({ 'Postman/B/x.json': 's9', 'backup/A/x.json': 's1' })).toBeNull();
   });
 });

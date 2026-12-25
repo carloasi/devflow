@@ -19,7 +19,7 @@ import type { RemoteChangePreview } from "@/lib/sync/remoteChangeAlert";
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import type { Environment } from '@/app/types/Environment';
 import type { PushScope } from "@/lib/sync/pushPipeline";
-import { syncedPathsToForget } from "@/lib/sync/workspaceSyncState";
+import { renamedWorkspaceFolder, syncedPathsToForget } from "@/lib/sync/workspaceSyncState";
 import { firstRealChange, WHO_CHANGED_MAX_READS } from "@/lib/sync/whoChanged";
 import { listWorkspaces } from "@/storage/workspaceStore";
 import { acquireSyncLock, acquireSyncLockQueued, holdsSyncLock, releaseSyncLock, SYNC_BUSY_MESSAGE, syncLockHolder, syncWaitMessage } from "@/lib/sync/syncLock";
@@ -207,6 +207,10 @@ export interface GitHubSyncHandle {
    * `null` = não dá pra saber (nunca sincronizado, arquivo novo).
    */
   syncedVersionOf: (workspaceName: string, rootId: string) => Promise<unknown | null>;
+  /** A pasta deste workspace sumiu do GitHub: o nome novo dela, se alguém a renomeou (renamedWorkspaceFolder). */
+  renamedOnGitHub: (workspaceName: string) => Promise<string | null>;
+  /** O workspace daqui passou a ter o nome que a pasta já tinha lá: o registro de sincronizado vai junto. */
+  moveSynced: (from: string, to: string) => Promise<void>;
   /** O que esta máquina registrou como sincronizado no workspace — pro "Desfazer" do pull. */
   snapshotSynced: (workspaceName: string) => Promise<FileShas>;
   /** Volta o registro de sincronizado ao de um snapshot (sem dizer nada sobre o GitHub de agora). */
@@ -2410,6 +2414,26 @@ useImperativeHandle(ref, () => ({
     const prefix = `${WORKSPACES_ROOT}/${workspaceName}/`;
     const all = await loadSyncedShas(client().repoKey);
     return Object.fromEntries(Object.entries(all).filter(([path]) => path.startsWith(prefix)));
+  },
+  renamedOnGitHub: async (workspaceName: string) => {
+    const storage = client();
+    const prefix = `${WORKSPACES_ROOT}/${workspaceName}/`;
+    const synced = Object.fromEntries(Object.entries(await loadSyncedShas(storage.repoKey)).filter(([path]) => path.startsWith(prefix)));
+    if (Object.keys(synced).length === 0) return null;
+    // Renomeado daqui há pouco: a listagem atrasada ainda mostra a pasta antiga.
+    const files = (await storage.listAllFilesRecursive(WORKSPACES_ROOT)).filter((f) => recentWriteOf(storage.repoKey, f.path) !== null);
+    return renamedWorkspaceFolder(files, synced, WORKSPACES_ROOT, workspaceName);
+  },
+  moveSynced: async (from: string, to: string) => {
+    const { repoKey } = client();
+    const prefix = `${WORKSPACES_ROOT}/${from}/`;
+    const changes: Record<string, string | null> = {};
+    for (const [path, sha] of Object.entries(await loadSyncedShas(repoKey))) {
+      if (!path.startsWith(prefix)) continue;
+      changes[`${WORKSPACES_ROOT}/${to}/${path.slice(prefix.length)}`] = sha;
+      changes[path] = null;
+    }
+    await recordSyncedShas(repoKey, changes, { remoteToo: false });
   },
   restoreSynced: async (workspaceName: string, snapshot: FileShas) => {
     const storage = client();

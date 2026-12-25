@@ -462,13 +462,23 @@ function mergeVariables(
   // mudou dos dois lados (esse vai em keptMineNames).
   const mineIds = envKeepMineIds(localEnvs, remoteEnvs, base);
 
-  // Alguma variável deste environment mudou aqui desde a base?
-  const changedHere = (env: Environment, baseId: string) =>
-    // Token de sessão não conta: na base ele está vazio (não sobe), e com ele o
-    // environment que o colega apagou nunca saía daqui e voltava pro GitHub.
-    [...enabledByKey(env.values)].some(
-      ([key, value]) => !isSessionToken(key, value.value) && base?.[varKey(baseId, key)] !== varHash(value)
+  // Algo deste lado do environment (variáveis, tipo, nome, desligadas) mudou desde a base?
+  const changedSinceBase = (env: Environment, baseId: string) => {
+    const differs = (key: string, now: string | undefined) => base?.[key] !== undefined && base[key] !== now;
+    const off = disabledByKey(withoutSessionTokens([env])[0].values);
+    return (
+      // Token de sessão não conta: na base ele está vazio (não sobe), e com ele o
+      // environment que o colega apagou nunca saía daqui e voltava pro GitHub.
+      [...enabledByKey(env.values)].some(
+        ([key, value]) =>
+          !isSessionToken(key, value.value) &&
+          (base?.[varKey(baseId, key)] !== varHash(value) || differs(typeKey(baseId, key), variableType(value)))
+      ) ||
+      differs(nameKey(baseId), hashContent(env.name ?? '')) ||
+      // Base sem o nome é de antes de as desligadas entrarem nela: não diz nada.
+      (base?.[nameKey(baseId)] !== undefined && [...off].some(([key, values]) => base[offKey(baseId, key)] !== offHash(values)))
     );
+  };
 
   const accepted = new Set<string>();
   let incoming = 0;
@@ -491,10 +501,13 @@ function mergeVariables(
         if (!known(envKey(baseId))) {
           accepted.add(node.id);
           incoming++;
+        } else if (pair?.remote && changedSinceBase(pair.remote, baseId)) {
+          // Continua apagado, mas quem envia fica sabendo que lá mudou.
+          keep(node);
         }
       } else if (node.change === 'removed') {
         // Só aqui: novo aqui → fica; apagado lá → sai, a não ser que você o tenha mudado.
-        if (known(envKey(baseId)) && pair?.local && !changedHere(pair.local, baseId)) {
+        if (known(envKey(baseId)) && pair?.local && !changedSinceBase(pair.local, baseId)) {
           accepted.add(node.id);
           incoming++;
         } else if (known(envKey(baseId))) {
@@ -514,7 +527,7 @@ function mergeVariables(
       if (recorded === undefined) {
         accepted.add(node.id);
         incoming++;
-      }
+      } else if (remoteValue && varHash(remoteValue) !== recorded) keep(node);
       continue;
     }
     if (node.change === 'removed') {

@@ -648,6 +648,61 @@ describe('GitHub panel — preview right after a push of yours', () => {
   });
 });
 
+describe('GitHub panel — receiving right after a push of yours', () => {
+  const path = 'Postman/W/c1.postman_collection.json';
+
+  it('a late answer with the version from before the push (or none) is not taken as the current one', async () => {
+    await mount();
+    const before = gh.commit({ [path]: '{"id":"c1","v":"before"}' });
+    const read = async () => {
+      clearRequestCache();
+      let data: Awaited<ReturnType<GitHubSyncHandle['fetchWorkspace']>> | undefined;
+      await act(async () => void (data = await sync.current!.fetchWorkspace('W')));
+      return data!;
+    };
+    await read();
+    await act(async () => void (await sync.current!.commitPush({
+      workspaceName: 'W', scope: { kind: 'workspace' }, collections: [{ id: 'c1', name: 'c1', type: 'folder', item: [] }], environments: [], markers: null,
+    })));
+    const late = (answer: () => ReturnType<typeof res>) =>
+      http.fetch.mockImplementation((url: string, init: { method?: string; body?: string }) =>
+        url.includes('/contents/') && url.includes('c1.postman') ? answer() : gh.handle(url, init));
+
+    late(() => res(200, { sha: gh.commits.get(before)!.tree.get(path), encoding: 'base64', content: btoa('{"id":"c1","v":"before"}') }));
+    expect((await read()).collections[0]).not.toHaveProperty('v');
+    late(() => res(404, {}));
+    expect((await read()).collections).toHaveLength(1);
+
+    // O que um colega enviou depois continua chegando.
+    http.fetch.mockImplementation((url: string, init: { method?: string; body?: string }) => gh.handle(url, init));
+    gh.commit({ [path]: '{"id":"c1","v":"theirs"}' });
+    expect((await read()).collections[0]).toMatchObject({ v: 'theirs' });
+  });
+
+  it('finds the folder a teammate renamed, and takes the synced versions to the new name', async () => {
+    await mount();
+    const path = 'Postman/Ren/c1.postman_collection.json';
+    gh.commit({ [path]: '{"id":"c1"}' });
+    await act(async () => void (await sync.current!.fetchWorkspace('Ren')));
+    await act(async () => sync.current!.markReviewed('Ren', 'collections'));
+    const sha = gh.commits.get(gh.head!)!.tree.get(path)!;
+    expect(await sync.current!.renamedOnGitHub('Ren')).toBeNull();
+
+    const moved = 'Postman/Ren2/c1.postman_collection.json';
+    gh.commit({ [path]: null, [moved]: '{"id":"c1"}' });
+    gh.commits.get(gh.head!)!.tree.set(moved, sha);
+    clearRequestCache();
+    expect(await sync.current!.renamedOnGitHub('Ren')).toBe('Ren2');
+    // Apagada daqui há pouco: é a listagem atrasada, não um colega.
+    recentWrites.set(`o/r@main|${moved}`, { sha: null, at: Date.now(), before: [] });
+    expect(await sync.current!.renamedOnGitHub('Ren')).toBeNull();
+    recentWrites.clear();
+    await act(async () => sync.current!.moveSynced('Ren', 'Ren2'));
+    expect(await sync.current!.snapshotSynced('Ren2')).toEqual({ [moved]: sha });
+    expect(await sync.current!.snapshotSynced('Ren')).toEqual({});
+  });
+});
+
 describe('GitHub panel — settings', () => {
   const type = async (value: string) => {
     const input = document.querySelector<HTMLInputElement>('input[placeholder="your-repo"]')!;
