@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "recorder-countdown",
+  "description": "Permissões da janela da contagem regressiva da gravação (contentProtected, some do vídeo) — só escuta o número vindo da janela principal e avisa quando está pronta.",
+  "windows": [
+    "recorder-countdown-*"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-emit"
+  ]
+}

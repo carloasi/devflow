@@ -1,38 +1,35 @@
-// Janela que mostra a borda da área gravada e a contagem (app/recorder-frame).
+// Janelas em volta da gravação: a borda da área (public/recorder-border.html) e a
+// contagem regressiva (app/recorder-countdown).
 
-export interface RecorderFrameState {
-  /** Número da contagem; `null` depois que começa a gravar. */
-  countdown: number | null;
+export interface RecorderCountdownState {
+  countdown: number;
   hint: string;
-  border: boolean;
 }
 
-/** Espessura da borda, em px lógicos (o `border-[3px]` da página). */
-export const FRAME_BORDER = 3;
+interface Size { width: number; height: number }
+interface Rect extends Size { x: number; y: number }
 
-/** Janela da contagem quando a tela inteira é gravada, em px lógicos. */
-const COUNTDOWN_SIZE = { width: 280, height: 170 };
+/** Espessura da borda, em px lógicos (a mesma do recorder-border.html). */
+const BORDER = 3;
+const COUNTDOWN: Size = { width: 280, height: 150 };
 
 /**
- * Onde pôr a janela, em px físicos, relativo ao que está sendo capturado (`bounds`).
- * A borda fica por fora da área; encostada na beirada ela sumiria, então ali fica
- * por dentro. Sem área escolhida, só o espaço da contagem, no centro.
+ * Janela da borda, em px físicos, por fora da área: ela não é excluída da captura.
+ * `within` (a janela do DevFlow, quando é só ela que está sendo capturada) traz pra
+ * dentro o lado que passaria da beirada e sumiria.
  */
-export function frameRect(
-  region: { x: number; y: number; width: number; height: number } | undefined,
-  bounds: { width: number; height: number },
-  scale: number,
-) {
-  if (!region) {
-    const width = Math.round(COUNTDOWN_SIZE.width * scale), height = Math.round(COUNTDOWN_SIZE.height * scale);
-    return { x: Math.round((bounds.width - width) / 2), y: Math.round((bounds.height - height) / 2), width, height };
-  }
-  const border = Math.round(FRAME_BORDER * scale);
-  const x = Math.max(0, region.x - border), y = Math.max(0, region.y - border);
-  return {
-    x,
-    y,
-    width: Math.min(bounds.width, region.x + region.width + border) - x,
-    height: Math.min(bounds.height, region.y + region.height + border) - y,
-  };
+export function borderRect(region: Rect, scale: number, within?: Size): Rect {
+  const border = Math.round(BORDER * scale);
+  let [left, top, right, bottom] = [region.x - border, region.y - border, region.x + region.width + border, region.y + region.height + border];
+  if (within) [left, top, right, bottom] = [Math.max(0, left), Math.max(0, top), Math.min(within.width, right), Math.min(within.height, bottom)];
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** Janela da contagem, em px físicos: no centro da área, sem sair do que é capturado. */
+export function countdownRect(region: Rect | undefined, bounds: Size, scale: number): Rect {
+  const area = region ?? { x: 0, y: 0, ...bounds };
+  const width = Math.round(COUNTDOWN.width * scale), height = Math.round(COUNTDOWN.height * scale);
+  const center = (start: number, length: number, size: number, limit: number) =>
+    Math.max(0, Math.min(Math.round(start + (length - size) / 2), limit - size));
+  return { x: center(area.x, area.width, width, bounds.width), y: center(area.y, area.height, height, bounds.height), width, height };
 }

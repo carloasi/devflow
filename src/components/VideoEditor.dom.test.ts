@@ -194,6 +194,11 @@ describe('VideoEditor', () => {
     await key('Escape');
     expect(onClose).not.toHaveBeenCalled();
     expect(container.textContent).toContain('Fechar sem exportar?');
+    await key('Delete'); // com a pergunta aberta, os atalhos do corte não valem
+    expect(kinds()).toEqual(['kept', 'kept']);
+    button('Descartar cortes').focus();
+    await key('Tab'); // e o Tab fica dentro dela
+    expect(document.activeElement).toBe(button('Continuar editando'));
     await key('Escape'); // Esc na pergunta = não fazer nada
     expect(onClose).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain('Fechar sem exportar?');
@@ -209,7 +214,7 @@ describe('VideoEditor', () => {
     await open();
     button('Salvar corte').focus(); // o último habilitado: 90 s não vira GIF
     await key('Tab');
-    expect(document.activeElement).toBe(container.querySelector('input'));
+    expect(document.activeElement).toBe(container.querySelector('[aria-label=Fechar]')); // o X do topo
     await key('Tab', { shiftKey: true });
     expect(document.activeElement).toBe(button('Salvar corte'));
   });

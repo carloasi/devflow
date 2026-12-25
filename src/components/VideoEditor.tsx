@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core';
-import { Pause, Play, Redo2, RotateCcw, Undo2 } from 'lucide-react';
+import { Pause, Play, Redo2, RotateCcw, Undo2, X } from 'lucide-react';
 import { keptRanges, moveBoundary, nextPlayable, partIndexAt, removeSide, splitAt, toggleRemoved, type VideoPart } from '@/lib/videoParts';
 
 // Corta um vídeo (recém-gravado ou já salvo) em quantas partes quiser e exporta o que sobrou em
@@ -106,10 +106,11 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
     return () => { stale = true; };
   }, [path]);
 
-  // A linha do tempo fica desabilitada ao exportar e perdia o foco do teclado.
+  // A linha do tempo perde o foco do teclado ao exportar (fica desabilitada) e na
+  // pergunta de fechar.
   useEffect(() => {
-    if (!busy) timelineRef.current?.querySelector('input')?.focus();
-  }, [busy]);
+    if (!busy && !confirmingClose) timelineRef.current?.querySelector('input')?.focus();
+  }, [busy, confirmingClose]);
 
   const seek = (value: number) => {
     const next = Math.max(0, Math.min(value, duration));
@@ -211,10 +212,16 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
   onKeyRef.current = e => {
     if (e.key === 'Tab') {
       // Sem isto o Tab ia pros botões do app, escondidos atrás do editor.
-      const items = [...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [data-boundary]') ?? [])];
+      const area = dialogRef.current?.querySelector('[role=alertdialog]') ?? dialogRef.current;
+      const items = [...(area?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [data-boundary]') ?? [])];
       const index = items.indexOf(document.activeElement as HTMLElement);
       items.at((index + (e.shiftKey ? -1 : 1)) % items.length)?.focus();
       return true;
+    }
+    if (confirmingClose) {
+      if (e.key === 'Escape') setConfirmingClose(false);
+      // Só Enter e espaço num botão da pergunta seguem; o resto chegaria ao app.
+      return !(e.target instanceof HTMLButtonElement && ['Enter', ' '].includes(e.key) && !e.ctrlKey && !e.metaKey);
     }
     // Antes do `busy`: passando daqui, o app salvava a request atrás do editor.
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -227,8 +234,7 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
     // Tecla segurada só vale pra andar: Delete ficava removendo e restaurando.
     if (e.repeat && !arrow) return true;
     if (e.key === 'Escape') {
-      if (confirmingClose) setConfirmingClose(false);
-      else requestClose();
+      requestClose();
       return true;
     }
     if (!duration) return false;
@@ -320,8 +326,14 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
         // Clicar num botão não tira o foco da linha do tempo: senão espaço
         // repetia o botão em vez de tocar a prévia.
         onMouseDown={e => { if ((e.target as Element).closest('button')) e.preventDefault(); }}
-        className="flex max-h-[96vh] w-[min(860px,94vw)] flex-col gap-3 rounded-md border border-pm-border bg-pm-surface p-4 shadow-xl"
+        className="relative flex max-h-[96vh] w-[min(860px,94vw)] flex-col gap-3 rounded-md border border-pm-border bg-pm-surface p-4 shadow-xl"
       >
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="min-w-0 truncate text-[13px] font-medium text-pm-text" title={path}>Cortar vídeo · {path.split(/[\\/]/).pop()}</span>
+          <button onClick={requestClose} disabled={!!busy} aria-label="Fechar" title="Fechar (Esc)" className={`${buttonClass} ml-auto`}>
+            <X size={16} />
+          </button>
+        </div>
         <div className="relative flex h-[min(480px,55vh)] min-h-0 items-center justify-center rounded bg-black">
           {duration > 0
             ? (
@@ -449,10 +461,15 @@ export function VideoEditor({ path, onClose, onError }: VideoEditorProps) {
           )}
         </div>
         {confirmingClose && (
-          <div role="alert" className="flex items-center justify-end gap-2 text-[12px] text-pm-text">
-            Fechar sem exportar? Os cortes serão perdidos; o vídeo original continua salvo.
-            <button onClick={() => setConfirmingClose(false)} className={buttonClass}>Continuar editando</button>
-            <button onClick={onClose} className={`${buttonClass} text-red-400`}>Descartar cortes</button>
+          <div className="absolute inset-0 z-10 flex items-center justify-center rounded-md bg-black/60">
+            <div role="alertdialog" aria-modal="true" aria-label="Fechar sem exportar?" className="max-w-[90%] rounded-md border border-pm-border bg-pm-surface p-4 text-pm-text shadow-xl">
+              <p className="text-[13px] font-medium">Fechar sem exportar?</p>
+              <p className="mt-1 text-[12px] text-pm-text-secondary">Os cortes serão perdidos; o vídeo original continua salvo.</p>
+              <div className="mt-3 flex justify-end gap-2">
+                <button autoFocus onClick={() => setConfirmingClose(false)} className={buttonClass}>Continuar editando</button>
+                <button onClick={onClose} className={`${buttonClass} text-red-400`}>Descartar cortes</button>
+              </div>
+            </div>
           </div>
         )}
         <div className="flex justify-end gap-2">

@@ -6,9 +6,9 @@ import { createRoot, type Root } from 'react-dom/client';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { invoke, save, openFile, listeners, globalKeys, screen, windows } = vi.hoisted(() => ({
-  // `null` = sem monitor: a janela da borda não abre, e a contagem cai pro DevFlow.
+  // `null` = sem monitor: a janela da contagem não abre, e a contagem cai pro DevFlow.
   screen: { monitor: null as unknown },
-  windows: [] as { label: string; options: Record<string, unknown>; closed: boolean; clickThrough: boolean; states: { countdown: number | null; border: boolean }[] }[],
+  windows: [] as { label: string; options: Record<string, unknown>; closed: boolean; clickThrough: boolean; states: { countdown: number }[] }[],
   globalKeys: {} as Record<string, (e: { state: string }) => void>,
   invoke: vi.fn(),
   save: vi.fn(), openFile: vi.fn(),
@@ -31,13 +31,13 @@ vi.mock('@tauri-apps/api/webviewWindow', () => ({
   WebviewWindow: class {
     entry;
     constructor(label: string, options: Record<string, unknown>) {
-      this.entry = { label, options, closed: false, clickThrough: false, states: [] as { countdown: number | null; border: boolean }[] };
+      this.entry = { label, options, closed: false, clickThrough: false, states: [] as { countdown: number }[] };
       windows.push(this.entry);
-      if (label.startsWith('recorder-frame')) setTimeout(() => listeners['recorder-frame:ready'](), 1000);
+      if (label.startsWith('recorder-countdown')) setTimeout(() => listeners['recorder-countdown:ready'](), 1000);
     }
     once(event: string, cb: () => void) { if (event === 'tauri://created') setTimeout(cb, 0); }
     async close() { this.entry.closed = true; }
-    async emit(event: string, payload: { countdown: number | null; border: boolean }) { if (event === 'recorder-frame:state') this.entry.states.push(payload); }
+    async emit(event: string, payload: { countdown: number }) { if (event === 'recorder-countdown:state') this.entry.states.push(payload); }
     async setIgnoreCursorEvents(value: boolean) { this.entry.clickThrough = value; }
     async setPosition() {}
     async setSize() {}
@@ -124,20 +124,24 @@ describe('ScreenRecorder', () => {
     await wait(100);
     await act(async () => { listeners['recorder-region:selected']({ payload: { x: 100, y: 200, width: 640, height: 360 } }); });
     await wait(500);
-    const frame = windows.find(w => w.label.startsWith('recorder-frame'))!;
-    expect(frame.options).toMatchObject({ x: 97, y: 197, width: 646, height: 366, contentProtected: true, transparent: true, focus: false });
-    expect(frame.clickThrough).toBe(true);
+    const find = (label: string) => windows.find(w => w.label.startsWith(label))!;
+    const [border, frame] = [find('recorder-border'), find('recorder-countdown')];
+    // Transparente + protegida não aparece em alguns computadores: nunca as duas.
+    expect(windows.filter(w => w.options.transparent && w.options.contentProtected)).toEqual([]);
+    expect(border.options).toMatchObject({ x: 97, y: 197, width: 646, height: 366, transparent: true, focus: false });
+    expect(frame.options).toMatchObject({ x: 280, y: 305, contentProtected: true, focus: false });
+    expect([border.clickThrough, frame.clickThrough]).toEqual([true, true]);
     expect(frame.states).toEqual([]); // ainda abrindo: a contagem espera
     const drawn: string[] = [];
     for (let i = 0; i < 40; i++) { await wait(100); drawn.push(container.innerHTML); }
     expect(new Set(drawn)).toEqual(new Set(['']));
-    expect(frame.states.map(s => s.countdown).slice(0, 4)).toEqual([3, 2, 1, null]);
-    expect(frame.states.every(s => s.border)).toBe(true);
+    expect(frame.states.map(s => s.countdown)).toEqual([3, 2, 1]);
+    expect(frame.closed).toBe(true);
     await wait(1000);
     expect(calls('pause_screen_recording').map(c => c[1].paused)).toEqual([true, false]);
-    expect(frame.closed).toBe(false); // a borda fica enquanto grava
+    expect(border.closed).toBe(false); // a borda fica enquanto grava
     await act(async () => { listeners['recorder-bar:stop'](); });
-    expect(frame.closed).toBe(true);
+    expect(border.closed).toBe(true);
   });
 
   it('Esc na contagem para a captura preparada e descarta o temporário', async () => {
