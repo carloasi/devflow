@@ -144,9 +144,9 @@ export type RemoteRenameOutcome = 'renamed' | 'nothing' | 'failed';
  * que mover). Com motivo, o nome novo esquece a base (pendingIdsToKeepLocal)
  * e a pessoa é avisada.
  */
-export function remoteRenameFailure(outcome: RemoteRenameOutcome | undefined, error?: unknown): string | null {
+export function remoteRenameFailure(outcome: RemoteRenameOutcome | undefined, error?: unknown, busy = 'Another sync was running.'): string | null {
   if (error !== undefined) return error instanceof Error ? error.message : String(error);
-  if (outcome === 'failed') return 'Outro sync estava rodando.';
+  if (outcome === 'failed') return busy;
   return null;
 }
 

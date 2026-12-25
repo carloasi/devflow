@@ -31,10 +31,11 @@ vi.mock('@/lib/tauriStore', () => ({
   storeSet: async (key: string, value: unknown) => void kv.set(key, value),
   storeDelete: async (key: string) => void kv.delete(key),
 }));
+const savedSecrets = vi.hoisted(() => [] as string[]);
 vi.mock('@/lib/secureStorage', () => ({
   getSecret: async (key: string) => (key === 'gh_sync_token' ? 't' : 'pass'),
-  saveSecret: async () => undefined,
-  deleteSecret: async () => undefined,
+  saveSecret: async (key: string, value: string) => void savedSecrets.push(`${key}=${value}`),
+  deleteSecret: async (key: string) => void savedSecrets.push(`-${key}`),
 }));
 vi.mock('@/lib/syncCrypto', () => ({
   encryptData: async (data: unknown) => JSON.stringify(data),
@@ -234,6 +235,101 @@ describe('GitHub panel — changing the team passphrase', () => {
     // O campo de configuração não pode gravar a antiga de volta ao perder o foco.
     const field = document.querySelector<HTMLInputElement>('input[placeholder="Required to encrypt what goes to GitHub"]')!;
     expect(field.value).toBe('brand new');
+  });
+});
+
+describe('GitHub panel — the passphrase field', () => {
+  const field = () => document.querySelector<HTMLInputElement>('input[placeholder="Required to encrypt what goes to GitHub"]')!;
+  const type = (value: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field(), value);
+      field().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  const leave = () => act(async () => void field().dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+
+  beforeEach(async () => {
+    gh.commit({ 'Postman/W/api.postman_collection.json': '"a"' });
+    await mount();
+    savedSecrets.length = 0;
+  });
+
+  it.each([
+    ['Enter', () => field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))],
+    ['Esc', () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))],
+    ['a click outside', () => document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))],
+  ])('%s saves what was typed, once', async (_, finish) => {
+    await type('typed');
+    await act(async () => void finish());
+    await flush();
+    expect(savedSecrets).toEqual(['gh_sync_passphrase=typed']);
+  });
+
+  it('leaving it as it was saves nothing', async () => {
+    await type('pass');
+    await leave();
+    await flush();
+    expect(savedSecrets).toEqual([]);
+  });
+
+  it('emptied, it asks before removing the saved one', async () => {
+    await type('');
+    await leave();
+    expect(savedSecrets).toEqual([]);
+    await click(button('Keep it')!);
+    expect(field().value).toBe('pass');
+    await type('');
+    await leave();
+    await click(button('Remove')!);
+    expect(savedSecrets).toEqual(['-gh_sync_passphrase']);
+  });
+});
+
+describe('GitHub panel — commit history window', () => {
+  const row = () => button(/^second/)!;
+  let sha: string;
+  beforeEach(async () => {
+    gh.commit({ 'Postman/W/api.postman_collection.json': '"a"' });
+    sha = gh.commit({ 'Postman/W/api.postman_collection.json': '"b"' });
+    http.fetch.mockImplementation(async (url: string, init: { method?: string; body?: string }) =>
+      url.includes('/commits?') ? res(200, [{ sha, commit: { message: 'second' } }]) : gh.handle(url, init)
+    );
+    // Aberta pelo menu de workspaces: o painel do GitHub está fechado.
+    await render('W');
+    await act(async () => sync.current!.openCommitHistory('W'));
+    await flush();
+  });
+
+  it('reverting says it worked, even with the panel closed', async () => {
+    vi.mocked(toast.success).mockClear();
+    await click(row());
+    await click(button('Revert this commit')!);
+    await click(button('Revert')!);
+    await flush();
+    expect(gh.head).not.toBe(sha);
+    expect(vi.mocked(toast.success).mock.calls.map(([m]) => m)).toEqual([expect.stringMatching(/reverted on GitHub/)]);
+  });
+
+  it('a commit whose changes failed to load is asked again on the next click', async () => {
+    const online = http.fetch.getMockImplementation()!;
+    http.fetch.mockImplementation(async () => {
+      throw new Error('offline');
+    });
+    await click(row());
+    expect(document.body.textContent).toContain('offline');
+    http.fetch.mockImplementation(online);
+    await click(row());
+    expect(document.body.textContent).not.toContain('offline');
+  });
+
+  it('Esc closes the confirmation first, then the window', async () => {
+    const esc = () => act(async () => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    await click(row());
+    await click(button('Revert this commit')!);
+    await esc();
+    expect(button('Revert')).toBeUndefined();
+    expect(document.body.textContent).toContain('Commit history');
+    await esc();
+    expect(document.body.textContent).not.toContain('Commit history');
   });
 });
 

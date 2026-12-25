@@ -214,3 +214,44 @@ describe('Sync Center: "Undo" na visão lado a lado', () => {
     expect(props.discard).toHaveBeenCalledWith({ itemId: 'd', label: '05- Exemplo erro' });
   });
 });
+
+describe('Sync Center: visão lado a lado', () => {
+  const changed = (id: string, name: string) =>
+    item(id, ['API', name], { fields: [{ field: 'url', before: 'a', after: 'b', base: null } as never] });
+
+  it('says what else the tab has (environments), and "Back to the list" shows it', async () => {
+    props.loadOverview = vi.fn(async () => overview({ outgoing: [changed('b', 'Checkout')], envOutgoing: ['Dev › baseUrl'] }));
+    await mount('outgoing');
+    expect(text()).toContain('Also in this tab: 1 environment variable(s).');
+    await click([...document.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent === 'Back to the list').at(-1)!);
+    expect(text()).toContain('baseUrl');
+  });
+
+  it('a refresh that fails shows the error over the old list', async () => {
+    props.loadOverview = vi.fn(async () => overview({ incoming: [changed('a', 'Login')] }));
+    await mount('incoming');
+    props.loadOverview.mockRejectedValue(new Error('OFFLINE'));
+    await click(document.querySelector<HTMLElement>('button[aria-label="Refresh"]')!);
+    expect(text()).toContain('OFFLINE');
+    expect(text()).toContain('Login');
+  });
+
+  it('in the discard confirmation, Ctrl+Enter sends nothing; a discard that fails says why', async () => {
+    props.loadOverview = vi.fn(async () => overview({ outgoing: [changed('b', 'Checkout')] }));
+    props.discard = vi.fn(async () => {
+      throw new Error('DISK FULL');
+    });
+    await mount('outgoing');
+    const press = (el: Element) =>
+      act(async () => void el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true })));
+    await click([...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Undo')!);
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')];
+    await press(buttons[0]);
+    expect(props.runAction).not.toHaveBeenCalled();
+    await click(buttons.at(-1)!);
+    expect(text()).toContain('DISK FULL');
+    // Na própria Central o atalho continua valendo.
+    await press(document.querySelector('button[aria-label="Refresh"]')!);
+    expect(props.runAction).toHaveBeenCalledWith('all', undefined, expect.anything());
+  });
+});

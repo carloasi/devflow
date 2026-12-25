@@ -4,7 +4,8 @@ import { useState, useEffect, useCallback, useMemo, useRef, forwardRef, useImper
 import { createPortal } from "react-dom";
 import { saveSecret, getSecret, deleteSecret } from '@/lib/secureStorage'
 import { AlertTriangle, ArrowDown, ArrowUp, Check, FolderGit2 } from "lucide-react";
-import { useSyncDiffStrings } from "@/lib/i18n/syncDiffStrings";
+import { getLanguage } from "@/lib/i18n/language";
+import { syncDiffStrings, useSyncDiffStrings } from "@/lib/i18n/syncDiffStrings";
 import { isCapturingSyncStatus, openSyncCenter, reportSyncStatus, setRemoteBehind, useKnownConflicts } from "@/lib/sync/syncCenterStore";
 import { storeGet, storeSet } from "@/lib/tauriStore";
 import { clickLandsInside } from "@/lib/clickOutside";
@@ -889,6 +890,9 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
     [config, passphrase]
   );
 
+  // O que foi digitado no campo da senha e ainda não foi gravado (null = nada).
+  const passphraseDraftRef = useRef<string | null>(null);
+
   // Trocar a senha invalida a chave derivada guardada em memória, senão a
   // próxima gravação ainda usaria a chave antiga.
   const savePassphrase = useCallback(async (value: string) => {
@@ -900,6 +904,8 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
     clearContentCache();
     if (trimmed) await saveSecret(GH_PASSPHRASE_KEY, trimmed);
     else await deleteSecret(GH_PASSPHRASE_KEY);
+    // O campo remonta com esta: um rascunho antigo não pode ser gravado depois.
+    passphraseDraftRef.current = null;
     setPassphrase(trimmed);
   }, []);
 
@@ -926,6 +932,9 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
         action: { label: "Open Sync", onClick: () => openSyncCenter() },
       });
     }
+    // O sucesso também: reverter ou restaurar pelo histórico, apagar do
+    // GitHub e renomear terminam com o painel fechado, sem dizer nada.
+    if (type === "success" && !isOpenRef.current && !isCapturingSyncStatus()) toast.success(finalMessage, { duration: 8000 });
     if (type === "success" || type === "info") {
       // Só se ainda for esta: o timer apagava o erro que veio depois dela.
       setTimeout(() => setStatus((now) => (now === shown ? { type: null, message: "" } : now)), 5000);
@@ -1075,6 +1084,28 @@ const verifyPassphrase = (value: string) => {
   });
 };
 
+const [confirmingNoPassphrase, setConfirmingNoPassphrase] = useState(false);
+// Remonta o campo, que volta a mostrar a senha gravada.
+const [passphraseFieldKey, setPassphraseFieldKey] = useState(0);
+const storePassphrase = (value: string) =>
+  savePassphrase(value).then(
+    () => verifyPassphrase(value),
+    () => {
+      // Só com o campo ainda na tela, mostrando o que não foi gravado.
+      if (isOpenRef.current) passphraseDraftRef.current ??= value;
+      showStatus("error", "Could not save the sync passphrase on this computer. Try again.");
+    }
+  );
+// Ao sair do campo, no Enter e ao fechar o painel, como os outros campos.
+const commitPassphraseDraft = () => {
+  const value = passphraseDraftRef.current;
+  passphraseDraftRef.current = null;
+  if (value === null || value.trim() === passphrase) return;
+  // Esvaziar o campo sem querer apagava a senha, que o app não recupera.
+  if (!value.trim()) setConfirmingNoPassphrase(true);
+  else void storePassphrase(value);
+};
+
 // Troca da senha do time (GitHubStorageClient.changePassphrase): null = janela fechada.
 const [newPassphrase, setNewPassphrase] = useState<{ value: string; repeat: string } | null>(null);
 const [changingPassphrase, setChangingPassphrase] = useState(false);
@@ -1094,10 +1125,7 @@ const changeTeamPassphrase = async (value: string) => {
       showStatus("error", "The passphrase was changed on GitHub, but it could not be saved on this computer. Type it in the Sync passphrase field.");
       return;
     }
-    const done = `Passphrase changed (${count} file(s) re-encrypted). Everyone else has to enter the new one to keep syncing.`;
-    showStatus("success", done);
-    // Clicar na janela fecha o painel, onde a mensagem apareceria.
-    if (!isOpenRef.current) toast.success(done, { duration: 10000 });
+    showStatus("success", `Passphrase changed (${count} file(s) re-encrypted). Everyone else has to enter the new one to keep syncing.`);
     void resolveWorkspaceFiles({ quiet: true });
   } catch (e) {
     const reason = (e as Error)?.message ?? String(e);
@@ -1171,7 +1199,7 @@ const handleImportClick = useCallback(async (name: string) => {
   setImportingName(name);
   try {
     await onImportWorkspace(name);
-    showStatus("success", `✓ Workspace "${name}" ready — use Pull to download the data.`);
+    showStatus("success", syncDiffStrings(getLanguage()).wsImported(name));
   } catch (e: any) {
     showStatus("error", `✗ Failed to import workspace: ${e.message}`);
   } finally {
@@ -1688,7 +1716,8 @@ useEffect(() => {
   // Seleciona um commit e calcula o que ele mudou (uma vez por SHA).
   const selectCommit = useCallback((sha: string) => {
     setSelectedCommitSha(sha);
-    if (!commitHistoryWorkspace || commitChanges[sha]) return;
+    // Um que falhou tenta de novo.
+    if (!commitHistoryWorkspace || (commitChanges[sha] && !commitChanges[sha].error)) return;
 
     const seq = historySeqRef.current;
     setCommitChanges((prev) => ({ ...prev, [sha]: { loading: true, error: null, files: null } }));
@@ -1720,6 +1749,15 @@ useEffect(() => {
     setConfirmingRevert(false);
     setCommitFilter('');
   }, [restoringCommit, revertingCommit]);
+  // Esc fecha a janela; com uma confirmação por cima, só a confirmação (ModalCard).
+  useEffect(() => {
+    if (!commitHistoryWorkspace || confirmingRestore || confirmingRevert) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeCommitHistory();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [commitHistoryWorkspace, confirmingRestore, confirmingRevert, closeCommitHistory]);
 
   // Baixa o estado do workspace EM UM COMMIT específico. Mesma mecânica do
   // pullSingleWorkspace, mas resolvendo paths e conteúdo com `ref` = SHA,
@@ -1754,7 +1792,7 @@ useEffect(() => {
       const { collectionPaths: cPaths, envPaths: ePaths, shas: listed } = await storage.workspaceListing(wsRemotePath, sha);
 
       if (cPaths.length === 0 && ePaths.length === 0) {
-        showStatus("info", `No files for "${workspaceName}" in commit ${sha.slice(0, 7)}.`);
+        showStatus("error", `No files for "${workspaceName}" in commit ${sha.slice(0, 7)}.`);
         return;
       }
 
@@ -1817,7 +1855,7 @@ useEffect(() => {
       }
     } catch (e: any) {
       console.error(`❌ Erro ao baixar commit de "${workspaceName}":`, e);
-      showStatus("error", `✗ Pull failed: ${e.message}`);
+      showStatus("error", `Restore failed: ${e.message}`);
     } finally {
       releaseSyncLock(lock);
       setRestoringCommit(false);
@@ -1848,7 +1886,7 @@ useEffect(() => {
         showStatus("error", `✗ Revert cancelled — ${result.conflicts.length} file(s) changed while reverting. Try again.`);
         return;
       }
-      showStatus("success", `✓ Commit ${sha.slice(0, 7)} reverted on GitHub. Pull to bring the change here.`);
+      showStatus("success", `✓ Commit ${sha.slice(0, 7)} reverted on GitHub. Open Sync to receive the change here.`);
       setConfirmingRevert(false);
       setSelectedCommitSha(null);
       setCommitChanges({});
@@ -1927,7 +1965,7 @@ useEffect(() => {
         if (idsThere.length > 0 && !idsThere.includes(root.id) && !knownHere) {
           return {
             status: "collision",
-            message: `Push cancelled: GitHub already has a different ${isEnvironment ? "environment" : "collection"} named "${collectionNameOf(root)}" (someone else created it). Pull it first, or rename yours.`,
+            message: `Push cancelled: GitHub already has a different ${isEnvironment ? "environment" : "collection"} named "${collectionNameOf(root)}" (someone else created it). Receive it first, or rename yours.`,
           };
         }
       }
@@ -2115,7 +2153,9 @@ useEffect(() => {
   };
   // Esc fecha o painel sem o campo perder o foco antes.
   useEffect(() => {
-    if (!isOpen) commitConfigDraft();
+    if (isOpen) return;
+    commitConfigDraft();
+    commitPassphraseDraft();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
   // Os botões do painel: clicar neles sai do campo, o que grava o rascunho.
@@ -2248,7 +2288,7 @@ useEffect(() => {
 
       const downloaded = folders.length - failedWorkspaces.length - skippedUnsynced.length;
       const skippedNote = skippedUnsynced.length > 0
-        ? ` Skipped (unpushed changes — push or pull them from the workspace menu): ${skippedUnsynced.join(", ")}.`
+        ? ` Skipped (unpushed changes — sync them from the workspace menu): ${skippedUnsynced.join(", ")}.`
         : "";
       if (failedWorkspaces.length > 0) {
         showStatus(
@@ -2256,7 +2296,7 @@ useEffect(() => {
           `⚠ ${downloaded}/${folders.length} workspaces downloaded successfully. Failed: ${failedWorkspaces.join(", ")}.${skippedNote}`
         );
       } else if (skippedUnsynced.length > 0) {
-        showStatus("info", `${downloaded}/${folders.length} workspace(s) downloaded.${skippedNote}`);
+        showStatus("success", `${downloaded}/${folders.length} workspace(s) downloaded.${skippedNote}`);
       } else {
         showStatus(
           "success",
@@ -2427,6 +2467,45 @@ useImperativeHandle(ref, () => ({
           </ModalCard>
         </div>
       )}
+
+      {confirmingNoPassphrase && (() => {
+        const keep = () => {
+          setConfirmingNoPassphrase(false);
+          setPassphraseFieldKey((k) => k + 1);
+        };
+        return (
+          <div className="fixed inset-0 z-[10001] pointer-events-auto flex items-center justify-center bg-black/60 backdrop-blur-sm">
+            <ModalCard className="w-[380px]" onClose={keep} closeLabel="Cancel">
+              <div className="px-4 py-3 border-b border-pm-border text-[13px] font-semibold text-pm-text">
+                Remove the sync passphrase?
+              </div>
+              <p className="px-4 py-3 text-[12px] text-pm-text-muted leading-relaxed">
+                Without it this computer cannot push, nor open what is on GitHub. The app cannot recover it: to sync
+                again you will have to type it.
+              </p>
+              <div className="flex gap-2 px-4 py-3 border-t border-pm-border bg-pm-hover/20">
+                <button
+                  type="button"
+                  className="flex-1 h-[32px] rounded-md text-xs font-semibold cursor-pointer border border-pm-border bg-pm-hover text-pm-text hover:bg-pm-row-active transition-colors"
+                  onClick={keep}
+                >
+                  Keep it
+                </button>
+                <button
+                  type="button"
+                  className="flex-1 h-[32px] rounded-md text-xs font-semibold cursor-pointer border-none bg-rose-600 text-white hover:bg-rose-500 transition-colors"
+                  onClick={() => {
+                    setConfirmingNoPassphrase(false);
+                    void storePassphrase("");
+                  }}
+                >
+                  Remove
+                </button>
+              </div>
+            </ModalCard>
+          </div>
+        );
+      })()}
 
       {newPassphrase && (() => {
         const value = newPassphrase.value.trim();
@@ -2692,8 +2771,9 @@ useImperativeHandle(ref, () => ({
 
             <div className="flex items-center gap-2 px-4 py-3 border-t border-pm-border bg-pm-hover/20 shrink-0">
               <p className="flex-1 text-[10.5px] text-amber-400/90 leading-snug">
-                Downloading replaces this workspace&apos;s local data with the files as
-                they were in the selected commit — there is no merge.
+                {commitHistoryWorkspace === workspace
+                  ? "Downloading opens a review: you pick what to bring back from the selected commit."
+                  : "Downloading replaces this workspace's local data with the files as they were in the selected commit — there is no merge."}
               </p>
               <button
                 className="h-[32px] px-3 rounded-md text-xs font-semibold cursor-pointer border border-pm-border bg-pm-hover text-pm-text hover:bg-pm-row-active transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
@@ -2714,7 +2794,11 @@ useImperativeHandle(ref, () => ({
               <button
                 className="h-[32px] px-3 rounded-md text-xs font-semibold cursor-pointer border-none bg-[#007acc] text-white hover:bg-[#0b8ae6] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                 disabled={!selectedCommitSha || restoringCommit || revertingCommit}
-                onClick={() => setConfirmingRestore(true)}
+                onClick={() => {
+                  // O aberto já vai pra revisão, que não aplica nada sozinha.
+                  if (commitHistoryWorkspace === workspace && onReviewSnapshot) void pullWorkspaceAtCommit(commitHistoryWorkspace, selectedCommitSha!);
+                  else setConfirmingRestore(true);
+                }}
               >
                 {restoringCommit ? "Downloading..." : "Download this version"}
               </button>
@@ -2930,15 +3014,18 @@ useImperativeHandle(ref, () => ({
                   <input
                     // A senha na chave: trocada pela janela, o campo com a antiga a
                     // gravaria de volta ao perder o foco.
-                    key={passphraseLoaded ? `loaded:${passphrase}` : "loading"}
+                    key={passphraseLoaded ? `loaded:${passphraseFieldKey}:${passphrase}` : "loading"}
                     type={showPassphrase ? "text" : "password"}
                     className="w-full bg-pm-hover border border-pm-border text-pm-text pr-8 pl-2 py-1.5 rounded-md text-xs outline-none focus:border-[#007acc] transition-colors disabled:opacity-60"
                     placeholder={passphraseLoaded ? "Required to encrypt what goes to GitHub" : "Loading..."}
                     disabled={!passphraseLoaded}
                     defaultValue={passphrase}
-                    onBlur={(e) => {
-                      const value = e.target.value;
-                      void savePassphrase(value).then(() => verifyPassphrase(value));
+                    onChange={(e) => {
+                      passphraseDraftRef.current = e.target.value;
+                    }}
+                    onBlur={commitPassphraseDraft}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") commitPassphraseDraft();
                     }}
                   />
                   <button
@@ -3145,7 +3232,7 @@ useImperativeHandle(ref, () => ({
                               )}
                               {!!behindCount && (
                                 <span
-                                  title={`${behindCount} file(s) changed on GitHub since this machine last synced — Pull shows what changed before applying`}
+                                  title={`${behindCount} file(s) changed on GitHub since this machine last synced — Sync shows what changed before applying`}
                                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/25"
                                 >
                                   ↓ {behindCount} changed on GitHub
@@ -3158,7 +3245,7 @@ useImperativeHandle(ref, () => ({
                               )}
                               {!hasAhead && behindCount === null && (
                                 <span
-                                  title="This machine hasn't pulled or pushed this workspace since tracking started. Pull once to start showing what changes on GitHub."
+                                  title="This machine hasn't synced this workspace since tracking started. Receive once in Sync to start showing what changes on GitHub."
                                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-pm-hover text-pm-text-muted border border-pm-border"
                                 >
                                   On GitHub · not compared yet

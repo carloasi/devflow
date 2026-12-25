@@ -146,7 +146,7 @@ import { diffTrees, fieldDiffs, filterSubtree, type DiffNode } from '@/lib/colle
 import { SyncListDialog, detailToItem, type SyncListItem, type SyncListSection } from '@/components/SyncDiff/SyncListDialog';
 import type { ItemChange, ReviewDecision } from '@/components/SyncDiff/SyncDiffDialog';
 import { loadConflictHistory, recordConflictDecisions } from '@/lib/sync/conflictHistory';
-import { useSyncDiffStrings } from '@/lib/i18n/syncDiffStrings';
+import { syncDiffStrings, useSyncDiffStrings } from '@/lib/i18n/syncDiffStrings';
 import type { ChangeDetail, RebaseResult } from '@/lib/sync/rebase';
 import type { EnvRebaseResult } from '@/lib/sync/envMerge';
 import type { FileShas } from '@/lib/remoteVersions';
@@ -1471,7 +1471,7 @@ useEffect(() => {
       // abrir — segue com o estado vazio (o usuário ainda consegue trocar
       // pra outro workspace pelo seletor) em vez de travar na tela de carregamento.
       console.error('Hydration error:', err);
-      if (!cancelled) toast.error('Não foi possível carregar o workspace salvo. Selecione outro no menu de workspaces.');
+      if (!cancelled) toast.error(syncDiffStrings(getLanguage()).wsLoadLastFailed);
     } finally {
       if (!cancelled) {
         tabsHydrated.current = true;
@@ -1700,7 +1700,7 @@ const handleSelectWorkspace = useCallback(async (path: string, heldLock?: string
     // Dados corrompidos de UM workspace (JSON inválido no store, etc.) não
     // podem derrubar o app inteiro — fica no workspace anterior e avisa.
     console.error(`Erro ao carregar o workspace "${path}":`, err);
-    toast.error(`Não foi possível abrir o workspace "${path}". Os dados dele podem estar corrompidos.`);
+    toast.error(syncDiffStrings(getLanguage()).wsOpenFailed(path));
   } finally {
     clearTimeout(showLoader);
     setSwitchingWorkspace(null);
@@ -1849,7 +1849,7 @@ const handleCreateWorkspace = useCallback(async (workspace: WorkspaceInfo) => {
     setSelectedEnvId(null);
   } catch (err) {
     console.error(`Erro ao criar o workspace "${workspace.path}":`, err);
-    toast.error(`Não foi possível criar o workspace "${workspace.name}".`);
+    toast.error(syncDiffStrings(getLanguage()).wsCreateFailed(workspace.name));
   } finally {
     isSwitchingWorkspaceRef.current = false;
     releaseSyncLock(lock);
@@ -1869,9 +1869,11 @@ const handleImportWorkspaceFromGitHub = useCallback(async (name: string) => {
     } else {
       await handleSelectWorkspace(name);
     }
+    // As duas avisam o erro por conta própria e não lançam.
+    if (selectedWorkspaceRef.current !== (created?.path ?? name)) throw new Error(`"${name}" was not opened.`);
   } catch (err) {
     console.error(`Erro ao importar o workspace "${name}" do GitHub:`, err);
-    toast.error(`Não foi possível importar o workspace "${name}".`);
+    throw err;
   }
 }, [canChangeWorkspace, handleCreateWorkspace, handleSelectWorkspace]);
 
@@ -1943,7 +1945,7 @@ const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorksp
     // não deixa o erro subir e travar a UI, só avisa que os dados podem não
     // ter migrado por completo.
     console.error(`Erro ao renomear o workspace "${oldPath}" para "${newPath}":`, err);
-    toast.error(`Workspace renomeado, mas houve um erro ao migrar os dados salvos.`);
+    toast.error(syncDiffStrings(getLanguage()).wsRenameDataFailed);
     return;
   } finally {
     // Antes da pasta no GitHub: renomeá-la pega a trava por conta própria.
@@ -1962,9 +1964,10 @@ const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorksp
   // o nome antigo — erro, outro sync rodando —, o nome novo não
   // existe no GitHub, e com a base o sync seguinte tiraria daqui tudo como
   // "apagado lá". Esquece a base: o próximo push cria a pasta com o nome novo.
+  const text = syncDiffStrings(getLanguage());
   let failure: string | null = null;
   try {
-    failure = remoteRenameFailure(await githubSyncRef.current?.renameWorkspace(oldPath, newPath));
+    failure = remoteRenameFailure(await githubSyncRef.current?.renameWorkspace(oldPath, newPath), undefined, text.wsRenameRemoteBusy);
   } catch (err) {
     console.error(`Erro ao renomear a pasta remota de "${oldPath}" para "${newPath}":`, err);
     failure = remoteRenameFailure(undefined, err);
@@ -1972,9 +1975,9 @@ const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorksp
   if (failure !== null) {
     await forgetRemoteBaseKeepLocal(newPath);
     toast.error(
-      `Workspace renomeado localmente, mas a pasta no GitHub não pôde ser renomeada.`,
+      text.wsRenameRemoteFailed,
       {
-        description: `${failure} — O próximo push envia o workspace com o nome novo; a pasta com o nome antigo continua no GitHub, e um Pull de todos os workspaces pode recriá-la aqui. Apague-a ou mova os arquivos manualmente no GitHub.`,
+        description: `${failure} — ${text.wsRenameRemoteNext}`,
         duration: 12000,
       }
     );
@@ -4842,7 +4845,9 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     // ninguém viu, e o push que a segue passaria por cima.
     const remoteKey = await currentSyncRemote();
     const remote = await githubSyncRef.current?.fetchWorkspace(workspaceName, undefined, undefined, { peek: true });
-    if (!remote || remote.failedPaths.length > 0) return null;
+    if (!remote) return null;
+    // failedReason só vem quando a senha não abre os arquivos: "tente de novo" não ajuda.
+    if (remote.failedPaths.length > 0) throw new Error(remote.failedReason ? syncText.scWrongPassphrase : syncText.scReadFailed);
     const remoteTree = backfillExampleRequests(importData(remote.collections).collections ?? []);
     // Base de outro GitHub: a prévia mostra o que o push faria (sem gravar nada).
     const sameRemote = await isBaseFromRemote(workspaceName, remote);
@@ -4893,7 +4898,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       result, envResult, baseItemOf, markers, remoteKey, remoteTree, remoteEnvs, remoteMarkers: remote.markers ?? null,
       wsRemotePath: workspaceRemotePath(workspaceName), shas: remote.shas, idsByPath: remote.idsByPath,
     };
-  }, [importData]);
+  }, [importData, syncText]);
 
   const handleConflictPreview = useCallback(async (workspaceName: string, changedRootIds: string[] = []) => {
     const merge = await peekSyncMerge(workspaceName);
@@ -6036,7 +6041,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     // nas duas (ou em nenhuma).
     const crossed = movedAcrossCollections(local, result.merged, itemId);
     if (crossed) {
-      fail('Nothing was received', `"${crossed}" was moved to another collection. Pull the whole workspace to bring both.`);
+      fail('Nothing was received', `"${crossed}" was moved to another collection. Receive the whole workspace to bring both.`);
       return;
     }
 
@@ -7111,7 +7116,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
     }
   } catch (err) {
     console.error(`Erro ao excluir o workspace "${path}":`, err);
-    toast.error(`Não foi possível excluir o workspace "${path}" por completo.`);
+    toast.error(syncDiffStrings(getLanguage()).wsDeleteFailed(path));
   } finally {
     releaseSyncLock(lock);
   }

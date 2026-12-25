@@ -1062,6 +1062,8 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
     setLastResult(null)
     try {
       setLastResult(await action())
+    } catch (e) {
+      setLastResult({ result: 'failed', messages: [{ type: 'error', message: (e as Error)?.message || String(e) }] })
     } finally {
       setDiscarding(false)
     }
@@ -1137,6 +1139,11 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
     ].filter(Boolean)
     return parts.join(' · ')
   })()
+  // O lado a lado só compara itens de collection: diz o que mais há na aba.
+  const notInDiff = [
+    envNames.length && t.scCountEnv(envNames.length),
+    markerRows.length && t.scCountMarkers(markerRows.length),
+  ].filter(Boolean).join(' · ')
 
   return (
     <>
@@ -1314,6 +1321,22 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
               {t.scOpenInWindow}
             </button>
           </div>
+          {error && (
+            <div role="alert" className="shrink-0 flex items-center gap-3 px-4 py-1.5 border-b border-pm-border bg-rose-500/10 text-[11.5px] text-rose-200">
+              <span className="min-w-0 flex-1">{error}</span>
+              <button type="button" onClick={() => void refresh()} disabled={busy} className="shrink-0 text-[#9fd3f7] hover:underline disabled:opacity-40 cursor-pointer">
+                {t.scTryAgain}
+              </button>
+            </div>
+          )}
+          {notInDiff && (
+            <div className="shrink-0 flex items-center gap-3 px-4 py-1.5 border-b border-pm-border text-[11.5px] text-pm-text-secondary">
+              <span className="min-w-0 flex-1">{t.scNotShownHere(notInDiff)}</span>
+              <button type="button" onClick={backToList} className="shrink-0 text-[#9fd3f7] hover:underline cursor-pointer">
+                {t.scBackToList}
+              </button>
+            </div>
+          )}
           {undoItem && (
             <DiscardConfirm
               title={undoItem.change === 'new' ? t.scDeleteDialogTitle(undoName) : t.scDiscardDialogTitle(undoName)}
@@ -1612,7 +1635,10 @@ export function SyncCenter(props: Props) {
         onKeyDown={e => {
           // Ctrl/Cmd+Enter dispara o botão em destaque ("Sincronizar tudo")
           // sem precisar do mouse — só enquanto o foco está na Central (este
-          // handler só vê teclas que vieram de dentro do DialogContent).
+          // handler só vê teclas que vieram de dentro do DialogContent). O
+          // React também traz as dos avisos abertos por ela, que são portais:
+          // na confirmação do descarte, o atalho enviaria o que ia sair.
+          if (!e.currentTarget.contains(e.target as Node)) return
           if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && syncAllOverride) {
             e.preventDefault()
             syncAllOverride()
