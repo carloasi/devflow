@@ -45,11 +45,6 @@ export const SKINS: SkinDefinition[] = [
     description: 'Retrô moderno: botões, abas e menus em pixel, com cursor de jogo e conteúdo limpo.',
     treeRowHeight: 26,
   },
-  {
-    id: 'image',
-    name: 'Imagem de fundo',
-    description: 'Uma imagem sua atrás do app, com as cores e a animação do tema escolhido.',
-  },
 ]
 
 export const DEFAULT_SKIN_ID = 'default'

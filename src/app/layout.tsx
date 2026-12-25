@@ -47,6 +47,14 @@ const skinInitScript = `
     if (localStorage.getItem('devflow_background_animation') === 'off') {
       document.documentElement.setAttribute('data-still', '');
     }
+    if (localStorage.getItem('devflow_gamer_fight') === 'off') {
+      document.documentElement.setAttribute('data-no-fight', '');
+    }
+    var body = localStorage.getItem('devflow_body_transparency');
+    if (body && /^[0-9]+$/.test(body) && +body <= 100) {
+      document.documentElement.setAttribute('data-body-veil', '');
+      document.documentElement.style.setProperty('--body-veil', (100 - body) + '%');
+    }
   } catch (e) {}
 })();
 `;

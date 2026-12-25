@@ -16,7 +16,7 @@ const GROUPS: { title: string; has: (theme: ThemeDefinition) => boolean }[] = [
 
 export function AppearanceSettingsSection() {
   const { themes, themeId, syncWithSystem, setThemeId, setSyncWithSystem } = useTheme()
-  const { skinId, setSkinId, skins, animated, setAnimated } = useSkin()
+  const { skinId, setSkinId, skins, animated, setAnimated, fight, setFight } = useSkin()
 
   return (
     <div>
@@ -41,15 +41,25 @@ export function AppearanceSettingsSection() {
           </button>
         ))}
       </div>
-      {skinId === 'image' && <SkinImageControls />}
+
+      <p className="mt-4 text-sm font-medium text-pm-text">Background image</p>
+      <SkinImageControls />
 
       <div className="mt-2">
         <SettingsToggle
           label="Background animation"
-          description={skinId === 'image' ? 'Off shows only your image, without the theme artwork.' : 'Off keeps the background still.'}
+          description="Off keeps the background still. With an image, only the image shows."
           checked={animated}
           onChange={setAnimated}
         />
+        {(skinId === 'gamer' || themeId === 'gamer') && (
+          <SettingsToggle
+            label="Pixel fight"
+            description="Off hides the Gamer fighters. The rest of the animation stays."
+            checked={fight}
+            onChange={setFight}
+          />
+        )}
       </div>
 
       <div className="mt-5 flex items-center justify-between border-t border-pm-border pt-4">

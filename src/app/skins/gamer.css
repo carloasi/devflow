@@ -109,7 +109,7 @@ html:is([data-theme='gamer'], [data-skin='gamer']) #gamer-run {
 /* Luta em pixel atrás dos painéis, em dobro do tamanho. GamerFight.tsx desenha no
    canvas e guarda o lugar (--x e --y, de 0 a 1). */
 #gamer-fight-spot { display: none; }
-html:not([data-still]):is([data-theme='gamer'], [data-skin='gamer']) #gamer-fight-spot {
+html:not([data-still], [data-no-fight]):is([data-theme='gamer'], [data-skin='gamer']) #gamer-fight-spot {
   display: contents;
   --left: calc(var(--x, 0.5) * max(0px, 100vw - 300px));
   --top: calc(44px + var(--y, 1) * max(0px, 100vh - 250px));

@@ -5,6 +5,7 @@ import { DEFAULT_SKIN_ID, SKINS, SkinDefinition } from '@/app/types/Skin'
 
 const SKIN_STORAGE_KEY = 'devflow_skin_id'
 const ANIMATED_STORAGE_KEY = 'devflow_background_animation'
+const FIGHT_STORAGE_KEY = 'devflow_gamer_fight'
 
 interface SkinContextType {
   skinId: string
@@ -13,6 +14,9 @@ interface SkinContextType {
   /** Fundo animado do tema ou do skin. */
   animated: boolean
   setAnimated: (animated: boolean) => void
+  /** Luta em pixel do tema e do skin Gamer. */
+  fight: boolean
+  setFight: (fight: boolean) => void
 }
 
 const SkinContext = createContext<SkinContextType | undefined>(undefined)
@@ -20,6 +24,7 @@ const SkinContext = createContext<SkinContextType | undefined>(undefined)
 export function SkinProvider({ children }: { children: React.ReactNode }) {
   const [skinId, setSkinIdState] = useState<string>(DEFAULT_SKIN_ID)
   const [animated, setAnimatedState] = useState(true)
+  const [fight, setFightState] = useState(true)
   const [hydrated, setHydrated] = useState(false)
 
   // Hidrata do localStorage no mount. O <html> já recebe o data-skin certo
@@ -32,6 +37,7 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
         setSkinIdState(stored)
       }
       setAnimatedState(localStorage.getItem(ANIMATED_STORAGE_KEY) !== 'off')
+      setFightState(localStorage.getItem(FIGHT_STORAGE_KEY) !== 'off')
     } catch {
       // localStorage indisponível — segue com o default
     }
@@ -54,6 +60,10 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     if (hydrated) document.documentElement.toggleAttribute('data-still', !animated)
   }, [animated, hydrated])
 
+  useEffect(() => {
+    if (hydrated) document.documentElement.toggleAttribute('data-no-fight', !fight)
+  }, [fight, hydrated])
+
   const setSkinId = useCallback((id: string) => {
     if (!SKINS.some(s => s.id === id)) return
     setSkinIdState(id)
@@ -73,13 +83,24 @@ export function SkinProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
+  const setFight = useCallback((next: boolean) => {
+    setFightState(next)
+    try {
+      localStorage.setItem(FIGHT_STORAGE_KEY, next ? 'on' : 'off')
+    } catch {
+      // ignora — só perde a persistência entre sessões
+    }
+  }, [])
+
   const value = useMemo<SkinContextType>(() => ({
     skinId,
     setSkinId,
     skins: SKINS,
     animated,
     setAnimated,
-  }), [skinId, setSkinId, animated, setAnimated])
+    fight,
+    setFight,
+  }), [skinId, setSkinId, animated, setAnimated, fight, setFight])
 
   return <SkinContext.Provider value={value}>{children}</SkinContext.Provider>
 }

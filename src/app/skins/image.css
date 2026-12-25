@@ -1,7 +1,7 @@
-/* Skin Imagem de fundo: a imagem fica em z-index:-1 com opacidade ajustável
-   sobre a cor do tema (pintada no <html>). Tudo entre ela e o conteúdo fica
-   transparente; popups, sticky e diálogos continuam sólidos. Só vale quando há
-   imagem, então as janelas do gravador não são afetadas. */
+/* Imagem de fundo do usuário, em qualquer skin: fica em z-index:-1 com opacidade
+   ajustável sobre a cor do tema (pintada no <html>). O que está entre ela e o
+   conteúdo fica transparente; popups, sticky e diálogos continuam sólidos. Só vale
+   com #skin-image-backdrop na tela, então as janelas do gravador não são afetadas. */
 #skin-image-backdrop {
   position: fixed;
   inset: 0;
@@ -11,8 +11,8 @@
   background-size: cover;
 }
 
-/* Arte e animação do tema sobre a imagem. Os painéis aqui não têm véu, então a
-   própria camada recebe a transparência que o véu daria. */
+/* Arte e animação do tema (ou do skin) sobre a imagem, com a transparência que o
+   véu dos painéis daria. */
 #skin-theme-fx {
   position: fixed;
   inset: 0;
@@ -21,16 +21,28 @@
   opacity: calc(100% - var(--theme-veil, 86%));
 }
 
-html[data-skin='image']:has(#skin-image-backdrop) {
+html:has(#skin-image-backdrop) {
   :is(body, body > .bg-background, #app-root) {
     background: none;
   }
-  :is(#sidebar-panel, #main-panel, header[data-tauri-drag-region]),
+  :is(#sidebar-panel, header[data-tauri-drag-region]),
   :is(#sidebar-panel, #main-panel) .bg-pm-bg:not(.sticky, .absolute, .fixed),
   #sidebar-panel .bg-pm-sidebar.h-full {
     background-color: transparent;
   }
+  #main-panel {
+    background-color: color-mix(in srgb, var(--color-pm-bg) var(--body-veil, 0%), transparent);
+  }
   #main-panel :is(.monaco-editor, .monaco-editor-background, .monaco-editor .margin) {
     background-color: transparent !important;
+  }
+  /* Gamer, Lo-fi e Zen pintam os próprios cartões com este véu: mais fino aqui, ou
+     a imagem sumiria atrás deles. */
+  :is(#sidebar-panel, #main-panel) {
+    --theme-veil: 30%;
+  }
+  /* A cidade do Cyberpunk dá lugar à imagem. */
+  #cyberpunk-backdrop > :not(.cp-crt) {
+    display: none;
   }
 }

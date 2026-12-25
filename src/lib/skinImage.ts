@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { safeSetItem } from '@/lib/safeStorage';
 
-// Imagem de fundo do skin "image". Fica no IndexedDB, e não no localStorage:
+// Imagem de fundo do app, em qualquer skin. Fica no IndexedDB, e não no localStorage:
 // a cota de lá (~5 MiB) é do app inteiro e uma foto a consumiria sozinha.
 
 const DB_NAME = 'devflow-skin';

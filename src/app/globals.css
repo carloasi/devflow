@@ -755,7 +755,7 @@ html, body, #__next {
    Skins: um tema com arte aparece em todos. Com um tema sem arte vale a do
    skin, declarada nas mesmas variáveis com :where() (peso zero); a regra
    :where(&) abaixo a zera por inteiro, pra não misturar pedaço de uma com
-   pedaço da outra. No "Imagem de fundo" a arte vai em #skin-theme-fx.
+   pedaço da outra. Com imagem de fundo a arte vai em #skin-theme-fx.
    Só opacity/transform são animados, e com steps(): animar
    background-position repintava a janela inteira a cada quadro. */
 html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'], [data-theme='cyberpunk'], [data-theme='arasaka'], [data-theme='aurora'], [data-theme='nebula'], [data-theme='synthwave'], [data-theme='matrix'], [data-theme='hologram'], [data-theme='orbital'], [data-theme='warp'], [data-theme='radar'], [data-theme='neon-rain'], [data-theme='reactor'], [data-theme='snowfall'], [data-theme='sakura'], [data-theme='autumn'], [data-theme='fireflies'], [data-theme='megacity'], [data-theme='gamer'], [data-theme='lofi'], [data-theme='zen'], [data-theme='hanami'], [data-theme='dragon']) {
@@ -800,27 +800,42 @@ html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'],
   }
 }
 
-/* As duas camadas de arte. Em #skin-theme-fx, as mesmas sobre a imagem do skin
-   "Imagem de fundo". Tema sem arte não define as variáveis e nada é pintado. */
-:is(html:not([data-skin='image']) body:has(#app-root), #skin-theme-fx)::before,
-:is(html:not([data-skin='image']) body:has(#app-root), #skin-theme-fx)::after {
+/* As duas camadas de arte. Em #skin-theme-fx, as mesmas sobre a imagem
+   de fundo do usuário. Tema sem arte não define as variáveis e nada é pintado. */
+:is(html:not(:has(#skin-image-backdrop)) body:has(#app-root), #skin-theme-fx)::before,
+:is(html:not(:has(#skin-image-backdrop)) body:has(#app-root), #skin-theme-fx)::after {
   content: '';
   position: fixed;
   z-index: -1;
   pointer-events: none;
 }
-:is(html:not([data-skin='image']) body:has(#app-root), #skin-theme-fx)::before {
+:is(html:not(:has(#skin-image-backdrop)) body:has(#app-root), #skin-theme-fx)::before {
   inset: var(--theme-art-inset, 0);
   background: var(--theme-art);
   transform-origin: var(--theme-art-origin, center);
   animation: var(--theme-art-anim, none);
 }
-:is(html:not([data-skin='image']) body:has(#app-root), #skin-theme-fx)::after {
+:is(html:not(:has(#skin-image-backdrop)) body:has(#app-root), #skin-theme-fx)::after {
   inset: var(--theme-fx-inset, 0);
   background: var(--theme-fx, none);
   transform-origin: var(--theme-fx-origin, center);
   mask: var(--theme-fx-mask, none);
   animation: var(--theme-fx-anim, none);
+}
+
+/* Transparência do body, escolhida no botão da request e do response: troca o véu
+   do tema e do skin (--cp-panel é o do Cyberpunk) pelo dela (lib/bodyTransparency). */
+html[data-body-veil] #app-root #main-panel {
+  --theme-veil: var(--body-veil);
+  --cp-panel: color-mix(in srgb, var(--color-pm-bg) var(--body-veil), transparent);
+  /* contorno na cor do fundo: mantém o texto legível sobre a arte */
+  text-shadow: 0 0 2px var(--color-pm-bg), 0 0 4px var(--color-pm-bg), 0 0 8px var(--color-pm-bg);
+}
+html[data-body-veil] #main-panel button.bg-pm-accent {
+  text-shadow: none;
+}
+html[data-body-veil] #main-panel :is(.monaco-editor, .monaco-editor-background, .monaco-editor .margin) {
+  background-color: transparent !important;
 }
 
 /* Acento neon ou pastel é claro demais pra texto branco. */
@@ -1152,12 +1167,12 @@ html[data-theme='dragon']:has(#app-root) {
   to { transform: perspective(260px) rotateX(68deg) translateY(0); }
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(html:not([data-skin='image']) body, #skin-theme-fx)::before { animation: none !important; }
-  :is(html:not([data-skin='image']) body, #skin-theme-fx)::after { display: none; }
+  :is(html:not(:has(#skin-image-backdrop)) body, #skin-theme-fx)::before { animation: none !important; }
+  :is(html:not(:has(#skin-image-backdrop)) body, #skin-theme-fx)::after { display: none; }
 }
 /* Botão "Background animation" desligado, em Settings › Appearance. */
-html[data-still]:not([data-skin='image']) body::before { animation: none !important; }
-html[data-still]:not([data-skin='image']) body::after,
+html[data-still]:not(:has(#skin-image-backdrop)) body::before { animation: none !important; }
+html[data-still]:not(:has(#skin-image-backdrop)) body::after,
 html[data-still] #skin-theme-fx { display: none; }
 
 button,

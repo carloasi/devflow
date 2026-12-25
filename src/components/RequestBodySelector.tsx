@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { Copy, Check } from "lucide-react";
+import { BodyTransparencyButton } from "./BodyTransparencyButton";
 import HttpBodyEditor from "./HttpBodyEditor";
 import { parse, format, ParseError } from "jsonc-parser";
 import { maskJsonVariables } from "@/lib/maskJsonVariables";
@@ -220,9 +221,10 @@ export default function RequestBodyEditor({
                     )}
                 </div>
 
-                {/* Botões Copy / Beautify */}
-                {bodyType === "raw" && bodyValue.trim() && (
-                    <div className="flex items-center gap-1.5">
+                {/* Transparência, Copy e Beautify */}
+                <div className="flex items-center gap-1.5">
+                    <BodyTransparencyButton />
+                    {bodyType === "raw" && bodyValue.trim() && (<>
                         <button
                             onClick={() => copyToClipboard(bodyValue, "raw")}
                             title="Copy body to clipboard"
@@ -244,8 +246,8 @@ export default function RequestBodyEditor({
                         >
                             Beautify
                         </button>
-                    </div>
-                )}
+                    </>)}
+                </div>
             </div>
 
             {/* Editor Container */}

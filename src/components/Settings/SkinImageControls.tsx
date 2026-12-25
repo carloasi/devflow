@@ -34,7 +34,7 @@ export function SkinImageControls() {
   }
 
   return (
-    <div className="mt-3 rounded-md border border-pm-border p-3">
+    <div className="mt-2 rounded-md border border-pm-border p-3">
       <div className="flex items-center gap-3">
         <div
           className="h-14 w-24 shrink-0 rounded border border-pm-border bg-pm-surface bg-cover bg-center"
@@ -69,7 +69,7 @@ export function SkinImageControls() {
       )}
 
       <p className="mt-2 text-[11px] text-pm-text-muted">
-        PNG, JPEG or WebP. Stays on this computer. Lower the visibility if text gets hard to read.
+        Works with any skin. PNG, JPEG or WebP. Stays on this computer. Lower the visibility if text gets hard to read.
       </p>
       {error && <p role="alert" className="mt-1 text-[11px] text-[#e06c75]">{error}</p>}
 

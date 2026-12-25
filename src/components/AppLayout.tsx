@@ -48,6 +48,7 @@ import { useClaudeChat } from '@/claude/useClaudeChat';
 import { ClaudeChatPanel } from '@/claude/ClaudeChatPanel';
 import { CyberpunkHud } from '@/components/skins/CyberpunkHud';
 import { ImageBackdrop } from '@/components/skins/ImageBackdrop';
+import { BodyTransparencyButton } from '@/components/BodyTransparencyButton';
 import { GamerFight } from '@/components/skins/GamerFight';
 import { GamerRun } from '@/components/skins/GamerRun';
 import { recordNetlog } from '@/lib/netlogStore';
@@ -7778,6 +7779,8 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
         )}
 
         <div className="w-px h-4 bg-pm-hover mx-1" />
+
+        <BodyTransparencyButton />
 
         <div className="flex items-center gap-0.5 bg-pm-bg border border-pm-border rounded-md p-0.5">
           <button
