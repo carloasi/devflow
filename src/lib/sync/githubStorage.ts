@@ -933,10 +933,12 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
 
     const repoRes = tokenOk ? await get(`${this.baseUrl}/repos/${owner}/${repo}`) : null;
     let repoOk = false;
+    let defaultBranch = "";
     if (!tokenOk) checks.push({ id: "repository", ok: null, detail: "Depends on a valid token." });
     else if (repoRes?.ok) {
       repoOk = true;
-      const info = (await repoRes.json().catch(() => ({}))) as { permissions?: { push?: boolean } };
+      const info = (await repoRes.json().catch(() => ({}))) as { permissions?: { push?: boolean }; default_branch?: string };
+      defaultBranch = info.default_branch ?? "";
       const canPush = info.permissions?.push;
       checks.push(
         canPush === false
@@ -961,7 +963,7 @@ async listAllFilesRecursive(path: string, ref?: string): Promise<RepoItem[]> {
           ? { id: "branch", ok: true, detail: `Branch "${branch}" found.` }
           : ref?.status === 409
             ? { id: "branch", ok: true, detail: "The repository is empty — the first push creates it." }
-            : { id: "branch", ok: false, detail: `Branch "${branch}" not found. Create it on GitHub or pick an existing one.` }
+            : { id: "branch", ok: false, detail: `Branch "${branch}" not found. ${defaultBranch && defaultBranch !== branch ? `The main one of this repository is "${defaultBranch}".` : "Create it on GitHub or pick an existing one."}` }
       );
     }
 

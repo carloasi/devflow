@@ -11,6 +11,13 @@ import { createRoot, type Root } from 'react-dom/client';
 const http = vi.hoisted(() => ({ fetch: vi.fn() }));
 vi.mock('@tauri-apps/plugin-http', () => ({ fetch: http.fetch }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => null) }));
+const osClick = vi.hoisted(() => ({ fire: () => undefined as void }));
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: async (_event: string, handler: () => void) => {
+    osClick.fire = handler;
+    return () => undefined;
+  },
+}));
 vi.mock('@tauri-apps/plugin-store', () => ({
   LazyStore: class {
     private data = new Map<string, unknown>();
@@ -51,6 +58,8 @@ vi.mock('sonner', () => ({
 }));
 
 import { toast } from 'sonner';
+import { invoke } from '@tauri-apps/api/core';
+import { closeSyncCenter, SyncSetupError, useSyncCenter } from '@/lib/sync/syncCenterStore';
 import { FakeGitHub, res } from '@/lib/sync/testing/fakeGitHub';
 import { clearRequestCache, noteRateLimit, recentWrites, resetRateLimitInfo } from '@/lib/sync/githubStorage';
 import { loadSyncedShas, recordSyncedShas } from '@/lib/remoteVersions';
@@ -74,6 +83,7 @@ async function flush(times = 10) {
 }
 
 const onPullWithReview = vi.fn(async () => undefined);
+const onImportWorkspace = vi.fn(async (_name: string) => true);
 async function render(workspace: string) {
   await act(async () => {
     root.render(
@@ -83,7 +93,7 @@ async function render(workspace: string) {
         onPullWithReview,
         currentCollections: [],
         currentEnvironments: [],
-        onImportWorkspace: () => undefined,
+        onImportWorkspace,
         onRemoteWorkspaceDeleted,
         onPullWorkspaceData,
       })
@@ -699,3 +709,123 @@ describe('GitHub panel — requests left', () => {
   });
 });
 
+describe('GitHub panel — guided setup', () => {
+  const config = () => kv.get('gh_sync_config') as { owner: string; repo: string; branch: string };
+  const paste = async (selector: string, value: string) => {
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.assign(event, { clipboardData: { getData: () => value } });
+    await act(async () => void document.querySelector(selector)!.dispatchEvent(event));
+    await flush();
+    return event;
+  };
+  const checks = () =>
+    [...document.querySelectorAll<HTMLElement>('[data-testid="setup-checks"] [data-check]')].map(li => [li.dataset.check, li.dataset.ok]);
+
+  it('pasting the address fills everything in, saves and checks it alone', async () => {
+    kv.set('gh_sync_config', { owner: '', repo: '', branch: 'main' });
+    gh.commit({ 'Postman/W/api.postman_collection.json': '"a"' });
+    await mount();
+    expect(checks()).toEqual([]);
+    await paste('#gh-repo-url', ' https://github.com/o/r.git ');
+    expect(config()).toEqual({ owner: 'o', repo: 'r', branch: 'main' });
+    expect(Object.fromEntries(checks())).toMatchObject({ token: 'true', repository: 'true', branch: 'true', passphrase: 'true' });
+  });
+
+  it('works in the wrong field too, and the same repository in other letters keeps its name (the sync base is under it)', async () => {
+    kv.set('gh_sync_config', { owner: 'My-Org', repo: 'API', branch: 'main' });
+    await mount();
+    const event = await paste('input[placeholder="your-repo"]', 'https://github.com/my-org/api/tree/dev');
+    expect(event.defaultPrevented).toBe(true);
+    expect(config()).toEqual({ owner: 'My-Org', repo: 'API', branch: 'dev' });
+  });
+
+  it('a space around a saved name is ignored', async () => {
+    kv.set('gh_sync_config', { owner: ' o', repo: 'r ', branch: ' main ' });
+    gh.commit({ 'Postman/W/api.postman_collection.json': '"a"' });
+    await mount();
+    await click(button('Check setup')!);
+    expect(Object.fromEntries(checks())).toMatchObject({ repository: 'true', branch: 'true' });
+  });
+});
+
+describe('GitHub panel — what the Sync Center reads', () => {
+  it('says when the way out is in the settings', async () => {
+    gh.commit({ 'Postman/W/c1.postman_collection.json': '{"id":"c1"}' });
+    await render('W');
+    http.fetch.mockImplementation(async () => res(401, { message: 'Bad credentials' }));
+    clearRequestCache();
+    await expect(sync.current!.fetchWorkspace('W')).rejects.toBeInstanceOf(SyncSetupError);
+    http.fetch.mockImplementation(async () => {
+      throw new Error('offline');
+    });
+    await expect(sync.current!.fetchWorkspace('W')).rejects.not.toBeInstanceOf(SyncSetupError);
+  });
+
+  it('not configured', async () => {
+    kv.set('gh_sync_config', { owner: '', repo: '', branch: 'main' });
+    await render('W');
+    await expect(sync.current!.fetchWorkspace('W')).rejects.toBeInstanceOf(SyncSetupError);
+    await act(async () => sync.current!.openSettings());
+    expect(document.querySelector('#gh-repo-url')).toBeTruthy();
+  });
+});
+
+describe('GitHub panel — importing a workspace', () => {
+  it('says whether the data came along or it was only opened', async () => {
+    gh.commit({ 'Postman/Team/x.postman_collection.json': '"x"' });
+    await mount();
+    await click(button('List')!);
+    const row = () => document.querySelector('button[title="Not on this computer — import it here, with its data"]')!;
+    await click(row());
+    expect(onImportWorkspace).toHaveBeenLastCalledWith('Team');
+    expect(document.body.textContent).toContain('imported from GitHub, with its data');
+    onImportWorkspace.mockResolvedValueOnce(false);
+    await click(row());
+    expect(document.body.textContent).toContain('Workspace "Team" is open.');
+  });
+});
+
+describe('GitHub panel — Windows notification', () => {
+  const path = 'Postman/W/c1.postman_collection.json';
+  const notices = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === 'show_os_notification');
+  const changedThere = async () => {
+    gh.commit({ [path]: '{"id":"c1"}' });
+    await recordSyncedShas('o/r@main', { [path]: 'older' });
+    http.fetch.mockImplementation(async (url: string, init: { method?: string; body?: string }) =>
+      url.includes('/commits?')
+        ? res(200, [{ sha: 'abc1234', commit: { message: 'sync(W): Login changed\n\nmore', author: { name: 'Bia', date: new Date().toISOString() } } }])
+        : gh.handle(url, init)
+    );
+    vi.mocked(invoke).mockClear();
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it('stays quiet while the app is the one in use', async () => {
+    await changedThere();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    await render('W');
+    await flush();
+    expect(notices()).toEqual([]);
+  });
+
+  it('with the app in the background, says who and what; clicking opens the list', async () => {
+    await changedThere();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    await render('W');
+    await flush();
+    expect(notices()).toEqual([['show_os_notification', { title: '"W" changed on GitHub', body: 'Bia: sync(W): Login changed' }]]);
+    let tab: string | undefined;
+    const probe = createRoot(document.createElement('div'));
+    const Probe = () => {
+      tab = useSyncCenter()?.tab;
+      return null;
+    };
+    await act(async () => probe.render(React.createElement(Probe)));
+    await act(async () => osClick.fire());
+    expect(tab).toBe('incoming');
+    await act(async () => {
+      closeSyncCenter();
+      probe.unmount();
+    });
+  });
+});

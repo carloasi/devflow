@@ -12,6 +12,7 @@ mod secure_storage;
 mod storage_crypto;
 use secure_storage::{save_secret, get_secret, delete_secret};
 
+mod os_notification;
 mod user_photo;
 use user_photo::get_windows_user_photo;
 
@@ -1428,6 +1429,7 @@ pub fn run() {
             storage_crypto::runner_history_latest,
             storage_crypto::runner_history_delete,
             get_windows_user_photo,
+            os_notification::show_os_notification,
             get_ssl_verification,
             set_ssl_verification,
             get_request_timeout_ms,

@@ -4,6 +4,7 @@ import { withoutSessionTokens } from '@/lib/jwt';
 import { adoptedRemoteBase, nodeHashes, type NodeHashes } from '@/lib/syncBase';
 import { adoptedRemoteEnvBase, ENV_BASE_PREFIX, environmentHashes, envVarsPrefix, rebaseEnvironments, type EnvRebaseResult } from './envMerge';
 import { alignedBaseUpdate, rebaseCollections, type RebaseResult } from './rebase';
+import { pushedChanges, type PushedChange } from './pushPlan';
 import { isInSubtree, linkedRoots, movedAcrossCollections, withSubtreeFrom } from './subtreePush';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -18,7 +19,8 @@ import { isInSubtree, linkedRoots, movedAcrossCollections, withSubtreeFrom } fro
 //   workspace   → tudo (collections e environments);
 //   collection  → só ela;
 //   item        → a collection de lá com só o item trocado (subtreePush);
-//   environment → só ele.
+//   environment → só ele;
+//   items       → os itens e environments marcados na Central, num commit só.
 //
 // Quem executa (ler o GitHub, aplicar aqui, gravar o commit) é o executor
 // (AppLayout.runPush + GitHubSync.commitPush). Função pura: testável.
@@ -28,7 +30,9 @@ export type PushScope =
   | { kind: 'workspace' }
   | { kind: 'collection'; rootId: string }
   | { kind: 'item'; rootId: string; itemId: string }
-  | { kind: 'environment'; envId: string };
+  | { kind: 'environment'; envId: string }
+  // Uma collection inteira: `itemId` igual ao `rootId`.
+  | { kind: 'items'; picks: { rootId: string; itemId: string }[]; envIds: string[] };
 
 /**
  * normal → mescla com o GitHub (o que mudou só lá entra; conflito → revisão).
@@ -43,6 +47,8 @@ export interface PushRequest {
   workspace: string;
   scope: PushScope;
   mode: PushMode;
+  /** Mensagem do commit escrita pela pessoa (sem ela, a automática). */
+  message?: string;
   /**
    * Trava de uma operação já em andamento (lib/sync/syncLock) que dispara
    * este envio — o Aplicar da revisão. Sem ela o envio esbarraria na trava
@@ -68,6 +74,8 @@ export interface PushReport {
   keptMine: string[];
   rebase: RebaseResult | null;
   envResult: EnvRebaseResult | null;
+  /** O que é seu e sobe neste envio — a mensagem do commit. */
+  changes: PushedChange[];
 }
 
 export type PreparedPush =
@@ -94,7 +102,7 @@ export type PreparedPush =
 const crossedMessage = (name: string) =>
   `"${name}" was moved to another collection, so both have to go together. Push the whole workspace — nothing was sent.`;
 
-const EMPTY_REPORT: PushReport = { incoming: 0, keptMine: [], rebase: null, envResult: null };
+const EMPTY_REPORT: PushReport = { incoming: 0, keptMine: [], rebase: null, envResult: null, changes: [] };
 
 function replaceRoot(tree: CollectionItem[], root: CollectionItem): CollectionItem[] {
   return tree.some(c => c.id === root.id) ? tree.map(c => (c.id === root.id ? root : c)) : [...tree, root];
@@ -139,12 +147,19 @@ export function preparePush(input: PreparePushInput): PreparedPush {
       localNext: { collections: null, environments: changed ? local.environments.map(e => (e.id === env.id ? merged : e)) : null },
       baseAdopt: changed ? adoptedRemoteEnvBase([merged], remoteEnv ? [remoteEnv] : [], base) : NO_BASE,
       send: { collections: [], environments: [merged] },
-      report: { incoming: envResult.incoming, keptMine: envResult.keptMineNames, rebase: null, envResult },
+      report: {
+        incoming: envResult.incoming,
+        keptMine: envResult.keptMineNames,
+        rebase: null,
+        envResult,
+        changes: pushedChanges([], [...envResult.outgoingNames, ...envResult.keptMineNames]),
+      },
     };
   }
 
   // ── Force: o daqui, sem mesclar ───────────────────────────────────────
-  if (mode === 'force') {
+  // Os marcados sempre mesclam: "sobrescrever" é por collection ou workspace.
+  if (mode === 'force' && scope.kind !== 'items') {
     if (scope.kind === 'workspace') {
       return { status: 'ready', localNext: { collections: null, environments: null }, baseAdopt: NO_BASE, send: { collections: local.collections, environments: local.environments }, report: EMPTY_REPORT };
     }
@@ -162,18 +177,36 @@ export function preparePush(input: PreparePushInput): PreparedPush {
   const rebase = rebaseCollections(local.collections, remote.collections, base, input.pendingCollectionIds);
   // Com os ids daqui: casada só pelo nome, a collection de lá parecia outra.
   const remoteCollections = rebase.remote;
-  // Os environments só entram no push do workspace inteiro.
-  const envResult = scope.kind === 'workspace' ? rebaseEnvironments(local.environments, remote.environments, base) : null;
+  // Os environments só entram no push do workspace inteiro, ou os marcados.
+  const envs =
+    scope.kind === 'workspace'
+      ? { mine: local.environments, theirs: remote.environments }
+      : scope.kind === 'items' && scope.envIds.length > 0
+        ? (() => {
+            const mine = local.environments.filter(e => scope.envIds.includes(e.id));
+            return { mine, theirs: mine.map(e => remoteEnvOf(e, remote.environments)).filter(e => !!e) };
+          })()
+        : null;
+  if (scope.kind === 'items' && envs && envs.mine.length < scope.envIds.length) {
+    return { status: 'nothing', message: 'A selected environment no longer exists here — nothing was sent.' };
+  }
+  const envResult = envs ? rebaseEnvironments(envs.mine, envs.theirs, base) : null;
   const envChanged = !!envResult && envResult.incoming > 0;
-  const envAdopt = envChanged ? adoptedRemoteEnvBase(envResult!.merged, remote.environments, base) : NO_BASE;
+  const envAdopt = envChanged ? adoptedRemoteEnvBase(envResult!.merged, envs!.theirs, base) : NO_BASE;
+
+  // O que sobe: de cada collection, ela inteira ou só estes itens.
+  const targets =
+    scope.kind === 'workspace'
+      ? []
+      : scope.kind === 'items'
+        ? scope.picks
+        : [{ rootId: scope.rootId, itemId: scope.kind === 'item' ? scope.itemId : scope.rootId }];
 
   const inScope = (nodeId: string): boolean => {
     if (scope.kind === 'workspace') return true;
     const node = rebase.nodes.find(n => n.id === nodeId);
     if (!node) return false;
-    return scope.kind === 'collection'
-      ? node.rootId === scope.rootId || node.id === scope.rootId
-      : isInSubtree(node, scope.itemId);
+    return targets.some(t => (t.itemId === t.rootId && node.rootId === t.rootId) || isInSubtree(node, t.itemId));
   };
   const conflicts = rebase.conflicts.filter(inScope);
   const report: PushReport = {
@@ -181,6 +214,10 @@ export function preparePush(input: PreparePushInput): PreparedPush {
     keptMine: [...rebase.keptMineNames, ...(envResult?.keptMineNames ?? [])],
     rebase,
     envResult,
+    changes: pushedChanges(
+      rebase.outgoingDetails.filter(d => inScope(d.id)),
+      [...(envResult?.outgoingNames ?? []), ...(envResult?.keptMineNames ?? [])]
+    ),
   };
   if (conflicts.length > 0) {
     return { status: 'review', conflicts, report, environments: envChanged ? envResult!.merged : null };
@@ -201,40 +238,70 @@ export function preparePush(input: PreparePushInput): PreparedPush {
   }
 
   // Movido AQUI pra outra collection (o que o colega moveu já está na mescla).
-  const crossed = movedAcrossCollections(mergedTree, remoteCollections, scope.kind === 'item' ? scope.itemId : scope.rootId);
-  if (crossed) return { status: 'nothing', message: crossedMessage(crossed) };
-
-  // Collection ou item: só a collection do alcance muda aqui — e as ligadas
-  // a ela por algo que o colega moveu de uma pra outra (senão o item ficaria
-  // aqui nas duas).
-  const localRoot = findById(local.collections, scope.rootId);
-  const mergedRoot = findById(mergedTree, scope.rootId);
-  const remoteRoot = findById(remoteCollections, scope.rootId);
-  if (!localRoot) return { status: 'nothing', message: 'This collection no longer exists here — nothing was sent.' };
-  // Apagada lá e intocada aqui: a mescla a tirou — é decisão pra revisão,
-  // não pra um envio que a recriaria.
-  if (!mergedRoot) return { status: 'review', conflicts: [], report, environments: null };
-  if (scope.kind === 'item' && !containsItem(mergedRoot, scope.itemId)) {
-    return { status: 'nothing', message: 'This item no longer exists here — nothing was sent.' };
+  for (const { itemId } of targets) {
+    const crossed = movedAcrossCollections(mergedTree, remoteCollections, itemId);
+    if (crossed) return { status: 'nothing', message: crossedMessage(crossed) };
   }
 
-  const rootChanged = collectionsChanged && JSON.stringify(mergedRoot) !== JSON.stringify(localRoot);
-  const linked = linkedRoots(local.collections, mergedTree, scope.rootId);
+  // Só as collections do alcance mudam aqui — e as ligadas a elas por algo
+  // que o colega moveu de uma pra outra (senão o item ficaria aqui nas duas).
+  const linked = new Set<string>();
+  const send: CollectionItem[] = [];
+  for (const rootId of new Set(targets.map(t => t.rootId))) {
+    const localRoot = findById(local.collections, rootId);
+    const mergedRoot = findById(mergedTree, rootId);
+    const remoteRoot = findById(remoteCollections, rootId);
+    if (!localRoot) return { status: 'nothing', message: 'This collection no longer exists here — nothing was sent.' };
+    // Apagada lá e intocada aqui: a mescla a tirou — é decisão pra revisão,
+    // não pra um envio que a recriaria.
+    if (!mergedRoot) return { status: 'review', conflicts: [], report, environments: null };
+    const picked = targets.filter(t => t.rootId === rootId).map(t => t.itemId);
+    if (!picked.every(id => containsItem(mergedRoot, id))) {
+      return { status: 'nothing', message: 'This item no longer exists here — nothing was sent.' };
+    }
+
+    if (collectionsChanged && JSON.stringify(mergedRoot) !== JSON.stringify(localRoot)) {
+      linkedRoots(local.collections, mergedTree, rootId).forEach(id => linked.add(id));
+    }
+    // Marcados numa collection que o GitHub ainda não tem: ela sobe só com
+    // eles. (O envio de um item só a leva inteira, como sempre.)
+    const from = remoteRoot ?? (scope.kind === 'items' ? { ...mergedRoot, item: [] } : null);
+    send.push(
+      !from || picked.includes(rootId)
+        ? mergedRoot
+        : inTreeOrder(mergedRoot, picked).reduce((tree, id) => withSubtreeFrom(tree, mergedRoot, id) ?? tree, from)
+    );
+  }
   const inLinked = (c: CollectionItem) => linked.has(c.id);
   const mergedLinked = mergedTree.filter(inLinked);
   const nextLocal = mergedLinked.reduce(
     replaceRoot,
     local.collections.filter(c => !inLinked(c) || mergedLinked.some(m => m.id === c.id))
   );
-  const sent =
-    scope.kind === 'item' && remoteRoot ? withSubtreeFrom(remoteRoot, mergedRoot, scope.itemId) ?? mergedRoot : mergedRoot;
   return {
     status: 'ready',
-    localNext: { collections: rootChanged ? nextLocal : null, environments: null },
-    baseAdopt: rootChanged ? alignedBaseUpdate(adoptedRemoteBase(mergedLinked, remoteCollections.filter(inLinked), rebase.base), rebase.links, base) : NO_BASE,
-    send: { collections: [sent], environments: [] },
+    localNext: {
+      collections: linked.size > 0 ? nextLocal : null,
+      environments: envChanged ? local.environments.map(e => findById(envResult!.merged, e.id) ?? e) : null,
+    },
+    baseAdopt: mergeBases(
+      linked.size > 0 ? alignedBaseUpdate(adoptedRemoteBase(mergedLinked, remoteCollections.filter(inLinked), rebase.base), rebase.links, base) : NO_BASE,
+      envAdopt
+    ),
+    send: { collections: send, environments: envResult?.merged ?? [] },
     report,
   };
+}
+
+/** Os ids na ordem em que aparecem na árvore: cada um entra no lugar certo entre os outros. */
+function inTreeOrder(root: CollectionItem, ids: string[]): string[] {
+  const out: string[] = [];
+  const walk = (node: CollectionItem) => {
+    if (ids.includes(node.id)) out.push(node.id);
+    node.item?.forEach(walk);
+  };
+  walk(root);
+  return out;
 }
 
 /**
@@ -254,6 +321,12 @@ export function baseAfterPush(input: {
 }): { hashes: NodeHashes; replacePrefixes: string[]; replaceRoots: 'all' | string[]; dropKeys: string[] } {
   const { scope, sent } = input;
   const envs = withoutSessionTokens(sent.environments);
+  const adoptedFrom = (roots: CollectionItem[]) =>
+    alignedBaseUpdate(
+      adoptedRemoteBase(input.local.collections.filter(c => roots.some(r => r.id === c.id)), roots, input.rebase?.base ?? input.base),
+      input.rebase?.links ?? {},
+      input.base
+    );
   switch (scope.kind) {
     case 'workspace':
       // O push leva o workspace inteiro: o que subiu SUBSTITUI a base. Com
@@ -267,15 +340,22 @@ export function baseAfterPush(input: {
       };
     case 'collection':
       return { hashes: nodeHashes(sent.collections), replacePrefixes: [], replaceRoots: sent.collections.map(c => c.id), dropKeys: [] };
+    case 'items': {
+      const whole = new Set(scope.picks.filter(p => p.itemId === p.rootId).map(p => p.rootId));
+      const all = sent.collections.filter(c => whole.has(c.id));
+      const partial = sent.collections.filter(c => !whole.has(c.id));
+      const adopted = adoptedFrom(partial);
+      return {
+        hashes: { ...adopted.hashes, ...nodeHashes(all), ...environmentHashes(envs) },
+        replacePrefixes: envs.map(e => envVarsPrefix(e.id)),
+        replaceRoots: all.map(c => c.id),
+        dropKeys: adopted.dropKeys,
+      };
+    }
     case 'item': {
       // Vira base só o que ficou igual dos dois lados: um conflito FORA do
       // item (ignorado por este envio) não pode passar por sincronizado.
-      const localRoot = findById(input.local.collections, scope.rootId);
-      const adopted = alignedBaseUpdate(
-        adoptedRemoteBase(localRoot ? [localRoot] : [], sent.collections, input.rebase?.base ?? input.base),
-        input.rebase?.links ?? {},
-        input.base
-      );
+      const adopted = adoptedFrom(sent.collections);
       return { hashes: adopted.hashes, replacePrefixes: [], replaceRoots: [], dropKeys: adopted.dropKeys };
     }
     case 'environment':

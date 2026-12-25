@@ -6,9 +6,11 @@ import {
   environmentFilePath,
   newestOf,
   pushCommitMessage,
+  pushedChanges,
   renamedStalePaths,
   rootIdOf,
   sanitizeFileName,
+  summarizeChanges,
 } from './pushPlan';
 
 const ws = 'Postman/Time';
@@ -146,5 +148,22 @@ describe('arquivos de uma renomeação', () => {
     expect(rootIdOf({ info: { _postman_id: 'P' } })).toBe('P');
     expect(rootIdOf({ name: 'sem id' })).toBeUndefined();
     expect(rootIdOf(null)).toBeUndefined();
+  });
+});
+
+describe('mensagem automática do commit', () => {
+  it('diz o que mudou, só com nomes, e resume o excesso', () => {
+    const changes = pushedChanges(
+      [
+        { id: '1', path: ['API', 'Login'], change: 'changed' },
+        { id: '1', path: ['API', 'Login'], change: 'moved' },
+        { id: '2', path: ['API', 'Check\nout'], change: 'new' },
+        { id: '3', path: ['Old'], change: 'deleted' },
+        { id: '4', path: ['API', 'Cart'], change: 'deleted' },
+      ],
+      ['Dev › baseUrl', 'Dev › token', 'Prod › url']
+    );
+    expect(summarizeChanges(changes)).toBe('Login changed, Check out added, Cart deleted, environment Dev changed, +1 more');
+    expect(summarizeChanges([])).toBe('');
   });
 });

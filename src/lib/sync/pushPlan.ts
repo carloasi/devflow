@@ -233,6 +233,47 @@ export function newestOf(group: string[], dateOf: (path: string) => string | und
   return best;
 }
 
+const CHANGE_VERB = { new: 'added', changed: 'changed', deleted: 'deleted', moved: 'moved', reordered: 'reordered' } as const;
+const CHANGES_SHOWN = 4;
+
+/** Uma mudança que sobe, pra mensagem do commit. */
+export interface PushedChange {
+  name: string;
+  change: keyof typeof CHANGE_VERB;
+}
+
+/**
+ * "Login changed, Checkout added, +3 more". Só nomes: a mensagem do commit fica
+ * em texto puro no GitHub, ao contrário do conteúdo dos arquivos.
+ */
+export function summarizeChanges(changes: PushedChange[]): string {
+  const shown = changes.slice(0, CHANGES_SHOWN).map(c => `${c.name.replace(/\s+/g, ' ').trim()} ${CHANGE_VERB[c.change]}`);
+  if (changes.length > CHANGES_SHOWN) shown.push(`+${changes.length - CHANGES_SHOWN} more`);
+  return shown.join(', ');
+}
+
+/**
+ * As mudanças daqui (os itens e as variáveis "Dev › baseUrl"), uma por item e uma
+ * por environment. Collection apagada fica de fora: a pessoa ainda pode mantê-la
+ * no GitHub, e a mensagem conta os arquivos que de fato saíram.
+ */
+export function pushedChanges(
+  items: { id: string; path: string[]; change: PushedChange['change']; rootId?: string }[],
+  envNames: string[]
+): PushedChange[] {
+  const seen = new Set<string>();
+  const once = (key: string) => !seen.has(key) && !!seen.add(key);
+  return [
+    ...items
+      .filter(i => once(i.id) && !(i.change === 'deleted' && i.path.length <= 1))
+      .map(i => ({ name: i.path[i.path.length - 1], change: i.change })),
+    ...envNames
+      .map(name => name.split(' › ')[0])
+      .filter(name => once(`env:${name}`))
+      .map(name => ({ name: `environment ${name}`, change: 'changed' as const })),
+  ];
+}
+
 /** Mensagem de commit do push de um workspace — em inglês, como o resto. */
 export function pushCommitMessage(workspaceName: string, plan: PushPlan, removed: number): string {
   const count = (kind: PlannedKind) => plan.files.filter((f) => f.kind === kind).length;

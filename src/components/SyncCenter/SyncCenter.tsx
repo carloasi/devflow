@@ -32,8 +32,10 @@ import {
   type SyncActionResult,
   type SyncActionScope,
   type SyncCenterTab,
+  SyncSetupError,
 } from '@/lib/sync/syncCenterStore'
 import { filterOverview, overviewCounts, type SyncItem, type SyncOverview } from '@/lib/sync/syncOverview'
+import { pushedChanges, summarizeChanges } from '@/lib/sync/pushPlan'
 import { TextDiffView } from '@/components/SyncDiff/TextDiffView'
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -80,7 +82,7 @@ interface Props {
    * Receber, enviar, os dois ou resolver — os handlers de push/pull de sempre.
    * `scope`: com a Central filtrada, o "Enviar" vale só para aquele item.
    */
-  runAction: (action: SyncAction, scope?: SyncActionScope, hint?: { outgoing?: boolean }) => Promise<SyncActionResult>
+  runAction: (action: SyncAction, scope?: SyncActionScope, hint?: { outgoing?: boolean; message?: string }) => Promise<SyncActionResult>
   /** Volta um item (ou uma variável) daqui à versão do GitHub — nada é enviado. */
   discard: (target: { itemId?: string; envName?: string; label: string }) => Promise<SyncActionResult>
   /** O workspace inteiro fica igual ao GitHub — nada é enviado. */
@@ -89,6 +91,8 @@ interface Props {
   openItem: (itemId: string) => void
   /** Para a ação em curso no próximo ponto seguro. */
   cancelAction?: () => void
+  /** Abre as configurações do GitHub Sync (senha, token, repositório). */
+  openSettings?: () => void
 }
 
 function timeAgo(iso: string, t: SyncDiffStrings, locale: string): string {
@@ -113,6 +117,39 @@ function localUserName(): string {
   }
 }
 
+/** A caixa de "Para enviar": o que vai no "Enviar selecionados". */
+interface Pick {
+  checked: boolean
+  /** Travada: vai junto com o que já foi marcado, ou não sobe sozinha. */
+  locked: boolean
+  label: string
+  title: string
+  toggle: () => void
+}
+
+function PickBox({ pick, busy, className = '' }: { pick: Pick; busy?: boolean; className?: string }) {
+  return (
+    <input
+      type="checkbox"
+      checked={pick.checked}
+      disabled={busy || pick.locked}
+      onChange={pick.toggle}
+      aria-label={pick.label}
+      title={pick.title}
+      className={`shrink-0 h-3.5 w-3.5 accent-[#2ea043] cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${className}`}
+    />
+  )
+}
+
+/** O item de cima leva este no envio: a collection dele, ou uma pasta acima. */
+function sentWith(parent: SyncItem, item: SyncItem): boolean {
+  if (parent.id === item.id || parent.rootId !== item.rootId || parent.kind !== 'folder') return false
+  if (parent.id === parent.rootId) return true
+  const above = parent.localPath ?? parent.path
+  const path = item.localPath ?? item.path
+  return above.length < path.length && above.every((name, i) => path[i] === name)
+}
+
 /**
  * Faixa no topo do item aberto na visão lado a lado: se ele VEM do GitHub
  * (receber), VAI pra lá (enviar) ou pede decisão (conflito) — e de quem é a
@@ -125,10 +162,13 @@ function DiffDirection({
   lastChangeOf,
   onAct,
   onUndo,
+  pick,
   busy,
 }: {
   tab: SyncCenterTab
   item: SyncItem
+  /** "Para enviar": a mesma seleção da lista. */
+  pick?: Pick
   lastChangeOf: Props['lastChangeOf']
   /** Receber, enviar ou resolver SÓ este item. */
   onAct?: () => void
@@ -197,6 +237,12 @@ function DiffDirection({
         {tab !== 'outgoing' && remoteAuthor && <span className="text-[11px] text-pm-text-secondary">{remoteAuthor}</span>}
         {tab === 'conflicts' && <span className="text-[11px] text-pm-text-secondary">{you}</span>}
       </div>
+      {pick && (
+        <label className="shrink-0 h-7 inline-flex items-center gap-1.5 text-[11.5px] text-pm-text-secondary cursor-pointer" title={pick.title}>
+          <PickBox pick={pick} busy={busy} />
+          {t.scPick}
+        </label>
+      )}
       {onUndo && (
         <button
           type="button"
@@ -385,10 +431,12 @@ function ItemRow({
   onReceive,
   onDiscard,
   onOpen,
+  pick,
   busy,
 }: {
   item: SyncItem
   tab: SyncCenterTab
+  pick?: Pick
   open: boolean
   onToggle: () => void
   onViewDiff: () => void
@@ -423,10 +471,12 @@ function ItemRow({
   const to = outgoing ? item.localPath : item.remotePath
   return (
     <div className={`group/item relative rounded-md ${open ? 'bg-pm-hover/40' : ''}`}>
+      <div className="flex items-center">
+      {pick && <PickBox pick={pick} busy={busy} className="ml-2" />}
       <button
         type="button"
         onClick={canExpand ? onToggle : undefined}
-        className={`w-full flex items-center gap-1.5 px-2 py-1 text-left rounded-md ${canExpand ? 'hover:bg-pm-hover cursor-pointer' : 'cursor-default'}`}
+        className={`flex-1 min-w-0 flex items-center gap-1.5 px-2 py-1 text-left rounded-md ${canExpand ? 'hover:bg-pm-hover cursor-pointer' : 'cursor-default'}`}
         title={item.path.join(' / ')}
       >
         {canExpand ? (
@@ -454,6 +504,7 @@ function ItemRow({
           </span>
         )}
       </button>
+      </div>
       {onSend && (
         <button
           type="button"
@@ -584,10 +635,12 @@ function EnvRow({
   open,
   onToggle,
   onDiscard,
+  pick,
   busy,
 }: {
   name: string
   note: string
+  pick?: Pick
   tab: SyncCenterTab
   value?: { local?: string; remote?: string }
   open: boolean
@@ -605,10 +658,12 @@ function EnvRow({
   const [envName, ...rest] = name.split(' › ')
   return (
     <div className={`rounded-md ${open ? 'bg-pm-hover/40' : ''}`}>
+      <div className="flex items-center">
+      {pick && <PickBox pick={pick} busy={busy} className="ml-2" />}
       <button
         type="button"
         onClick={canExpand ? onToggle : undefined}
-        className={`w-full flex items-center gap-1.5 px-2 py-1 text-left rounded-md ${canExpand ? 'hover:bg-pm-hover cursor-pointer' : 'cursor-default'}`}
+        className={`flex-1 min-w-0 flex items-center gap-1.5 px-2 py-1 text-left rounded-md ${canExpand ? 'hover:bg-pm-hover cursor-pointer' : 'cursor-default'}`}
         title={name}
       >
         {canExpand ? (
@@ -628,6 +683,7 @@ function EnvRow({
         </span>
         {note && <span className="shrink-0 text-[10.5px] text-amber-300/90">{note}</span>}
       </button>
+      </div>
       {open && canExpand && (
         <div className="flex flex-col gap-1.5 px-2 pb-2 pt-0.5 pl-6">
           {onDiscard && !confirming && (
@@ -677,8 +733,11 @@ function CollectionGroup({
   onReceive,
   onDiscard,
   onOpen,
+  pickOf,
   busy,
 }: {
+  /** Só em "Para enviar": a caixa de cada item. */
+  pickOf?: (item: SyncItem) => Pick
   group: { name: string; rootId?: string; items: SyncItem[] }
   tab: SyncCenterTab
   lastChangeOf: Props['lastChangeOf']
@@ -771,6 +830,7 @@ function CollectionGroup({
           key={item.id}
           item={item}
           tab={tab}
+          pick={pickOf?.(item)}
           open={openId === item.id}
           onToggle={() => setOpenId(openId === item.id ? null : item.id)}
           onViewDiff={() => onViewDiff(item.id)}
@@ -817,7 +877,7 @@ let escapeOverride: (() => boolean) | null = null
 // quem decide se pode (busy, canAll) é o corpo; o Dialog só repassa a tecla.
 let syncAllOverride: (() => void) | null = null
 
-function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, discard, discardAll, openItem, cancelAction, initialTab, filter, initialResult, onWideChange, dragHandle, maximize }: Props & {
+function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, discard, discardAll, openItem, cancelAction, openSettings, initialTab, filter, initialResult, onWideChange, dragHandle, maximize }: Props & {
   initialTab?: SyncCenterTab
   filter?: SyncCenterFilter
   /** A ação que terminou depois da revisão (a Central voltou com ela). */
@@ -832,6 +892,8 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
   const t = useSyncDiffStrings()
   const [overview, setOverview] = useState<SyncOverview | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // O erro se resolve nas configurações, e não tentando de novo.
+  const [errorInSettings, setErrorInSettings] = useState(false)
   const [loading, setLoading] = useState(false)
   const [openId, setOpenId] = useState<string | null>(null)
   const [running, setRunning] = useState<SyncAction | null>(null)
@@ -878,6 +940,7 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
     } catch (e) {
       if (seq !== readSeq.current) return
       setError((e as Error)?.message || t.scReadFailed)
+      setErrorInSettings(e instanceof SyncSetupError)
     } finally {
       if (seq === readSeq.current) setLoading(false)
     }
@@ -886,7 +949,10 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
   const cancelRead = () => {
     readSeq.current++
     setLoading(false)
-    if (!overview) setError(t.scLoadCancelled)
+    if (!overview) {
+      setError(t.scLoadCancelled)
+      setErrorInSettings(false)
+    }
   }
 
   useEffect(() => {
@@ -982,11 +1048,68 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
   const scope: SyncActionScope | undefined = filter?.rootId || filter?.environmentName
     ? { rootId: filter.rootId, itemId: filter.itemId, environmentName: filter.environmentName, label: filter.label }
     : undefined
+  // Os marcados em "Para enviar" (id do item, ou "env:nome"). Quem sumiu da
+  // lista ao atualizar deixa de contar, sem ficar marcado escondido.
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
+  const [message, setMessage] = useState('')
+  const sendable = shown?.outgoing ?? []
+  const pickedItems = sendable.filter(i => picked.has(i.id) && i.rootId && i.change !== 'deleted')
+  const impliedBy = (item: SyncItem) => pickedItems.some(p => sentWith(p, item))
+  const sendableEnvs = shown ? [...new Set([...shown.envOutgoing, ...shown.envKeptMine].map(name => name.split(' › ')[0]))] : []
+  const pickedEnvs = sendableEnvs.filter(name => picked.has(`env:${name}`))
+  const goingItems = sendable.filter(i => pickedItems.includes(i) || impliedBy(i))
+  const pickedCount = goingItems.length + pickedEnvs.length
+  const togglePick = (key: string) =>
+    setPicked(prev => {
+      const next = new Set(prev)
+      if (!next.delete(key)) next.add(key)
+      return next
+    })
+  const pickOf = (item: SyncItem): Pick => {
+    const implied = impliedBy(item)
+    const alone = !!item.rootId && item.change !== 'deleted'
+    const name = item.path[item.path.length - 1]
+    return {
+      checked: implied || pickedItems.includes(item),
+      locked: implied || !alone,
+      label: t.scPickItem(name),
+      title: implied ? t.scPickImplied : item.change === 'deleted' ? t.scPickDeleted : t.scPickItem(name),
+      toggle: () => togglePick(item.id),
+    }
+  }
+  // Uma caixa por environment: a das outras variáveis dele só acompanha.
+  const pickOfEnv = (row: string, index: number): Pick => {
+    const name = row.split(' › ')[0]
+    return {
+      checked: pickedEnvs.includes(name),
+      locked: envNames.findIndex(e => e.name.split(' › ')[0] === name) !== index,
+      label: t.scPickItem(name),
+      title: t.scPickEnv,
+      toggle: () => togglePick(`env:${name}`),
+    }
+  }
+  const pickScope: SyncActionScope | undefined =
+    pickedCount > 0
+      ? {
+          // Também os que vão junto: `sentWith` vê nomes, e o que está marcado na tela tem que ir.
+          picks: goingItems.filter(i => i.rootId && i.change !== 'deleted').map(i => ({ rootId: i.rootId!, itemId: i.id })),
+          environmentNames: pickedEnvs,
+        }
+      : undefined
+  // A mensagem que o commit leva se a pessoa não escrever outra (a mesma conta do push).
+  const autoMessage = shown
+    ? summarizeChanges(
+        pickScope
+          ? pushedChanges(goingItems, pickedEnvs)
+          : pushedChanges(shown.outgoing, [...shown.envOutgoing, ...shown.envKeptMine])
+      )
+    : ''
   // O que vai subir, contado ANTES da ação — pra faixa dizer o que foi
   // enviado, e não só "pushed to GitHub".
   const sendSummary = (action: SyncAction, explicitScope?: SyncActionScope): string | null => {
     if (action !== 'send' && action !== 'all') return null
     if (explicitScope?.label) return t.scSentItem(explicitScope.label)
+    if (explicitScope?.picks) return t.scSentSummary(goingItems.length, pickedEnvs.length)
     const source = action === 'send' && scope ? shown : overview
     if (!source) return null
     const items = source.outgoing.length
@@ -1006,6 +1129,7 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
       const actionScope = action === 'send' ? explicitScope ?? scope : action === 'receive' ? explicitScope : undefined
       const result = await runAction(action, actionScope, {
         outgoing: !!total && total.outgoing > 0,
+        message,
       })
       // Parou num conflito: a tela de revisão assume.
       if (result.result === 'review') {
@@ -1030,6 +1154,10 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
           ? { ...result, messages: [{ type: 'success', message: summary }, ...result.messages] }
           : result
       )
+      if (pushed && action !== 'receive') {
+        setPicked(new Set())
+        setMessage('')
+      }
       // Volta pra aba que ainda tem algo (ou pro "tudo sincronizado"), em vez
       // de ficar na que acabou de esvaziar.
       if (result.result === 'done') setTab(null)
@@ -1105,7 +1233,8 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
   // velha de `run` (mesma pendência pra sincronizar, mas depois de trocar de
   // aba ou filtro) até um dos dois mudar de novo.
   useEffect(() => {
-    syncAllOverride = !busy && canAll ? () => void run('all') : null
+    // Com itens marcados, o atalho envia só eles: "tudo" levaria o que ficou de fora.
+    syncAllOverride = busy ? null : pickScope ? () => void run('send', pickScope) : canAll ? () => void run('all') : null
   })
   useEffect(() => () => {
     syncAllOverride = null
@@ -1117,6 +1246,11 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
         ...shown.markers.removed.map(name => ({ name, kind: 'deleted' })),
       ]
     : []
+  const settingsButton = errorInSettings && openSettings && (
+    <button type="button" onClick={openSettings} className="shrink-0 h-6 px-2 rounded-md text-[11.5px] font-semibold text-white bg-[#007acc] hover:bg-[#1a8ad4] cursor-pointer">
+      {t.scOpenSettings}
+    </button>
+  )
   const empty = { incoming: t.scEmptyIncoming, outgoing: t.scEmptyOutgoing, conflicts: t.scEmptyConflicts }[activeTab]
   // Nada a receber, enviar nem decidir (e, sem filtro, nenhum arquivo novo lá):
   // a tela diz isso com todas as letras, em vez de três abas vazias.
@@ -1324,6 +1458,7 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
           {error && (
             <div role="alert" className="shrink-0 flex items-center gap-3 px-4 py-1.5 border-b border-pm-border bg-rose-500/10 text-[11.5px] text-rose-200">
               <span className="min-w-0 flex-1">{error}</span>
+              {settingsButton}
               <button type="button" onClick={() => void refresh()} disabled={busy} className="shrink-0 text-[#9fd3f7] hover:underline disabled:opacity-40 cursor-pointer">
                 {t.scTryAgain}
               </button>
@@ -1377,6 +1512,7 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
                   // Desfazer a mudança daqui (inclusive trazer de volta um
                   // item apagado) — a mesma ação do "Descartar" da lista.
                   onUndo={activeTab === 'outgoing' ? () => setUndoItem(full) : undefined}
+                  pick={activeTab === 'outgoing' ? pickOf(full) : undefined}
                   busy={busy}
                 />
               )
@@ -1397,6 +1533,7 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
         ) : error ? (
           <div className="flex items-center gap-3">
             <p className={`text-[12px] ${error === t.scLoadCancelled ? 'text-pm-text-muted' : 'text-rose-300'}`}>{error}</p>
+            {settingsButton}
             <button
               type="button"
               onClick={() => void refresh()}
@@ -1474,6 +1611,7 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
                 onReceive={activeTab !== 'outgoing' ? scopeReceive => void run('receive', scopeReceive) : undefined}
                 onDiscard={activeTab === 'outgoing' ? target => discardTarget(target) : undefined}
                 onOpen={openItem}
+                pickOf={activeTab === 'outgoing' ? pickOf : undefined}
                 busy={busy}
               />
             ))}
@@ -1494,11 +1632,12 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
             {envNames.length > 0 && (
               <div className="flex flex-col gap-0.5">
                 <div className="px-2 pt-1 text-[11px] font-semibold text-pm-text-secondary">{t.rcEnvironments}</div>
-                {envNames.map(({ name, note }) => (
+                {envNames.map(({ name, note }, index) => (
                   <EnvRow
                     key={`${name}|${note}`}
                     name={name}
                     note={note}
+                    pick={activeTab === 'outgoing' ? pickOfEnv(name, index) : undefined}
                     tab={activeTab}
                     value={shown.envValues?.[name]}
                     open={openId === `env:${name}`}
@@ -1517,7 +1656,20 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
       </div>
       )}
 
-      <div className="shrink-0 flex items-center gap-2 px-4 py-2.5 border-t border-pm-border">
+      {activeTab === 'outgoing' && canSend && (
+        <label className="shrink-0 flex items-center gap-2 px-4 pt-2.5 border-t border-pm-border text-[11px] text-pm-text-muted" title={t.scCommitMessageHint}>
+          <span className="shrink-0">{t.scCommitMessage}</span>
+          <input
+            value={message}
+            onChange={e => setMessage(e.target.value)}
+            disabled={busy}
+            placeholder={autoMessage}
+            maxLength={200}
+            className="min-w-0 flex-1 h-7 px-2 rounded-md border border-pm-border bg-pm-hover text-[11.5px] text-pm-text outline-none focus:border-[#007acc] disabled:opacity-60"
+          />
+        </label>
+      )}
+      <div className={`shrink-0 flex items-center gap-2 px-4 py-2.5 border-pm-border ${activeTab === 'outgoing' && canSend ? '' : 'border-t'}`}>
         <span className="min-w-0 flex-1 truncate text-[10.5px] text-pm-text-muted">
           {cancelling ? t.scCancelling : running ? t.scRunning : scope ? t.scScopedHint : t.scSyncAllHint}
         </span>
@@ -1569,15 +1721,25 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
           <ArrowDown size={12} className={SYNC_TONE.incoming} />
           {t.scReceiveOnly}
         </button>
+        {pickScope && (
+          <button
+            type="button"
+            onClick={() => setPicked(new Set())}
+            disabled={busy}
+            className="h-7 px-2 rounded-md text-xs text-pm-text-muted hover:text-pm-text hover:bg-pm-hover disabled:opacity-40 cursor-pointer"
+          >
+            {t.scClearPicks}
+          </button>
+        )}
         <button
           type="button"
-          onClick={() => void run('send')}
+          onClick={() => void run('send', pickScope)}
           disabled={busy || !canSend}
           title={t.scOutgoingHint}
           className="h-7 px-2.5 inline-flex items-center gap-1 rounded-md text-xs font-medium border border-pm-border text-pm-text-secondary hover:bg-pm-hover disabled:opacity-40 transition-colors cursor-pointer"
         >
           <ArrowUp size={12} className={SYNC_TONE.outgoing} />
-          {scope && filter?.label ? t.scSendOnlyScoped(filter.label) : t.scSendOnly}
+          {pickScope ? t.scSendPicked(pickedCount) : scope && filter?.label ? t.scSendOnlyScoped(filter.label) : t.scSendOnly}
         </button>
         <button
           type="button"

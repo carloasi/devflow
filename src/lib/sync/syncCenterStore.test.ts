@@ -92,3 +92,15 @@ describe('cancelar a ação da Central', () => {
     });
   });
 });
+
+it('a mesma mensagem reportada duas vezes é uma linha só, com o botão', () => {
+  const capture = captureSyncStatus();
+  const action = { label: 'Open settings', run: () => undefined };
+  reportSyncStatus('error', 'token');
+  reportSyncStatus('error', 'token', action);
+  reportSyncStatus('error', 'outra');
+  expect(capture.stop()).toEqual([
+    { type: 'error', message: 'token', action },
+    { type: 'error', message: 'outra' },
+  ]);
+});

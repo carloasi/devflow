@@ -184,6 +184,7 @@ function waitForSyncTurn(what: string): Promise<string | null> {
   });
 }
 import { baseAfterPush, preparePush, type PushReport, type PushRequest, type PushScope } from '@/lib/sync/pushPipeline';
+import { summarizeChanges } from '@/lib/sync/pushPlan';
 import { sameContent } from '@/lib/canonicalCompare';
 import { exampleNameFor } from '@/lib/exampleName';
 import { withLocalOnlyValues } from '@/lib/sync/pulledEnvironments';
@@ -191,7 +192,7 @@ import { buildSyncOverview, namePathTo, withContentPreviews, type SyncOverview }
 import { discardEnvironmentChange, discardEverything, discardLocalChange } from '@/lib/sync/discardChange';
 import { GitHubRateLimitError, requestTiming } from '@/lib/sync/githubStorage';
 import { collectionStillIncoming, environmentsSeenAfterDiscard, envPendingAfterDiscard, pendingAfterDiscard, baseIsFromRemote, pendingIdsToKeepLocal, pendingSinceBase, pushVoidsUndo, remoteRenameFailure, undoDecision } from '@/lib/sync/workspaceSyncState';
-import { asCancelled, SyncCancelledError, isSyncCancelRequested, requestSyncCancel, resetSyncCancel, SYNC_CANCELLED_MESSAGE, throwIfSyncCancelled, captureSyncStatus, withoutActions, markResumeAfterReview, openSyncCenter, reportSyncStatus, setKnownConflicts, setSyncCenterBusy, takeResumeAfterReview, type SyncAction, type SyncActionResult, type SyncActionScope, type SyncCenterTab } from '@/lib/sync/syncCenterStore';
+import { asCancelled, SyncCancelledError, isSyncCancelRequested, requestSyncCancel, resetSyncCancel, SYNC_CANCELLED_MESSAGE, throwIfSyncCancelled, captureSyncStatus, withoutActions, markResumeAfterReview, openSyncCenter, reportSyncStatus, setKnownConflicts, setSyncCenterBusy, SyncSetupError, takeResumeAfterReview, type SyncAction, type SyncActionResult, type SyncActionScope, type SyncCenterTab } from '@/lib/sync/syncCenterStore';
 import { SyncCenter } from '@/components/SyncCenter/SyncCenter';
 import { isInSubtree, movedAcrossCollections, withSubtreeFrom } from '@/lib/sync/subtreePush';
 import { adoptedRemoteEnvBase, ENV_BASE_PREFIX, environmentHashes, envBaseWithNewIds, envVarsPrefix, rebaseEnvironments, remoteEnvIdAdoption, withNamesAndDisabled } from '@/lib/sync/envMerge';
@@ -1229,6 +1230,17 @@ export default function AppLayout() {
   const saveTabsListRef = useRef<((tabs: Tab[]) => Promise<unknown>) | null>(null);
   // "Receber só este" da Central (handleReceiveItem, declarado mais abaixo).
   const receiveItemRef = useRef<((itemId: string, label: string) => Promise<void>) | null>(null);
+  // O botão dos erros que se resolvem nas configurações do GitHub Sync.
+  const settingsAction = useCallback(
+    (needed: boolean) =>
+      needed ? { label: syncDiffStrings(getLanguage()).scOpenSettings, run: () => githubSyncRef.current?.openSettings() } : undefined,
+    []
+  );
+  // As ações da Central (runSyncAction, declarado mais abaixo) — o importar as usa.
+  const runSyncActionRef = useRef<((action: SyncAction) => Promise<SyncActionResult>) | null>(null);
+  // A mensagem de commit escrita na Central: vale até o envio terminar, também
+  // quando ele só continua depois da revisão.
+  const commitMessageRef = useRef<{ workspace: string; message: string } | null>(null);
   // O push, num fluxo só (runPush, declarado mais abaixo).
   const runPushRef = useRef<((request: PushRequest) => Promise<'pushed' | 'review' | 'nothing' | 'failed'>) | null>(null);
   // Push parado pelo limite de requisições da HORA (espera longa demais pra
@@ -1845,8 +1857,11 @@ const handleCreateWorkspace = useCallback(async (workspace: WorkspaceInfo) => {
         suppressEnvPendingMarkRef.current = true;
     collectionsRef.current = [];
     environmentsRef.current = [];
+    // Os marcadores do workspace anterior entravam no novo.
+    markersRef.current = [];
     setCollections([]);
     setEnvironments([]);
+    setMarkers([]);
     setSelectedEnvId(null);
   } catch (err) {
     console.error(`Erro ao criar o workspace "${workspace.path}":`, err);
@@ -1872,6 +1887,15 @@ const handleImportWorkspaceFromGitHub = useCallback(async (name: string) => {
     }
     // As duas avisam o erro por conta própria e não lançam.
     if (selectedWorkspaceRef.current !== (created?.path ?? name)) throw new Error(`"${name}" was not opened.`);
+    // Com dados aqui, só abre: receber é decisão da pessoa.
+    if (collectionsRef.current.length > 0 || environmentsRef.current.length > 0) return false;
+    // Um tick: os efeitos da troca de workspace rodam antes de chegar outra árvore.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const received = await runSyncActionRef.current?.('receive');
+    const failure = received?.messages.find(m => m.type === 'error');
+    if (failure) throw new Error(syncDiffStrings(getLanguage()).wsImportEmpty(name, failure.message));
+    // Revisão aberta, ou nada lá pra trazer: o workspace só está aberto.
+    return received?.result === 'done' && collectionsRef.current.length + environmentsRef.current.length > 0;
   } catch (err) {
     console.error(`Erro ao importar o workspace "${name}" do GitHub:`, err);
     throw err;
@@ -4848,7 +4872,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     const remote = await githubSyncRef.current?.fetchWorkspace(workspaceName, undefined, undefined, { peek: true });
     if (!remote) return null;
     // failedReason só vem quando a senha não abre os arquivos: "tente de novo" não ajuda.
-    if (remote.failedPaths.length > 0) throw new Error(remote.failedReason ? syncText.scWrongPassphrase : syncText.scReadFailed);
+    if (remote.failedPaths.length > 0) throw remote.failedReason ? new SyncSetupError(syncText.scWrongPassphrase) : new Error(syncText.scReadFailed);
     const remoteTree = backfillExampleRequests(importData(remote.collections).collections ?? []);
     // Base de outro GitHub: a prévia mostra o que o push faria (sem gravar nada).
     const sameRemote = await isBaseFromRemote(workspaceName, remote);
@@ -5242,7 +5266,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
           .map(p => p.split('/').pop())
           .join(', ')}. ${remote.failedReason ?? 'Try again.'}`;
         toast.error('Pull cancelled — nothing was changed here', { description });
-        reportSyncStatus('error', `Pull cancelled — nothing was changed here. ${description}`);
+        reportSyncStatus('error', `Pull cancelled — nothing was changed here. ${description}`, settingsAction(!!remote.failedReason));
         return;
       }
 
@@ -5367,7 +5391,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       }
     } catch (e) {
       toast.error('Could not read GitHub', { description: (e as Error)?.message ?? String(e) });
-      reportSyncStatus('error', `Could not read GitHub: ${(e as Error)?.message ?? String(e)}`);
+      reportSyncStatus('error', `Could not read GitHub: ${(e as Error)?.message ?? String(e)}`, settingsAction(e instanceof SyncSetupError));
     } finally {
       pullingCollectionRef.current = false;
       releaseSyncLock(lock);
@@ -5401,9 +5425,11 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     // O que a Central contou em "Para enviar" (o merge de teste). A pendência
     // marcada nem sempre o acompanha — e "Sincronizar tudo" pulava o envio
     // com a Central mostrando ↑N.
-    hint: { outgoing?: boolean } = {}
+    hint: { outgoing?: boolean; message?: string } = {}
   ): Promise<SyncActionResult> => {
     const workspace = selectedWorkspaceRef.current;
+    const message = hint.message?.trim();
+    commitMessageRef.current = message ? { workspace, message } : null;
     reviewRequestedRef.current = false;
     resetSyncCancel();
     const capture = captureSyncStatus();
@@ -5438,7 +5464,14 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
           ? findNodeById(collectionsRef.current, targetId)
           : undefined;
         const receiveFailed = action === 'all' && capture.peek().some(m => m.type === 'error');
-        if (receiveFailed) {
+        const pickedEnvs = (scope.environmentNames ?? []).map(name => environmentsRef.current.find(e => e.name === name));
+        if (action === 'send' && scope.picks) {
+          if (pickedEnvs.every(e => !!e)) {
+            await runPushRef.current?.({ workspace, scope: { kind: 'items', picks: scope.picks, envIds: pickedEnvs.map(e => e.id) }, mode: 'normal' });
+          } else {
+            reportSyncStatus('error', 'A selected environment no longer exists here — nothing was sent.');
+          }
+        } else if (receiveFailed) {
           // O pedido era "receber e enviar", e o receber já falhou: pára aqui
           // em vez de enviar por cima de um GitHub que não deu pra ler.
           reportSyncStatus('info', 'Nothing was sent, because receiving from GitHub failed.');
@@ -5465,6 +5498,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       setSyncCenterBusy(false);
     }
     const messages = capture.stop();
+    if (!review) commitMessageRef.current = null;
     // Cancelada: o que terminou antes fica nas mensagens; o resto vira um
     // aviso só (e não "falhou").
     if (isSyncCancelRequested()) {
@@ -5478,6 +5512,9 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       ...(review && reviewedOnReceive && action === 'all' ? { continueSend: true } : {}),
     };
   }, [handlePullWorkspaceWithReview, handlePushEnvironmentOnly, syncText]);
+  useEffect(() => {
+    runSyncActionRef.current = runSyncAction;
+  }, [runSyncAction]);
 
   // "Cancelar" da Central: para no próximo ponto seguro (ver syncCenterStore).
   const handleSyncCancel = useCallback(() => requestSyncCancel(), []);
@@ -5876,6 +5913,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       markResumeAfterReview({ ...resume, messages: withoutActions(messages), continueSend });
       return;
     }
+    commitMessageRef.current = null;
     openSyncCenter({
       tab: resume.tab,
       filter: resume.filter,
@@ -5990,15 +6028,15 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
   // que é seu fica; conflito dentro do item abre a revisão só dele.
   const receiveItemLocked = useCallback(async (itemId: string, label: string) => {
     const workspace = selectedWorkspaceRef.current;
-    const fail = (title: string, description?: string) => {
+    const fail = (title: string, description?: string, setup = false) => {
       toast.error(title, description ? { description } : undefined);
-      reportSyncStatus('error', description ? `${title}: ${description}` : title);
+      reportSyncStatus('error', description ? `${title}: ${description}` : title, settingsAction(setup));
     };
     let remote;
     try {
       remote = await githubSyncRef.current?.fetchWorkspace(workspace, undefined, `Checking "${label}" on GitHub...`);
     } catch (e) {
-      fail('Could not read GitHub', (e as Error)?.message ?? String(e));
+      fail('Could not read GitHub', (e as Error)?.message ?? String(e), e instanceof SyncSetupError);
       return;
     }
     if (!remote) {
@@ -6006,7 +6044,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       return;
     }
     if (remote.failedPaths.length > 0) {
-      fail('Nothing was received', `${remote.failedPaths.length} file(s) could not be read from GitHub. ${remote.failedReason ?? 'Try again.'}`);
+      fail('Nothing was received', `${remote.failedPaths.length} file(s) could not be read from GitHub. ${remote.failedReason ?? 'Try again.'}`, !!remote.failedReason);
       return;
     }
     throwIfSyncCancelled();
@@ -6154,8 +6192,8 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
   const runPush = useCallback(async (request: PushRequest): Promise<'pushed' | 'review' | 'nothing' | 'failed'> => {
     const gh = githubSyncRef.current;
     const { workspace, scope } = request;
-    const fail = (message: string) => {
-      gh?.report('error', message);
+    const fail = (message: string, setup = false) => {
+      gh?.report('error', message, setup);
       reportSyncStatus('error', message);
     };
     if (!gh) {
@@ -6167,7 +6205,9 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
         ? environmentsRef.current.find(e => e.id === scope.envId)?.name ?? workspace
         : scope.kind === 'workspace'
           ? workspace
-          : findNodeById(collectionsRef.current, scope.kind === 'item' ? scope.itemId : scope.rootId)?.name ?? workspace;
+          : scope.kind === 'items'
+            ? `${scope.picks.length + scope.envIds.length} selected item(s)`
+            : findNodeById(collectionsRef.current, scope.kind === 'item' ? scope.itemId : scope.rootId)?.name ?? workspace;
 
     // Um sync por vez (lib/sync/syncLock): o push inteiro — leitura, mescla,
     // gravação — sem um pull aplicando outra árvore no meio.
@@ -6182,6 +6222,8 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       return 'failed';
     }
     const mode = request.mode;
+    const written = commitMessageRef.current?.workspace === workspace ? commitMessageRef.current.message : undefined;
+    const message = request.message ?? written;
     try {
       for (let attempt = 0; attempt < 3; attempt++) {
         throwIfSyncCancelled();
@@ -6193,7 +6235,8 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
           fail(
             `Could not read ${remote.failedPaths.length} file(s) from GitHub (${remote.failedPaths
               .map(p => p.split('/').pop())
-              .join(', ')}). Nothing was pushed. ${remote.failedReason ?? 'Try again.'}`
+              .join(', ')}). Nothing was pushed. ${remote.failedReason ?? 'Try again.'}`,
+            !!remote.failedReason
           );
           return 'failed';
         }
@@ -6234,6 +6277,17 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
 
         // 3. Conflito no alcance: a revisão, e o envio continua ao aplicá-la.
         if (prepared.status === 'review') {
+          // Marcados na Central: o conflito tem aba própria lá, e a revisão é
+          // de uma collection (ou do workspace), não de uma seleção.
+          if (scope.kind === 'items') {
+            const names = prepared.conflicts.map(id => findNodeById(local.collections, id)?.name ?? id);
+            fail(
+              names.length > 0
+                ? `Changed both here and on GitHub: ${names.slice(0, 5).join(', ')}. Nothing was sent — resolve it in the Conflicts tab, or leave it out of the selection.`
+                : 'A selected collection was deleted on GitHub. Nothing was sent — receive from GitHub first.'
+            );
+            return 'failed';
+          }
           // O reenvio automático (limite do GitHub) roda com outro workspace
           // aberto, e a revisão de uma collection só existe pro aberto. Enviar o
           // workspace inteiro no lugar mandaria o que ninguém pediu.
@@ -6291,7 +6345,8 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
           allLocal: sentLocal,
           force: mode === 'force',
           label,
-          message: pushMessageFor(workspace, scope, label),
+          message: message ?? (prepared.report.changes.length > 0 ? undefined : pushMessageFor(workspace, scope, label)),
+          changes: summarizeChanges(prepared.report.changes),
           // A gravação é parte deste push: segue com a trava dele.
           lockToken: lock,
         });
@@ -6351,7 +6406,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
         const when = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         retries.set(retryKey, setTimeout(() => {
           retries.delete(retryKey);
-          void runPushRef.current?.({ workspace: request.workspace, scope: request.scope, mode: request.mode });
+          void runPushRef.current?.({ workspace: request.workspace, scope: request.scope, mode: request.mode, message });
         }, at.getTime() - Date.now()));
         const cancel = () => {
           clearTimeout(retries.get(retryKey));
@@ -6368,7 +6423,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
         });
         return 'failed';
       }
-      fail(`Push failed: ${(e as Error)?.message ?? String(e)}`);
+      fail(`Push failed: ${(e as Error)?.message ?? String(e)}`, e instanceof SyncSetupError);
       return 'failed';
     } finally {
       releaseSyncLock(ownLock);
@@ -6415,6 +6470,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
   function pushMessageFor(workspace: string, scope: PushScope, label: string): string | undefined {
     switch (scope.kind) {
       case 'workspace':
+      case 'items':
         return undefined; // a do plano (quantas collections/environments, o que saiu)
       case 'collection':
         return `sync(${workspace}): collection "${label}"`;
@@ -6484,6 +6540,17 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
         // Arquivos apagados aqui que a pessoa manteve no GitHub: a exclusão
         // continua esperando um push.
         if (keptStale || deletedMeanwhile) markFullPushRequired(workspace);
+        break;
+      }
+      case 'items': {
+        for (const root of sent.collections) {
+          if (differs([root]).length > 0) markCollectionsPendingPush(workspace, [root.id]);
+          else clearCollectionsPendingPush(workspace, [root.id]);
+        }
+        for (const env of sent.environments) {
+          markEnvironmentSynced(env.id);
+          if (!envDiffers(env)) clearEnvironmentsPendingPush(workspace, [env.id]);
+        }
         break;
       }
       case 'collection':
@@ -8583,6 +8650,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
   lastChangeOf={handleSyncCenterLastChange}
   runAction={runSyncAction}
   cancelAction={handleSyncCancel}
+  openSettings={() => githubSyncRef.current?.openSettings()}
 />
 
 <SyncDiffDialog
@@ -8616,6 +8684,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
     setDiffConflictsOnly(false)
     setDiffEnvKeepMine(null)
     setDiffOpen(false)
+    commitMessageRef.current = null
     // Revisão aberta pela Central e fechada sem aplicar: volta pra Central,
     // com o que já tinha sido dito antes dela (o receber que parou no conflito).
     const resume = takeResumeAfterReview()

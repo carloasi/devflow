@@ -6,10 +6,13 @@ import { saveSecret, getSecret, deleteSecret } from '@/lib/secureStorage'
 import { AlertTriangle, ArrowDown, ArrowUp, Check, FolderGit2 } from "lucide-react";
 import { getLanguage } from "@/lib/i18n/language";
 import { syncDiffStrings, useSyncDiffStrings } from "@/lib/i18n/syncDiffStrings";
-import { isCapturingSyncStatus, openSyncCenter, reportSyncStatus, setRemoteBehind, useKnownConflicts } from "@/lib/sync/syncCenterStore";
+import { newTokenUrl, parseRepoUrl } from "@/lib/sync/repoUrl";
+import { closeSyncCenter, isCapturingSyncStatus, openSyncCenter, reportSyncStatus, setRemoteBehind, SyncSetupError, useKnownConflicts } from "@/lib/sync/syncCenterStore";
 import { storeGet, storeSet } from "@/lib/tauriStore";
 import { clickLandsInside } from "@/lib/clickOutside";
 import { toast } from "sonner";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { withoutSessionTokens } from "@/lib/jwt";
 import { RemoteChangeToast, type RemoteCommitInfo } from "@/components/SyncDiff/RemoteChangeToast";
 import type { RemoteChangePreview } from "@/lib/sync/remoteChangeAlert";
@@ -148,7 +151,10 @@ export interface GitHubSyncHandle {
    */
   commitPush: (input: CommitPushInput) => Promise<CommitPushResult>;
   /** Mensagem no painel de sync (e na Central, quando ela capturou). */
-  report: (type: "success" | "error" | "info", message: string) => void;
+  // `setup`: o erro se resolve nas configurações (oferece abri-las).
+  report: (type: "success" | "error" | "info", message: string, setup?: boolean) => void;
+  /** Abre este painel (a Central sai da frente). */
+  openSettings: () => void;
   // Traz o remoto decriptado SEM aplicar nada. É o que permite comparar
   // antes de sobrescrever (etapas 4-6).
   // `statusLabel` acende a pílula de operação pontual enquanto baixa. É
@@ -221,7 +227,8 @@ interface GitHubSyncProps {
   workspace: string; // path local do workspace (ex: "MeuWorkspace"), dono é o AppLayout
   currentCollections: any;
   currentEnvironments: any;
-  onImportWorkspace: (name: string) => void | Promise<void>;
+  // Abre (ou cria) o workspace; `true` = era vazio aqui e os dados já vieram do GitHub.
+  onImportWorkspace: (name: string) => Promise<boolean>;
   onSyncStatusChange?: (isSynced: boolean) => void; // ✅ novo
   // Pull "todos os workspaces": pra cada workspace remoto encontrado em
   // Postman/*, o GitHubSync baixa os arquivos e entrega aqui já
@@ -280,8 +287,10 @@ export interface CommitPushInput {
   allLocal?: { collections: CollectionItem[]; environments: Environment[] };
   /** "Sobrescrever o GitHub com o meu": sem checagem de versão. */
   force?: boolean;
-  /** Mensagem do commit (sem ela, a do push do workspace). */
+  /** Mensagem do commit escrita pela pessoa: vai como está. */
   message?: string;
+  /** O que mudou, pra mensagem automática (sem ele, só as quantidades). */
+  changes?: string;
   /** Nome no aviso "Sending ...". */
   label?: string;
   /** Trava do push que chama (runPush): a gravação é parte dele (lib/sync/syncLock). */
@@ -315,6 +324,13 @@ function rateLimitText(info: RateLimitInfo): string {
     : null;
   return `${info.remaining.toLocaleString()} of ${info.limit.toLocaleString()} GitHub requests left${resetAt ? ` · resets at ${resetAt}` : ""}`;
 }
+
+const trimmedConfig = (c: GitHubConfig): GitHubConfig => ({
+  token: c.token.trim(),
+  owner: c.owner.trim(),
+  repo: c.repo.trim(),
+  branch: c.branch.trim(),
+});
 
 const SETUP_CHECK_LABELS: Record<SyncCheck["id"], string> = {
   token: "Token",
@@ -890,6 +906,8 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
     [config, passphrase]
   );
 
+  // A pessoa salvou algo da configuração: conferir assim que o cliente novo existir.
+  const checkAfterSaveRef = useRef(false);
   // O que foi digitado no campo da senha e ainda não foi gravado (null = nada).
   const passphraseDraftRef = useRef<string | null>(null);
 
@@ -909,24 +927,29 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
     setPassphrase(trimmed);
   }, []);
 
-  const AUTH_ERROR_MESSAGE = "Your GitHub token is invalid or has expired. Update it in GitHub Sync settings to keep syncing.";
+  const openSettings = () => {
+    closeSyncCenter();
+    setIsOpen(true);
+  };
+  const settingsAction = () => ({ label: syncDiffStrings(getLanguage()).scOpenSettings, run: openSettings });
 
-  const showStatus = (type: SyncStatus["type"], message: string) => {
+  const showStatus = (type: SyncStatus["type"], message: string, setup = false) => {
     const isAuth = type === "error" && /HTTP 401\b/.test(message);
+    const needsSettings = isAuth || (type === "error" && setup);
     // As mensagens vinham com ✓/✗/⚠ escritos à mão, cada uma de um jeito (e
     // muitas sem nenhum). O ícone agora sai do TIPO, no quadro de status —
     // aqui só se tira o que tiver sido escrito no texto.
-    const finalMessage = (isAuth ? AUTH_ERROR_MESSAGE : message).replace(/^\s*(✓|✗|⚠️?|❌)\s*/u, "");
+    const finalMessage = (isAuth ? syncDiffStrings(getLanguage()).scTokenInvalid : message).replace(/^\s*(✓|✗|⚠️?|❌)\s*/u, "");
 
     const shown: SyncStatus = { type, message: finalMessage };
     setStatus(shown);
     // A Central de Sincronização dispara push e pull com este painel
     // fechado: o que ele diria aqui volta no resultado da ação dela.
-    if (type) reportSyncStatus(type, finalMessage);
+    if (type) reportSyncStatus(type, finalMessage, needsSettings ? settingsAction() : undefined);
     // Fora da Central e com este painel fechado (a revisão que reenvia
     // depois da mescla, uma chamada de fora), o erro só existiria aqui —
     // invisível. Vira toast. Na Central ele já aparece na faixa dela.
-    if (type === "error" && !isAuth && !isOpenRef.current && !isCapturingSyncStatus()) {
+    if (type === "error" && !needsSettings && !isOpenRef.current && !isCapturingSyncStatus()) {
       toast.error(finalMessage, {
         duration: 10000,
         action: { label: "Open Sync", onClick: () => openSyncCenter() },
@@ -943,14 +966,10 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
     // Push silencioso (Ctrl+S) roda com o popover de sync fechado — sem
     // isso, um token expirado falhava em silêncio (só um erro no console).
     // O toast garante que o usuário veja o aviso mesmo sem abrir o painel.
-    if (isAuth) {
-      toast.error(AUTH_ERROR_MESSAGE, {
-        duration: 10000,
-        action: {
-          label: "Open settings",
-          onClick: () => setIsOpen(true),
-        },
-      });
+    // Na Central, o botão já vem na faixa dela.
+    if (needsSettings && !isCapturingSyncStatus()) {
+      const { label, run } = settingsAction();
+      toast.error(finalMessage, { duration: 10000, action: { label, onClick: run } });
     }
   };
 
@@ -967,7 +986,7 @@ const PASSPHRASE_MISSING_MESSAGE = "Set a sync passphrase in GitHub Sync setting
 const requirePassphrase = (): boolean => {
   if (passphrase) return true;
   setStatus({ type: "error", message: `✗ ${PASSPHRASE_MISSING_MESSAGE}` });
-  reportSyncStatus("error", PASSPHRASE_MISSING_MESSAGE);
+  reportSyncStatus("error", PASSPHRASE_MISSING_MESSAGE, settingsAction());
   toast.error(PASSPHRASE_MISSING_MESSAGE, {
     id: "missing-sync-passphrase",
     duration: 10000,
@@ -1067,35 +1086,19 @@ const handleConfirmDeleteRemoteWorkspace = useCallback(async () => {
   }
 }, [pendingDeleteWorkspace, client, workspace, onRemoteWorkspaceDeleted]);
 
-// Senha diferente da do time só aparecia depois, como "não consegui ler o
-// arquivo" num pull. Confere ao salvar, num arquivo do repositório.
-const verifyPassphrase = (value: string) => {
-  const trimmed = value.trim();
-  if (!trimmed || !isConfigValid) return;
-  void new GitHubStorageClient(config, trimmed).passphraseOpensRepo(WORKSPACES_ROOT).then((opens) => {
-    if (opens === false) {
-      showStatus(
-        "error",
-        "✗ This passphrase does not open the files in this repository. Use the same passphrase as the rest of the team — pushing with a different one makes your files unreadable for them."
-      );
-    } else if (opens === true) {
-      showStatus("success", "Passphrase checked: it opens the files in this repository.");
-    }
-  });
-};
-
 const [confirmingNoPassphrase, setConfirmingNoPassphrase] = useState(false);
 // Remonta o campo, que volta a mostrar a senha gravada.
 const [passphraseFieldKey, setPassphraseFieldKey] = useState(0);
-const storePassphrase = (value: string) =>
-  savePassphrase(value).then(
-    () => verifyPassphrase(value),
-    () => {
+const storePassphrase = (value: string) => {
+  // Senha diferente da do time só aparecia depois, num receber.
+  checkAfterSaveRef.current = !!value.trim();
+  return savePassphrase(value).then(undefined, () => {
       // Só com o campo ainda na tela, mostrando o que não foi gravado.
       if (isOpenRef.current) passphraseDraftRef.current ??= value;
       showStatus("error", "Could not save the sync passphrase on this computer. Try again.");
     }
   );
+};
 // Ao sair do campo, no Enter e ao fechar o painel, como os outros campos.
 const commitPassphraseDraft = () => {
   const value = passphraseDraftRef.current;
@@ -1145,14 +1148,32 @@ const [setupChecks, setSetupChecks] = useState<SyncCheck[] | null>(null);
 const rateLimit = useSyncExternalStore(subscribeRateLimit, currentRateLimit, () => null);
 const rateLimitLow = !!rateLimit && rateLimitIsLow(rateLimit);
 const [checkingSetup, setCheckingSetup] = useState(false);
+const checkSeqRef = useRef(0);
 const handleCheckSetup = useCallback(async () => {
+  const seq = ++checkSeqRef.current;
   setCheckingSetup(true);
   try {
-    setSetupChecks(await client().diagnose(WORKSPACES_ROOT));
+    const checks = await client().diagnose(WORKSPACES_ROOT);
+    if (seq !== checkSeqRef.current) return;
+    setSetupChecks(checks);
+    // Salvou e fechou o painel (Esc, clique fora): a lista não está na tela.
+    const failed = checks.find((c) => c.ok === false);
+    if (failed && !isOpenRef.current) showStatus("error", `${SETUP_CHECK_LABELS[failed.id]}: ${failed.detail}`, true);
   } finally {
-    setCheckingSetup(false);
+    if (seq === checkSeqRef.current) setCheckingSetup(false);
   }
 }, [client]);
+// Salvou o que faltava (ou trocou algo): confere sozinho, já com o cliente novo.
+useEffect(() => {
+  // O resultado anterior é da configuração anterior.
+  checkSeqRef.current++;
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- some junto com a configuração que ele conferiu
+  setSetupChecks(null);
+  setCheckingSetup(false);
+  if (!checkAfterSaveRef.current || !isConfigValid) return;
+  checkAfterSaveRef.current = false;
+  void handleCheckSetup();
+}, [handleCheckSetup, isConfigValid]);
 
 const handleListRemoteWorkspaces = useCallback(async () => {
   if (!isConfigValid) return;
@@ -1198,8 +1219,9 @@ const handleRequestDeleteRemoteFolder = useCallback(async (folder: RepoItem) => 
 const handleImportClick = useCallback(async (name: string) => {
   setImportingName(name);
   try {
-    await onImportWorkspace(name);
-    showStatus("success", syncDiffStrings(getLanguage()).wsImported(name));
+    const downloaded = await onImportWorkspace(name);
+    const text = syncDiffStrings(getLanguage());
+    showStatus("success", downloaded ? text.wsImported(name) : text.wsOpened(name));
   } catch (e: any) {
     showStatus("error", `✗ Failed to import workspace: ${e.message}`);
   } finally {
@@ -1381,7 +1403,8 @@ useEffect(() => {
       // de ele ser registrado como sincronizado — o aviso seria sobre nós.
       // A trava cobre também o que roda fora deste painel (o push e o
       // Aplicar da revisão, no AppLayout).
-      if (document.visibilityState !== "visible" || busyRef.current || syncLockHolder()) return;
+      // Também com a janela minimizada: é quando a notificação do Windows serve.
+      if (busyRef.current || syncLockHolder()) return;
       if (Date.now() - lastWatchRef.current < WATCH_MIN_GAP_MS) return;
       lastWatchRef.current = Date.now();
       void resolveWorkspaceFiles({ quiet: true });
@@ -1393,6 +1416,19 @@ useEffect(() => {
       window.removeEventListener("focus", tick);
     };
   }, [canSync, resolveWorkspaceFiles]);
+
+  // Clicou na notificação do Windows: a janela volta (os_notification.rs) já na lista.
+  useEffect(() => {
+    let alive = true;
+    let stop: (() => void) | undefined;
+    listen("os-notification-clicked", () => openSyncCenter({ tab: "incoming" }))
+      .then((unlisten) => (alive ? (stop = unlisten) : unlisten()))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+      stop?.();
+    };
+  }, []);
 
   // O Pull do aviso puxa o workspace ABERTO: trocado o workspace (ou o
   // repositório), o aviso do anterior sai da tela.
@@ -1511,21 +1547,14 @@ useEffect(() => {
         { id: `remote-change:${workspace}`, duration: conflicts > 0 ? 60000 : 30000 }
       );
 
-      // Com o app em segundo plano o toast acima não é visto na hora — mesmo
-      // padrão do CollectionRunnerPanel (notifyIfAway): só dispara se a
-      // notificação do SO já estiver concedida (nada pede permissão aqui).
-      if (typeof document !== "undefined" && !document.hasFocus()) {
-        try {
-          if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-            const first = commits[0];
-            const body = first
-              ? `${first.author || "Someone"}: ${first.message.split("\n")[0] || "(no message)"}`
-              : `${total} file(s) changed`;
-            new Notification(`"${workspace}" changed on GitHub`, { body });
-          }
-        } catch {
-          // O toast acima já avisou — a notificação do SO é só um extra.
-        }
+      // Com o app em segundo plano o toast acima não é visto na hora.
+      if (!document.hasFocus()) {
+        const first = commits[0];
+        const body = first
+          ? `${first.author || "Someone"}: ${first.message.split("\n")[0] || "(no message)"}`
+          : `${total} file(s) changed`;
+        // O toast já avisou: a do Windows é só um extra.
+        invoke("show_os_notification", { title: `"${workspace}" changed on GitHub`, body }).catch((e) => console.error("Notificação do Windows:", e));
       }
     })();
   }, [
@@ -1956,27 +1985,27 @@ useEffect(() => {
 
       // Uma collection (ou um environment) só: o arquivo de mesmo nome lá é de
       // OUTRO (alguém criou um com esse nome) — gravar por cima o apagaria.
-      const isEnvironment = scope.kind === "environment";
-      const root = isEnvironment ? input.environments[0] : input.collections[0];
-      if (scope.kind !== "workspace" && root) {
-        const targetPath = isEnvironment ? environmentFilePath(wsRemotePath, root) : collectionFilePath(wsRemotePath, root);
-        const idsThere = lastFetched.get(`${storage.repoKey}|${input.workspaceName}`)?.idsByPath[targetPath] ?? [];
-        const knownHere = (await removedHere(storage, [targetPath])).length > 0;
-        if (idsThere.length > 0 && !idsThere.includes(root.id) && !knownHere) {
-          return {
-            status: "collision",
-            message: `Push cancelled: GitHub already has a different ${isEnvironment ? "environment" : "collection"} named "${collectionNameOf(root)}" (someone else created it). Receive it first, or rename yours.`,
-          };
-        }
+      const sentRoots = [
+        ...input.collections.map((item) => ({ item, name: collectionNameOf(item), path: collectionFilePath(wsRemotePath, item), kind: "collection" })),
+        ...input.environments.map((item) => ({ item, name: item.name, path: environmentFilePath(wsRemotePath, item), kind: "environment" })),
+      ];
+      for (const { item, name, path, kind } of scope.kind === "workspace" ? [] : sentRoots) {
+        const idsThere = lastFetched.get(`${storage.repoKey}|${input.workspaceName}`)?.idsByPath[path] ?? [];
+        if (idsThere.length === 0 || idsThere.includes(item.id)) continue;
+        if ((await removedHere(storage, [path])).length > 0) continue;
+        return {
+          status: "collision",
+          message: `Push cancelled: GitHub already has a different ${kind} named "${name}" (someone else created it). Receive it first, or rename yours.`,
+        };
       }
 
       const existing = await storage.workspaceListing(wsRemotePath);
       // Catálogo, árvore e plano saem juntos de UMA leitura do catálogo de lá
       // — e são refeitos se só ele mudar no meio do envio (laço do commit).
-      // Environment sozinho não leva o catálogo.
+      // Só environments: não leva o catálogo.
       const prepare = async () => {
         const markers =
-          scope.kind === "environment" || !input.markers
+          (scope.kind !== "workspace" && input.collections.length === 0) || !input.markers
             ? null
             : await markersForPush(storage, wsRemotePath, input.workspaceName, input.markers);
         // Marcador com o mesmo nome de um do GitHub (outro id): a árvore sobe
@@ -2012,7 +2041,11 @@ useEffect(() => {
         else keptStale = ask;
       }
 
-      const message = input.message ?? pushCommitMessage(input.workspaceName, plan, removed.length);
+      const message =
+        input.message ??
+        (input.changes
+          ? `sync(${input.workspaceName}): ${input.changes}${removed.length > renamed.length ? `, ${removed.length - renamed.length} file(s) removed` : ""}`
+          : pushCommitMessage(input.workspaceName, plan, removed.length));
       // O catálogo também passa pela checagem de versão; se só ele mudou no
       // meio, é relido e recalculado (ele é mesclado, não revisado).
       const markersPath = markersFilePath(wsRemotePath);
@@ -2137,8 +2170,33 @@ useEffect(() => {
 
   // Só ao terminar (sair do campo, Enter ou fechar o painel): gravando a cada
   // pausa na digitação, o app consultava o GitHub com o nome pela metade.
-  const commitConfigDraft = () => {
-    if ((Object.keys(configDraft) as (keyof GitHubConfig)[]).some(k => configDraft[k] !== config[k])) void saveConfig(configDraft);
+  const commitConfigDraft = (draft = configDraft) => {
+    // Um espaço colado junto com o nome já dava "não encontrado" (404).
+    const next = trimmedConfig(draft);
+    setConfigDraft(next);
+    if (!(Object.keys(next) as (keyof GitHubConfig)[]).some(k => next[k] !== config[k])) return;
+    checkAfterSaveRef.current = true;
+    void saveConfig(next);
+  };
+  // O endereço do repositório, no lugar de owner, repositório e branch à mão.
+  const [repoUrl, setRepoUrl] = useState("");
+  const repoUrlInvalid = !!repoUrl.trim() && !parseRepoUrl(repoUrl);
+  const applyRepoUrl = (text: string): boolean => {
+    const parsed = parseRepoUrl(text);
+    if (!parsed) return false;
+    // O GitHub não liga pra maiúsculas, mas a base da sincronização é guardada
+    // por este nome: o mesmo repositório escrito de outro jeito a perderia.
+    const same = `${parsed.owner}/${parsed.repo}`.toLowerCase() === `${config.owner}/${config.repo}`.toLowerCase();
+    commitConfigDraft({
+      ...configDraft,
+      ...(same ? { owner: config.owner, repo: config.repo } : { owner: parsed.owner, repo: parsed.repo }),
+      ...(parsed.branch ? { branch: parsed.branch } : {}),
+    });
+    return true;
+  };
+  // Colado no campo errado (owner ou repositório): entende do mesmo jeito.
+  const pasteRepoUrl = (e: React.ClipboardEvent) => {
+    if (applyRepoUrl(e.clipboardData.getData("text"))) e.preventDefault();
   };
   const configFieldEvents = {
     "data-sync-config": true,
@@ -2174,12 +2232,12 @@ useEffect(() => {
         token = (await getSecret(GH_TOKEN_KEY)) || "";
       } catch (e) {}
 
-      setConfig({
+      setConfig(trimmedConfig({
         token,
         owner: parsed.owner || "",
         repo: parsed.repo || "",
         branch: parsed.branch || "main",
-      });
+      }));
     };
     loadConfig();
   }, []);
@@ -2314,14 +2372,22 @@ useEffect(() => {
 
 useImperativeHandle(ref, () => ({
   commitPush: (input: CommitPushInput) => commitPush(input),
-  report: (type: "success" | "error" | "info", message: string) => showStatus(type, message),
+  report: (type: "success" | "error" | "info", message: string, setup?: boolean) => showStatus(type, message, setup),
+  openSettings,
   fetchWorkspace: async (workspaceName: string, ref?: string, statusLabel?: string, options?: { peek?: boolean }) => {
-    if (!statusLabel) return fetchRemoteWorkspace(client(), workspaceName, ref, options);
-    setSingleOp(statusLabel);
+    const text = syncDiffStrings(getLanguage());
+    if (!isConfigValid) throw new SyncSetupError(text.scNotConfigured);
+    if (statusLabel) setSingleOp(statusLabel);
     try {
       return await fetchRemoteWorkspace(client(), workspaceName, ref, options);
+    } catch (e) {
+      const message = (e as Error)?.message ?? "";
+      if (/HTTP 401\b/.test(message)) throw new SyncSetupError(text.scTokenInvalid);
+      // Repositório ou branch que não existe (GitHubStorageClient.branchNotFound).
+      if (/HTTP 404: branch/.test(message)) throw new SyncSetupError(message);
+      throw e;
     } finally {
-      setSingleOp(null);
+      if (statusLabel) setSingleOp(null);
     }
   },
   isSynced: () => collectionPaths.length > 0 || envPaths.length > 0,
@@ -2983,6 +3049,30 @@ useImperativeHandle(ref, () => ({
               </span>
 
               <div className="flex flex-col gap-1">
+                <label htmlFor="gh-repo-url" className="text-[10px] text-pm-text-muted font-semibold uppercase tracking-wider">
+                  Repository URL
+                </label>
+                <input
+                  id="gh-repo-url"
+                  className="w-full bg-pm-hover border border-pm-border text-pm-text px-2 py-1.5 rounded-md text-xs outline-none focus:border-[#007acc] transition-colors"
+                  placeholder={config.owner && config.repo ? `https://github.com/${config.owner}/${config.repo}` : "Paste https://github.com/your-org/your-repo"}
+                  value={repoUrl}
+                  onChange={(e) => setRepoUrl(e.target.value)}
+                  onPaste={(e) => applyRepoUrl(e.clipboardData.getData("text"))}
+                  // Já foi pros campos: guardado aqui, desfaria uma correção feita neles.
+                  onBlur={() => {
+                    if (applyRepoUrl(repoUrl)) setRepoUrl("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") applyRepoUrl(repoUrl);
+                  }}
+                />
+                <span className={`text-[10px] leading-relaxed ${repoUrlInvalid ? "text-amber-300" : "text-pm-text-muted"}`}>
+                  {repoUrlInvalid ? "This is not the address of a GitHub repository." : "Fills in owner, repository and branch below."}
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-1">
                 <label className="text-[10px] text-pm-text-muted font-semibold uppercase tracking-wider">
                   Personal Access Token
                 </label>
@@ -3004,6 +3094,16 @@ useImperativeHandle(ref, () => ({
                     {showToken ? <EyeOffIcon /> : <EyeIcon />}
                   </button>
                 </div>
+                <span className="text-[10px] text-pm-text-muted leading-relaxed">
+                  <button
+                    type="button"
+                    className="text-[10.5px] text-[#3794ff] hover:underline cursor-pointer"
+                    onClick={() => void import("@tauri-apps/plugin-opener").then(({ openUrl }) => openUrl(newTokenUrl(configDraft.owner)))}
+                  >
+                    Create a token on GitHub
+                  </button>
+                  {" "}— under &quot;Repository access&quot;, pick the repository. It lasts 30 days unless you change the expiration there.
+                </span>
               </div>
 
               <div className="flex flex-col gap-1">
@@ -3062,6 +3162,7 @@ useImperativeHandle(ref, () => ({
                   <input
                     className="w-full bg-pm-hover border border-pm-border text-pm-text px-2 py-1.5 rounded-md text-xs outline-none focus:border-[#007acc] transition-colors"
                     placeholder="your-org"
+                    onPaste={pasteRepoUrl}
                     value={configDraft.owner}
                     onChange={(e) => handleConfigFieldChange('owner', e.target.value)}
                     {...configFieldEvents}
@@ -3074,6 +3175,7 @@ useImperativeHandle(ref, () => ({
                   <input
                     className="w-full bg-pm-hover border border-pm-border text-pm-text px-2 py-1.5 rounded-md text-xs outline-none focus:border-[#007acc] transition-colors"
                     placeholder="your-repo"
+                    onPaste={pasteRepoUrl}
                     value={configDraft.repo}
                     onChange={(e) => handleConfigFieldChange('repo', e.target.value)}
                     {...configFieldEvents}
@@ -3166,7 +3268,7 @@ useImperativeHandle(ref, () => ({
                             type="button"
                             onClick={() => handleImportClick(w.name)}
                             disabled={importingName === w.name}
-                            title={onlyOnGitHub ? "Not on this computer — import it here" : "Open this workspace"}
+                            title={onlyOnGitHub ? "Not on this computer — import it here, with its data" : "Open this workspace"}
                             className="flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 rounded text-[12px] text-pm-text cursor-pointer text-left disabled:opacity-50 disabled:cursor-wait"
                           >
                             <span className="text-pm-text-muted shrink-0"><FolderIcon /></span>

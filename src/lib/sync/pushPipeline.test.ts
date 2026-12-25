@@ -244,3 +244,76 @@ describe('preparePush — item movido de uma collection pra outra', () => {
     expect(p.localNext.collections!.map(c => c.item!.map(i => i.id))).toEqual([['a', 'b', 'x'], []]);
   });
 });
+
+describe('preparePush — several selected items, one commit', () => {
+  const mine = [col('c1', [req('a', 'a-mine'), req('b', 'b-mine')]), col('c2', [req('x', 'x-mine')])];
+  const myEnvs = [env({ url: 'u-mine', user: 'ana' }), env({ k: 'mine' }, 'e2')];
+  const select = (picks: { rootId: string; itemId: string }[], envIds: string[] = [], over: Partial<PreparePushInput> = {}) =>
+    input({ scope: { kind: 'items', picks, envIds }, local: { collections: mine, environments: myEnvs }, ...over });
+  const pick = (rootId: string, itemId = rootId) => ({ rootId, itemId });
+
+  it('only what was selected goes up, over what is on GitHub', () => {
+    const remote = [col('c1', [req('a', 'a0'), req('b', 'b0'), req('theirs')]), col('c2', [req('x', 'x0')])];
+    const p = preparePush(select([pick('c1', 'a')], ['e2'], { remote: { collections: remote, environments: syncedEnvs } }));
+    expect(p.status).toBe('ready');
+    if (p.status !== 'ready') return;
+    expect(p.send.collections.map(c => c.id)).toEqual(['c1']);
+    expect(p.send.collections[0].item?.map(i => [i.id, i.request?.body])).toEqual([['a', 'a-mine'], ['b', 'b0'], ['theirs', '']]);
+    expect(p.send.environments.map(e => e.id)).toEqual(['e2']);
+    expect(p.report.changes.map(c => c.name)).toEqual(['a', 'environment e2']);
+  });
+
+  it('what was left out stays pending: its base does not move', () => {
+    const scoped = select([pick('c1', 'a'), pick('c2')]);
+    const p = preparePush(scoped);
+    if (p.status !== 'ready') throw new Error(p.status);
+    const update = baseAfterPush({ scope: scoped.scope, sent: p.send, local: scoped.local, rebase: p.report.rebase, base });
+    const next = { ...base, ...update.hashes };
+    expect(next.a).toBe(nodeHashes(mine).a);
+    expect(next.x).toBe(nodeHashes(mine).x);
+    expect(next.b).toBe(base.b);
+    for (const key of Object.keys(environmentHashes(syncedEnvs))) expect(next[key]).toBe(base[key]);
+  });
+
+  it('selecting everything sends the same as the whole workspace', () => {
+    const all = preparePush(select([pick('c1'), pick('c2')], ['e1', 'e2']));
+    const workspace = preparePush(select([], [], { scope: { kind: 'workspace' } }));
+    if (all.status !== 'ready' || workspace.status !== 'ready') throw new Error('not ready');
+    expect(all.send).toEqual(workspace.send);
+    expect(all.report.changes).toEqual(workspace.report.changes);
+  });
+
+  it('new siblings keep the order they have here, whatever the order of selection', () => {
+    const local = [col('c1', [req('a', 'a0'), req('n1'), req('n2'), req('b', 'b0')])];
+    const p = preparePush(select([pick('c1', 'n2'), pick('c1', 'n1')], [], { local: { collections: local, environments: [] } }));
+    expect(p.status === 'ready' && p.send.collections[0].item?.map(i => i.id)).toEqual(['a', 'n1', 'n2', 'b']);
+  });
+
+  it('from a collection GitHub does not have yet, only the selected items go', () => {
+    const local = [...syncedCols, col('c9', [req('n1'), req('n2')])];
+    const p = preparePush(select([pick('c9', 'n1')], [], { local: { collections: local, environments: syncedEnvs } }));
+    expect(p.status === 'ready' && p.send.collections.map(c => [c.id, c.item?.map(i => i.id)])).toEqual([['c9', ['n1']]]);
+  });
+
+  it('a conflict stops everything only when it is in the selection', () => {
+    const remote = [col('c1', [req('a', 'a-theirs'), req('b', 'b0')]), syncedCols[1]];
+    const over = { remote: { collections: remote, environments: syncedEnvs } };
+    expect(preparePush(select([pick('c1', 'a'), pick('c2')], [], over))).toMatchObject({ status: 'review', conflicts: ['a'] });
+    expect(preparePush(select([pick('c1', 'b'), pick('c2')], [], over)).status).toBe('ready');
+  });
+
+  it('a folder and something inside it: the same as the folder alone', () => {
+    const local = [col('c1', [col('f', [req('n1'), req('n2')]), req('a', 'a0'), req('b', 'b0')]), syncedCols[1]];
+    const sendOf = (...picks: string[]) => {
+      const p = preparePush(select(picks.map(id => pick('c1', id)), [], { local: { collections: local, environments: [] } }));
+      return p.status === 'ready' && p.send.collections;
+    };
+    expect(sendOf('f', 'n2')).toEqual(sendOf('f'));
+    expect(sendOf('n2', 'c1')).toEqual(sendOf('c1'));
+    expect(sendOf('f')).toMatchObject([{ item: [{ id: 'f', item: [{ id: 'n1' }, { id: 'n2' }] }, { id: 'a' }, { id: 'b' }] }]);
+  });
+
+  it('an environment that is gone sends nothing', () => {
+    expect(preparePush(select([pick('c1', 'a')], ['gone'])).status).toBe('nothing');
+  });
+});

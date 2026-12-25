@@ -60,6 +60,9 @@ export interface SyncActionScope {
   /** Pasta ou request dentro de uma collection. */
   itemId?: string;
   environmentName?: string;
+  /** Os marcados na lista (a collection inteira: `itemId` = `rootId`), num commit só. */
+  picks?: { rootId: string; itemId: string }[];
+  environmentNames?: string[];
   /** Nome pra mensagem quando o item não existe mais aqui. */
   label?: string;
 }
@@ -96,9 +99,15 @@ export function reportSyncStatus(
   message: string,
   action?: SyncStatusMessage['action']
 ): void {
-  if (!message) return;
-  capture?.push({ type, message, ...(action ? { action } : {}) });
+  if (!message || !capture) return;
+  // O push avisa pelo painel e direto: a mesma frase é uma linha só, com o botão.
+  const last = capture[capture.length - 1];
+  if (last && last.type === type && last.message === message) last.action ??= action;
+  else capture.push({ type, message, ...(action ? { action } : {}) });
 }
+
+/** O que falhou se resolve nas configurações do GitHub Sync (senha, token, repositório). */
+export class SyncSetupError extends Error {}
 
 /** Uma ação da Central (ou o retorno dela depois da revisão) está guardando mensagens? */
 export function isCapturingSyncStatus(): boolean {

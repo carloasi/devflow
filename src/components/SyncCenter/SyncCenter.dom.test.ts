@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { SyncOverview, SyncItem } from '@/lib/sync/syncOverview';
-import { closeSyncCenter, openSyncCenter, type SyncActionResult } from '@/lib/sync/syncCenterStore';
+import { closeSyncCenter, openSyncCenter, SyncSetupError, type SyncActionResult } from '@/lib/sync/syncCenterStore';
 
 // Testes de TELA da Central de Sincronização: ela abre, mostra o que vem e o
 // que vai, e os botões de cada linha chamam a ação certa, com o escopo do
@@ -49,6 +49,7 @@ let props: {
   discard: ReturnType<typeof vi.fn>;
   discardAll: ReturnType<typeof vi.fn>;
   openItem: ReturnType<typeof vi.fn>;
+  openSettings: ReturnType<typeof vi.fn>;
 };
 
 async function flush() {
@@ -90,6 +91,7 @@ beforeEach(() => {
     discard: vi.fn(async () => done),
     discardAll: vi.fn(async () => done),
     openItem: vi.fn(),
+    openSettings: vi.fn(),
   };
 });
 
@@ -253,5 +255,78 @@ describe('Sync Center: visão lado a lado', () => {
     // Na própria Central o atalho continua valendo.
     await press(document.querySelector('button[aria-label="Refresh"]')!);
     expect(props.runAction).toHaveBeenCalledWith('all', undefined, expect.anything());
+  });
+});
+
+describe('Sync Center — settings, selection and commit message', () => {
+  const byText = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === label);
+  const box = (name: string) => document.querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label='Select "${name}" to send']`);
+  const list = () =>
+    overview({
+      incoming: [],
+      outgoing: [
+        item('f', ['API', 'Orders'], { kind: 'folder' }),
+        item('g', ['API', 'Orders', 'Cart']),
+        // Uma request com o nome da pasta não leva o que é da pasta.
+        item('r', ['API', 'Orders']),
+        item('b', ['API', 'Checkout']),
+        item('d', ['API', 'Gone'], { change: 'deleted' }),
+      ],
+      envOutgoing: ['Dev › url', 'Dev › user'],
+    });
+
+  it('an error fixed in the settings offers to open them; any other does not', async () => {
+    props.loadOverview = vi.fn(async () => {
+      throw new SyncSetupError('NO TOKEN');
+    });
+    await mount('incoming');
+    expect(text()).toContain('NO TOKEN');
+    await click(byText('Open settings')!);
+    expect(props.openSettings).toHaveBeenCalledTimes(1);
+    props.loadOverview.mockRejectedValue(new Error('OFFLINE'));
+    await click(document.querySelector<HTMLElement>('button[aria-label="Refresh"]')!);
+    expect(text()).toContain('OFFLINE');
+    expect(byText('Open settings')).toBeUndefined();
+  });
+
+  it('sends only what was selected, with the message written, and then clears both', async () => {
+    props.loadOverview = vi.fn(async () => list());
+    await mount('outgoing');
+    expect(box('Gone')!.disabled).toBe(true);
+    await click(box('Orders')!);
+    // Vai junto com a pasta: marcado e travado.
+    expect([box('Cart')!.checked, box('Cart')!.disabled]).toEqual([true, true]);
+    await click(box('Dev')!);
+    const [folder, request] = document.querySelectorAll<HTMLInputElement>(`input[aria-label='Select "Orders" to send']`);
+    await click(folder);
+    await click(request);
+    expect(box('Cart')!.checked).toBe(false);
+    await click(request);
+    await click(folder);
+
+    const message = document.querySelector<HTMLInputElement>('input[maxlength="200"]')!;
+    expect(message.placeholder).toBe('Orders changed, Cart changed, environment Dev changed');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(message, 'Orders v2');
+      message.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(byText('Send 3 selected')!);
+    expect(props.runAction).toHaveBeenCalledWith(
+      'send',
+      { picks: [{ rootId: 'c1', itemId: 'f' }, { rootId: 'c1', itemId: 'g' }], environmentNames: ['Dev'] },
+      expect.objectContaining({ message: 'Orders v2' })
+    );
+    expect(byText('Send 3 selected')).toBeUndefined();
+    expect(document.querySelector<HTMLInputElement>('input[maxlength="200"]')!.value).toBe('');
+  });
+
+  it('a send that failed keeps the selection', async () => {
+    props.loadOverview = vi.fn(async () => list());
+    props.runAction = vi.fn(async (): Promise<SyncActionResult> => ({ result: 'failed', messages: [{ type: 'error', message: 'NOPE' }] }));
+    await mount('outgoing');
+    await click(box('Checkout')!);
+    await click(byText('Send 1 selected')!);
+    expect(text()).toContain('NOPE');
+    expect(box('Checkout')!.checked).toBe(true);
   });
 });
