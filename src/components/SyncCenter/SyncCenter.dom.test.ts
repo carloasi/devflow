@@ -330,3 +330,34 @@ describe('Sync Center — settings, selection and commit message', () => {
     expect(box('Checkout')!.checked).toBe(true);
   });
 });
+
+describe('Sync Center — what a push takes', () => {
+  const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === label)!;
+  const boxes = () => [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].map(b => [b.checked, b.disabled]);
+
+  it('an environment deleted here cannot be picked', async () => {
+    props.loadOverview = vi.fn(async () =>
+      overview({ incoming: [], outgoing: [], envOutgoing: ['QA', 'New'], envValues: { QA: { remote: 'a = 1' }, New: { local: 'a = 1' } } })
+    );
+    await mount('outgoing');
+    expect(boxes()).toEqual([[false, true], [false, false]]);
+  });
+
+  it('a picked request takes its example', async () => {
+    props.loadOverview = vi.fn(async () =>
+      overview({ incoming: [], outgoing: [item('r', ['API', 'R']), item('x', ['API', 'R', 'X'], { kind: 'example' })] })
+    );
+    await mount('outgoing');
+    await click(document.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+    expect(boxes()).toEqual([[true, false], [true, true]]);
+  });
+
+  it('a change only in the markers is listed and can be sent', async () => {
+    props.loadOverview = vi.fn(async () =>
+      overview({ incoming: [], outgoing: [], markersOutgoing: { added: ['Urgente'], changed: [], removed: [] } })
+    );
+    await mount('outgoing');
+    expect(text()).toContain('Urgente');
+    expect(button('Send only').disabled).toBe(false);
+  });
+});

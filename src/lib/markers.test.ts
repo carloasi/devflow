@@ -20,6 +20,7 @@ import {
   catalogForPush,
   markerBaseAfterPush,
   markerBaseHashes,
+  markerChangesToSend,
   filterTreeByMarkers,
   markerNote,
   setMarkerNote,
@@ -454,6 +455,17 @@ describe('catálogo com a base da última sincronização', () => {
     expect(ids(mergeCatalogs(synced, remote, base).catalog)).toEqual(['a', 'b', 'c']);
     const local = [...synced, { id: 'd', name: 'Urgente', color: '#eb5757' }];
     expect(ids(catalogForPush(local, synced, base))).toEqual(['a', 'b', 'd']);
+  });
+
+  it('o que o push mudaria lá: só o que mudou aqui', () => {
+    const none = { added: [], changed: [], removed: [] };
+    const local = [{ ...synced[0], name: 'Revisão QA' }, { id: 'd', name: 'Urgente', color: '#eb5757' }];
+    expect(markerChangesToSend(local, synced, base)).toEqual({ added: ['Urgente'], changed: ['Revisão QA'], removed: ['Pronto'] });
+    // Mudou só lá, ou não mudou: nada a enviar.
+    expect(markerChangesToSend(synced, synced.map(m => ({ ...m, color: '#2f80ed' })), base)).toEqual(none);
+    expect(markerChangesToSend(synced, synced, base)).toEqual(none);
+    // Ainda não há catálogo lá.
+    expect(markerChangesToSend(synced, null).added).toEqual(['Em revisão', 'Pronto']);
   });
 });
 

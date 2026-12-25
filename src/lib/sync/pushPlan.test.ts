@@ -7,6 +7,7 @@ import {
   newestOf,
   pushCommitMessage,
   pushedChanges,
+  pushedMarkers,
   renamedStalePaths,
   rootIdOf,
   sanitizeFileName,
@@ -165,5 +166,15 @@ describe('mensagem automática do commit', () => {
     );
     expect(summarizeChanges(changes)).toBe('Login changed, Check out added, Cart deleted, environment Dev changed, +1 more');
     expect(summarizeChanges([])).toBe('');
+  });
+});
+
+describe('new and deleted in the automatic message', () => {
+  it('says it for a whole environment and for markers', () => {
+    const values = { QA: { remote: 'a = 1' }, Novo: { local: 'a = 1' }, 'Dev › a': { local: '1' } };
+    expect(summarizeChanges(pushedChanges([], ['QA', 'Novo', 'Dev › a'], values))).toBe(
+      'environment QA deleted, environment Novo added, environment Dev changed'
+    );
+    expect(summarizeChanges(pushedMarkers({ added: ['Bug'], changed: [], removed: ['Old'] }))).toBe('marker Bug added, marker Old deleted');
   });
 });

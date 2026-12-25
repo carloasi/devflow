@@ -171,6 +171,16 @@ describe('after discarding one item: is there more to receive?', () => {
     expect(environmentsSeenAfterDiscard(here('theirs'), remote, base, 'e1')).toEqual({ rootIds: ['e1'] });
   });
 
+  it('renamed here: what they changed in it is still to receive', () => {
+    const base = environmentHashes([env({ url: '0', token: '0' })]);
+    const mine = [{ ...env({ url: '0', token: '0' }), name: 'new' }];
+    const e2 = env({ X: '0' }, 'e2');
+    expect(environmentsSeenAfterDiscard(mine, [env({ url: 'theirs', token: '0' })], base, 'new')).toBeNull();
+    // Só o outro ainda tem mudança deles.
+    expect(environmentsSeenAfterDiscard([...mine, e2], [env({ url: '0', token: '0' }), env({ X: 'theirs' }, 'e2')], { ...base, ...environmentHashes([e2]) }, 'new'))
+      .toEqual({ rootIds: ['e1'] });
+  });
+
   it('environment they deleted on GitHub, discarded here: all of them count as seen (its file is forgotten)', () => {
     const e2 = env({ X: '0' }, 'e2');
     expect(environmentsSeenAfterDiscard([e2], [e2], environmentHashes([e2]), 'e1')).toBe('environments');

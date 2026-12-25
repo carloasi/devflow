@@ -27,7 +27,7 @@ import { clearDerivedKeyCache, MissingPassphraseError } from "@/lib/syncCrypto";
 import type { FileChange } from "@/lib/commitDiff";
 import { CommitChangesView } from "@/components/CommitChangesView";
 import { ModalCard } from "@/components/ui/modal-card";
-import { catalogForPush, MARKER_BASE_PREFIX, markerBaseAfterPush, remapMarkers, withRemoteTwins, type Marker } from "@/lib/markers";
+import { catalogForPush, MARKER_BASE_PREFIX, markerBaseAfterPush, markerChangesToSend, remapMarkers, withRemoteTwins, type Marker } from "@/lib/markers";
 import { loadSyncBase, recordSyncBase, syncRemoteChanged } from "@/lib/syncBase";
 import {
   applyShaChanges,
@@ -71,8 +71,11 @@ import {
   markersFilePath,
   newestOf,
   pushCommitMessage,
+  pushedMarkers,
   renamedStalePaths,
   rootIdOf,
+  summarizeChanges,
+  type PushedChange,
 } from "@/lib/sync/pushPlan";
 
 const SettingsIcon = () => (
@@ -290,7 +293,7 @@ export interface CommitPushInput {
   /** Mensagem do commit escrita pela pessoa: vai como está. */
   message?: string;
   /** O que mudou, pra mensagem automática (sem ele, só as quantidades). */
-  changes?: string;
+  changes?: PushedChange[];
   /** Nome no aviso "Sending ...". */
   label?: string;
   /** Trava do push que chama (runPush): a gravação é parte dele (lib/sync/syncLock). */
@@ -639,6 +642,8 @@ export interface RemoteWorkspaceData {
   // deixem de ser cegas pra mudança só-no-catálogo (renomear/recolorir um
   // marcador existente) — todas passam por fetchWorkspace/fetchRemoteWorkspace.
   markers: Marker[] | null;
+  /** O catálogo não está na listagem: `markers` null é "não existe", e não "não deu pra ler". */
+  markersMissing: boolean;
   /**
    * Arquivos com o mesmo id de outro mais novo (renomeação que manteve o
    * antigo): ficaram de fora da leitura, e o próximo push os apaga.
@@ -718,7 +723,7 @@ async function markersForPush(
   remotePath: string,
   workspaceName: string,
   local: Marker[]
-): Promise<{ send: Marker[]; base: Record<string, string>; remapped: Map<string, string> } | null> {
+): Promise<{ send: Marker[]; base: Record<string, string>; remapped: Map<string, string>; changes: PushedChange[] } | null> {
   let remote: Marker[] | null;
   try {
     remote = await fetchRemoteMarkersStrict(storage, remotePath);
@@ -731,7 +736,7 @@ async function markersForPush(
   // e quem envia troca o id nas marcas da árvore (remapped) antes de gravar.
   const { catalog: mine, remapped } = withRemoteTwins(local, remote);
   const send = catalogForPush(mine, remote, previous);
-  return { send, base: markerBaseAfterPush(mine, send, previous), remapped };
+  return { send, base: markerBaseAfterPush(mine, send, previous), remapped, changes: pushedMarkers(markerChangesToSend(mine, remote, previous)) };
 }
 
 async function fetchRemoteWorkspace(
@@ -760,6 +765,7 @@ async function fetchRemoteWorkspace(
   else if (!ref) rememberFetched(storage, workspaceName, { wsRemotePath, shas, idsByPath, superseded });
   return {
     collections, environments, collectionPaths, envPaths, failedPaths, failedReason, shas, idsByPath, markers,
+    markersMissing: !markers && !listed.markersSha && !recentWriteOf(storage.repoKey, markersFilePath(wsRemotePath)),
     supersededPaths: Object.keys(superseded),
   };
 }
@@ -2041,10 +2047,11 @@ useEffect(() => {
         else keptStale = ask;
       }
 
+      const changes = summarizeChanges([...(input.changes ?? []), ...(markers?.changes ?? [])]);
       const message =
         input.message ??
-        (input.changes
-          ? `sync(${input.workspaceName}): ${input.changes}${removed.length > renamed.length ? `, ${removed.length - renamed.length} file(s) removed` : ""}`
+        (changes
+          ? `sync(${input.workspaceName}): ${changes}${removed.length > renamed.length ? `, ${removed.length - renamed.length} file(s) removed` : ""}`
           : pushCommitMessage(input.workspaceName, plan, removed.length));
       // O catálogo também passa pela checagem de versão; se só ele mudou no
       // meio, é relido e recalculado (ele é mesclado, não revisado).

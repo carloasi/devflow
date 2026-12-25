@@ -57,6 +57,19 @@ export interface PushRequest {
   lockToken?: string | null;
 }
 
+/**
+ * O envio que parou no limite da hora do GitHub, agendado pra quando ele
+ * liberar: `retry` leva a mensagem que a pessoa escreveu; `notice` é só o
+ * aviso na tela. (Sem a trava: até lá ela já é de outro.)
+ */
+export function rateLimitRetry(request: PushRequest, error: { message: string; retryAfterMs: number }, label: string) {
+  const { workspace, scope, mode, message } = request;
+  const delay = error.retryAfterMs + 5_000;
+  const when = new Date(Date.now() + delay).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const scheduled = `"${label}" will be pushed again automatically at ${when}.`;
+  return { retry: { workspace, scope, mode, message } satisfies PushRequest, delay, scheduled, notice: `${error.message} ${scheduled}` };
+}
+
 export interface PreparePushInput {
   scope: PushScope;
   mode: PushMode;
@@ -152,7 +165,7 @@ export function preparePush(input: PreparePushInput): PreparedPush {
         keptMine: envResult.keptMineNames,
         rebase: null,
         envResult,
-        changes: pushedChanges([], [...envResult.outgoingNames, ...envResult.keptMineNames]),
+        changes: pushedChanges([], [...envResult.outgoingNames, ...envResult.keptMineNames], envResult.values),
       },
     };
   }
@@ -216,7 +229,8 @@ export function preparePush(input: PreparePushInput): PreparedPush {
     envResult,
     changes: pushedChanges(
       rebase.outgoingDetails.filter(d => inScope(d.id)),
-      [...(envResult?.outgoingNames ?? []), ...(envResult?.keptMineNames ?? [])]
+      [...(envResult?.outgoingNames ?? []), ...(envResult?.keptMineNames ?? [])],
+      envResult?.values
     ),
   };
   if (conflicts.length > 0) {
@@ -289,8 +303,14 @@ export function preparePush(input: PreparePushInput): PreparedPush {
       envAdopt
     ),
     send: { collections: send, environments: envResult?.merged ?? [] },
-    report,
+    // Só o que entrou aqui: o resto do que mudou lá continua a receber.
+    report: { ...report, incoming: countIn([...local.collections, ...mergedTree].filter(inLinked), rebase.incomingDetails) + (envResult?.incoming ?? 0) },
   };
+}
+
+/** Quantos destes itens estão (ou estavam) nestas collections. */
+function countIn(roots: CollectionItem[], details: { id: string }[]): number {
+  return new Set(details.map(d => d.id).filter(id => roots.some(root => containsItem(root, id)))).size;
 }
 
 /** Os ids na ordem em que aparecem na árvore: cada um entra no lugar certo entre os outros. */

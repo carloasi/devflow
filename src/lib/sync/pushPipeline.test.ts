@@ -3,7 +3,8 @@ import type { CollectionItem } from '@/app/types/CollectionItem';
 import type { Environment } from '@/app/types/Environment';
 import { dropReplaced, nodeHashes } from '@/lib/syncBase';
 import { environmentHashes } from './envMerge';
-import { baseAfterPush, preparePush, type PreparePushInput } from './pushPipeline';
+import { baseAfterPush, preparePush, rateLimitRetry, type PreparePushInput } from './pushPipeline';
+import { rebaseCollections } from './rebase';
 
 const req = (id: string, body = ''): CollectionItem => ({
   id,
@@ -315,5 +316,53 @@ describe('preparePush — several selected items, one commit', () => {
 
   it('an environment that is gone sends nothing', () => {
     expect(preparePush(select([pick('c1', 'a')], ['gone'])).status).toBe('nothing');
+  });
+});
+
+describe('what a partial push reports', () => {
+  it('counts only what came in here, not everything that changed on GitHub', () => {
+    const local = [col('c1', [req('a', 'mine'), req('b', 'b0')]), syncedCols[1]];
+    const remote = [col('c1', [req('a', 'a0'), req('b', 'theirs')]), col('c2', [req('x', 'theirs')])];
+    const over = { local: { collections: local, environments: syncedEnvs }, remote: { collections: remote, environments: syncedEnvs } };
+    const one = preparePush(input({ ...over, scope: { kind: 'item', rootId: 'c1', itemId: 'a' } }));
+    expect(one.status).toBe('ready');
+    if (one.status !== 'ready') return;
+    expect(one.report.incoming).toBe(1);
+    const here = one.localNext.collections!;
+    expect([bodyOf(here, 'c1', 'b'), bodyOf(here, 'c2', 'x')]).toEqual(['theirs', 'x0']);
+    const whole = preparePush(input({ ...over }));
+    expect([whole.status, whole.status === 'ready' && whole.report.incoming]).toEqual(['ready', 2]);
+  });
+});
+
+describe('push scheduled for when GitHub lifts the rate limit', () => {
+  it('goes with the message the person wrote, not the notice on screen', () => {
+    const request = { workspace: 'W', scope: { kind: 'workspace' } as const, mode: 'normal' as const, message: 'fix login', lockToken: 'lock' };
+    const { retry, notice, delay } = rateLimitRetry(request, { message: 'Rate limit.', retryAfterMs: 1000 }, 'W');
+    expect(retry).toEqual({ workspace: 'W', scope: { kind: 'workspace' }, mode: 'normal', message: 'fix login' });
+    expect(notice).toMatch(/^Rate limit\. "W" will be pushed again automatically at /);
+    expect(delay).toBe(6000);
+    // Sem mensagem escrita, a automática.
+    expect(rateLimitRetry({ ...request, message: undefined }, { message: '', retryAfterMs: 1 }, 'W').retry.message).toBeUndefined();
+  });
+});
+
+describe('the sync after sending only some items', () => {
+  const idsIn = (tree: CollectionItem[]) => tree[0].item!.map(i => i.id).join(' ');
+  const synced = [col('c1', [req('a', '0'), req('b', '0'), req('d', '0')])];
+
+  it.each([
+    ['two new items at the top, one sent', [req('n'), req('m'), req('a', '0'), req('b', '0'), req('d', '0')], 'm', 'm a b d'],
+    ['folder reordered, one edited item sent', [req('d', '0'), req('b', '0'), req('a', 'mine')], 'a', 'a b d'],
+  ])('%s: nothing to receive, no conflict, same order here', (_name, children, itemId, onGitHub) => {
+    const local = { collections: [col('c1', children)], environments: [] };
+    const scope = { kind: 'items' as const, picks: [{ rootId: 'c1', itemId }], envIds: [] };
+    const before = nodeHashes(synced);
+    const p = preparePush(input({ scope, local, remote: { collections: synced, environments: [] }, base: before }));
+    if (p.status !== 'ready') throw new Error(p.status);
+    expect(idsIn(p.send.collections)).toBe(onGitHub);
+    const update = baseAfterPush({ scope, sent: p.send, local, rebase: p.report.rebase, base: before });
+    const next = rebaseCollections(local.collections, p.send.collections, { ...before, ...update.hashes }, new Set(['c1']));
+    expect([next.incoming, next.conflicts, idsIn(next.merged)]).toEqual([0, [], idsIn(local.collections)]);
   });
 });

@@ -2,6 +2,7 @@ import type { CollectionItem } from '@/app/types/CollectionItem';
 import type { Environment } from '@/app/types/Environment';
 import { applyEnvironmentChanges, diffEnvironments } from '@/lib/environmentDiff';
 import { withoutSessionTokens } from '@/lib/jwt';
+import { discardHiddenDifference } from './envMerge';
 import { withLocalOnlyValues } from './pulledEnvironments';
 import { prettyJsonText } from '@/lib/prettyJson';
 import { isLikelySecretValue, maskValueAgainst } from '@/lib/secretScan';
@@ -189,8 +190,8 @@ function ancestorsIn(tree: CollectionItem[], id: string): CollectionItem[] {
 export function discardEnvironmentChange(local: Environment[], remote: Environment[], label: string): Environment[] {
   const theirs = withLocalOnlyValues(withoutSessionTokens(remote), local);
   const node = diffEnvironments(local, theirs).find(n => n.path.join(' › ') === label);
-  if (!node) return local;
-  return applyEnvironmentChanges(local, theirs, new Set([node.id]));
+  // A mesma linha pode ser também o nome, ou a entrada desligada, que o diff não vê.
+  return discardHiddenDifference(node ? applyEnvironmentChanges(local, theirs, new Set([node.id])) : local, theirs, label);
 }
 
 /** Favorito é só desta máquina: o item que volta do GitHub mantém o daqui. */

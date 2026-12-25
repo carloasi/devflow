@@ -236,6 +236,7 @@ const en = {
   scPickImplied: 'Goes along with the selected folder or collection.',
   scPickDeleted: 'A deleted item goes with its folder, its collection or the whole workspace.',
   scPickEnv: 'The whole environment is sent, not one variable.',
+  scPickEnvDeleted: 'A deleted environment is removed from GitHub when the whole workspace is sent.',
   scSendPicked: (n: number) => `Send ${n} selected`,
   scClearPicks: 'Clear selection',
   scCommitMessage: 'Commit message',
@@ -355,12 +356,13 @@ const en = {
   scDiscardEverythingTitle: (workspace: string) => `Discard everything not sent in "${workspace}"?`,
   scDiscardEverythingWarning:
     'The whole workspace on this computer becomes like GitHub, and your unsent changes are lost. "Undo" is available right after.',
-  scDiscardEverythingConfirm: (n: { created: number; changed: number; conflicts: number; envs: number; incoming: number }) =>
+  scDiscardEverythingConfirm: (n: { created: number; changed: number; conflicts: number; envs: number; markers: number; incoming: number }) =>
     [
       n.created && `${n.created} item(s) created here will be deleted (they are not on GitHub).`,
       n.changed && `${n.changed} changed, moved or deleted item(s) go back to the GitHub version.`,
       n.conflicts && `${n.conflicts} conflict(s) take the GitHub version.`,
       n.envs && `${n.envs} environment change(s) go back to GitHub; environments and variables created here are deleted.`,
+      n.markers && `${n.markers} marker change(s) go back to GitHub.`,
       n.incoming && `${n.incoming} change(s) waiting to be received come in too.`,
       'Nothing is sent.',
     ].filter(Boolean).join(' '),
@@ -771,6 +773,7 @@ const ptBR: SyncDiffStrings = {
   scPickImplied: 'Vai junto com a pasta ou a collection selecionada.',
   scPickDeleted: 'Um item apagado vai com a pasta dele, com a collection ou com o workspace inteiro.',
   scPickEnv: 'O environment vai inteiro, e não uma variável só.',
+  scPickEnvDeleted: 'Um environment apagado sai do GitHub quando o workspace inteiro é enviado.',
   scSendPicked: (n: number) => `Enviar ${n} selecionado(s)`,
   scClearPicks: 'Limpar seleção',
   scCommitMessage: 'Mensagem do commit',
@@ -886,12 +889,13 @@ const ptBR: SyncDiffStrings = {
   scDiscardEverythingTitle: (workspace: string) => `Descartar tudo o que não foi enviado em "${workspace}"?`,
   scDiscardEverythingWarning:
     'O workspace inteiro neste computador fica igual ao GitHub, e as suas mudanças não enviadas são perdidas. O "Desfazer" fica disponível logo em seguida.',
-  scDiscardEverythingConfirm: (n: { created: number; changed: number; conflicts: number; envs: number; incoming: number }) =>
+  scDiscardEverythingConfirm: (n: { created: number; changed: number; conflicts: number; envs: number; markers: number; incoming: number }) =>
     [
       n.created && `${n.created} item(ns) criado(s) aqui será(ão) apagado(s) (não existem no GitHub).`,
       n.changed && `${n.changed} item(ns) alterado(s), movido(s) ou apagado(s) volta(m) à versão do GitHub.`,
       n.conflicts && `${n.conflicts} conflito(s) fica(m) com a versão do GitHub.`,
       n.envs && `${n.envs} mudança(s) de environment volta(m) ao GitHub; environments e variáveis criados aqui são apagados.`,
+      n.markers && `${n.markers} mudança(s) de marcador volta(m) ao GitHub.`,
       n.incoming && `${n.incoming} mudança(s) a receber entra(m) junto.`,
       'Nada é enviado.',
     ].filter(Boolean).join(' '),

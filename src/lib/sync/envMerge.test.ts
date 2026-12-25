@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Environment } from '@/app/types/Environment';
-import { envKeepMineIds, environmentHashes, rebaseEnvironments } from './envMerge';
+import { adoptedRemoteEnvBase, discardHiddenDifference, envKeepMineIds, environmentHashes, rebaseEnvironments } from './envMerge';
 import { withoutSessionTokens } from '@/lib/jwt';
 
 const env = (vars: Record<string, string>, id = 'e1', name = 'tst'): Environment => ({
@@ -194,6 +194,31 @@ describe('nome e variáveis desabilitadas', () => {
     expect(oldOf(rebaseEnvironments(withOff('1'), withOff(null), b).merged)).toEqual([]);
     expect(oldOf(rebaseEnvironments(withOff('meu'), withOff('2'), b).merged)).toEqual(['meu']);
     expect(oldOf(rebaseEnvironments(withOff(null), withOff('1'), b).merged)).toEqual([]);
+  });
+
+  it('descartado (os dois tinham mudado), a próxima mudança do colega entra', () => {
+    const theirs = withOff('2', 'hml');
+    let mine = withOff('meu', 'meu');
+    mine = discardHiddenDifference(mine, theirs, 'meu › old');
+    mine = discardHiddenDifference(mine, theirs, 'meu');
+    const adopted = { ...b, ...adoptedRemoteEnvBase(mine, theirs, b).hashes };
+    const r = rebaseEnvironments(mine, withOff('3', 'prd'), adopted);
+    expect([r.merged[0].name, oldOf(r.merged), r.keptMine]).toEqual(['prd', ['3'], 0]);
+  });
+
+  it('o que mudou aqui aparece pra enviar, com os dois valores, e some depois de enviado', () => {
+    const names = (mine: Environment[], theirs = withOff('1'), from: typeof b | null = b) => {
+      const r = rebaseEnvironments(mine, theirs, from);
+      return [r.outgoingNames, r.keptMineNames, r.incomingNames];
+    };
+    expect(names(withOff('1', 'meu'))).toEqual([['meu'], [], []]);
+    expect(names(withOff('meu'))).toEqual([['tst › old'], [], []]);
+    expect(names(withOff(null))).toEqual([['tst › old'], [], []]);
+    expect(names(withOff('meu'), withOff('2'))).toEqual([[], ['tst › old'], []]);
+    expect(names(withOff('1'), withOff('2'))).toEqual([[], [], ['tst › old']]);
+    expect(names(withOff('1'))).toEqual([[], [], []]);
+    expect(names(withOff('1', 'meu'), withOff('1'), null)).toEqual([['meu'], [], []]);
+    expect(rebaseEnvironments(withOff('meu'), withOff('1'), b).values['tst › old']).toEqual({ local: 'meu', remote: '1' });
   });
 });
 

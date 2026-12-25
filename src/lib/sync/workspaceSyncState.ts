@@ -4,7 +4,7 @@ import { diffEnvironments } from '@/lib/environmentDiff';
 import { withoutSessionTokens } from '@/lib/jwt';
 import { compareWorkspaces } from '@/lib/remoteComparison';
 import { matchesSyncBase, type NodeHashes } from '@/lib/syncBase';
-import { ENV_BASE_PREFIX, environmentHashes, envVarsPrefix, rebaseEnvironments } from './envMerge';
+import { ENV_BASE_PREFIX, environmentHashes, envVarsPrefix, hiddenDifferences, rebaseEnvironments } from './envMerge';
 import { ROOT_FIELD } from './fieldMerge';
 import { rebaseCollections } from './rebase';
 
@@ -211,7 +211,9 @@ export function environmentsSeenAfterDiscard(
   const { incomingNames, keptMineNames } = rebaseEnvironments(local, remote, base);
   const waiting = [...incomingNames, ...keptMineNames];
   if (waiting.length === 0) return 'environments';
-  const theirs = remote.find(e => e.name === name);
+  // Pelo id: renomeado aqui, o nome de lá é outro.
+  const mine = local.find(e => e.name === name);
+  const theirs = remote.find(e => e.id === mine?.id) ?? remote.find(e => e.name === name);
   if (!theirs || waiting.some(label => label === name || label.startsWith(`${name} › `))) return null;
   return { rootIds: [theirs.id] };
 }
@@ -222,5 +224,6 @@ export function environmentsSeenAfterDiscard(
  */
 export function envPendingAfterDiscard(env: Environment, theirs: Environment | undefined): 'mark' | 'clear' {
   if (!theirs) return 'mark';
-  return diffEnvironments(withoutSessionTokens([env]), withoutSessionTokens([theirs])).length > 0 ? 'mark' : 'clear';
+  const differs = diffEnvironments(withoutSessionTokens([env]), withoutSessionTokens([theirs])).length + hiddenDifferences([env], [theirs]).length > 0;
+  return differs ? 'mark' : 'clear';
 }

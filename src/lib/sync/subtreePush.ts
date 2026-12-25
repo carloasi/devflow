@@ -64,11 +64,7 @@ export function withSubtreeFrom(
 
   const out: CollectionItem = structuredClone(remoteRoot);
 
-  // Tira a cópia de lá (o item pode até ter mudado de pasta aqui).
-  const theirs = locate(out, itemId);
-  if (theirs?.parent) theirs.parent.item!.splice(theirs.index, 1);
-
-  // E o que foi movido daqui de fora pra DENTRO dele: continuava também na
+  // O que foi movido daqui de fora pra DENTRO dele: continuava também na
   // pasta antiga de lá, e o GitHub ficava com o mesmo item duas vezes.
   const inside = (node: CollectionItem): void => {
     for (const child of node.item ?? []) {
@@ -79,7 +75,17 @@ export function withSubtreeFrom(
   };
   inside(mine.node);
 
-  place(out, mergedRoot, mine, structuredClone(mine.node));
+  // E a cópia de lá (o item pode até ter mudado de pasta aqui). Na mesma pasta
+  // dos dois lados, troca no lugar que ele tem lá: a ordem da pasta é mudança
+  // dela, não do item, e mexida aqui o próximo sync a lia como ordem nova do
+  // GitHub (ou como conflito).
+  const theirs = locate(out, itemId);
+  if (theirs?.parent && theirs.parent.id === mine.parent?.id) {
+    theirs.parent.item!.splice(theirs.index, 1, structuredClone(mine.node));
+  } else {
+    if (theirs?.parent) theirs.parent.item!.splice(theirs.index, 1);
+    place(out, mergedRoot, mine, structuredClone(mine.node));
+  }
 
   // O que saiu de lá com as remoções acima mas aqui só mudou de pasta: vai
   // pro lugar novo, com o conteúdo de lá (a edição dele não foi escolhida).
@@ -122,14 +128,24 @@ function place(
     }
     // Pasta nova aqui: entra vazia, só com o caminho até o item.
     const shell: CollectionItem = { ...structuredClone({ ...ancestor, item: undefined }), item: [] };
-    const siblings = (parent.item ??= []);
-    const at = locate(mergedRoot, ancestor.id)?.index ?? siblings.length;
-    siblings.splice(Math.min(at, siblings.length), 0, shell);
+    insertLikeHere((parent.item ??= []), locate(mergedRoot, ancestor.id)?.parent?.item ?? [], shell);
     parent = shell;
   }
 
-  const siblings = (parent.item ??= []);
-  siblings.splice(Math.min(mine.index, siblings.length), 0, node);
+  insertLikeHere((parent.item ??= []), mine.parent?.item ?? [], node);
+}
+
+/**
+ * Insere entre os irmãos de lá na posição que `node` tem entre os daqui
+ * (`here`): depois do vizinho de cima mais próximo que existe lá. Pelo índice
+ * daqui, os irmãos que ainda não subiram o empurravam pro lugar errado.
+ */
+function insertLikeHere(siblings: CollectionItem[], here: CollectionItem[], node: CollectionItem): void {
+  const index = here.findIndex(c => c.id === node.id);
+  const indexThere = (c: CollectionItem) => siblings.findIndex(s => s.id === c.id);
+  const above = here.slice(0, Math.max(index, 0)).reverse().map(indexThere).find(i => i >= 0);
+  const below = here.slice(index + 1).map(indexThere).find(i => i >= 0);
+  siblings.splice(above !== undefined ? above + 1 : below ?? siblings.length, 0, node);
 }
 
 /** Cada id e a collection (raiz) em que ele está. */

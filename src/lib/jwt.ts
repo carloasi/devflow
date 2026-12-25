@@ -48,14 +48,16 @@ export function withoutSessionTokens<T>(environments: T[]): T[] {
 
 /**
  * Dois estados de um environment são iguais pro GitHub? Compara tudo menos o
- * valor dos tokens de sessão (que não sobem) e o `isDirty` (que é controle).
+ * valor dos tokens de sessão (que não sobem), o `isDirty` (que é controle) e a
+ * cor (escolha desta máquina, ver sync/pulledEnvironments).
  * É o que decide se uma edição acende o "não sincronizado": colar um token
  * novo no editor acendia, e nada o apagava — não havia o que enviar.
  */
-export function sameForSync<T extends { values?: unknown; isDirty?: boolean }>(a: T, b: T): boolean {
+export function sameForSync<T extends { values?: unknown; isDirty?: boolean; color?: unknown }>(a: T, b: T): boolean {
   const strip = (env: T) => {
     const copy: Partial<T> = { ...withoutSessionTokens([env])[0] };
     delete copy.isDirty;
+    delete copy.color;
     return JSON.stringify(copy);
   };
   return strip(a) === strip(b);

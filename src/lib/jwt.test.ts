@@ -53,6 +53,8 @@ describe('sameForSync', () => {
   })
   it('qualquer outra mudança conta', () => {
     expect(sameForSync(syncEnv({ url: 'a' }), syncEnv({ url: 'b' }))).toBe(false)
+    // A cor é só desta máquina.
+    expect(sameForSync({ ...syncEnv({ url: 'a' }), color: 1 }, { ...syncEnv({ url: 'a' }), color: 2 })).toBe(true)
     // JWT numa variável sem nome de token não é token de sessão: conta.
     expect(sameForSync(syncEnv({ serviceKey: '' }), syncEnv({ serviceKey: JWT }))).toBe(false)
   })

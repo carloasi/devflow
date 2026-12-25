@@ -60,3 +60,21 @@ describe('withSubtreeFrom', () => {
     expect(withSubtreeFrom(folder('c', [req('a')]), folder('c', []), 'a')).toBeNull();
   });
 });
+
+describe('order in a partial push', () => {
+  const ids = (item: CollectionItem | null) => item!.item!.map(i => i.id).join(' ');
+
+  it('a reordered folder does not go along with one edited item', () => {
+    const remote = folder('c', [req('a'), req('b'), req('d')]);
+    const mine = folder('c', [req('d'), req('b'), req('a', 'mine')]);
+    expect(shape(withSubtreeFrom(remote, mine, 'a')!)).toEqual({ c: ['a:mine', 'b:', 'd:'] });
+  });
+
+  it('a new item goes next to the neighbours GitHub has, not at the index it has here', () => {
+    const remote = folder('c', [req('a'), req('b')]);
+    expect(ids(withSubtreeFrom(remote, folder('c', [req('n'), req('m'), req('a'), req('b')]), 'm'))).toBe('m a b');
+    expect(ids(withSubtreeFrom(remote, folder('c', [req('n'), req('a'), req('m'), req('b')]), 'm'))).toBe('a m b');
+    // A pasta que ainda não existe lá segue a mesma regra.
+    expect(ids(withSubtreeFrom(remote, folder('c', [req('n'), req('a'), folder('f', [req('x')]), req('b')]), 'x'))).toBe('a f b');
+  });
+});

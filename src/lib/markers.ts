@@ -565,6 +565,24 @@ export function markerChangesFromRemote(local: Marker[], remote: Marker[] | null
   return out;
 }
 
+/**
+ * O que ENVIAR o catálogo mudaria no GitHub (o mesmo catalogForPush do push).
+ * `remote` null = ainda não há catálogo lá, como em catalogForPush.
+ */
+export function markerChangesToSend(local: Marker[], remote: Marker[] | null, base?: MarkerBase): MarkerChanges {
+  const out: MarkerChanges = { added: [], changed: [], removed: [] };
+  const there = new Map((remote ?? []).map(m => [m.id, m]));
+  const send = catalogForPush(local, remote, base);
+  for (const m of send) {
+    const before = there.get(m.id);
+    if (!before) out.added.push(m.name);
+    else if (markerPrint(before) !== markerPrint(m)) out.changed.push(m.name);
+  }
+  const sent = new Set(send.map(m => m.id));
+  out.removed.push(...(remote ?? []).filter(m => !sent.has(m.id)).map(m => m.name));
+  return out;
+}
+
 export function markerChangeCount(changes: MarkerChanges): number {
   return changes.added.length + changes.changed.length + changes.removed.length;
 }

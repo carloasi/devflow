@@ -34,8 +34,9 @@ import {
   type SyncCenterTab,
   SyncSetupError,
 } from '@/lib/sync/syncCenterStore'
+import { markerChangeCount } from '@/lib/markers'
 import { filterOverview, overviewCounts, type SyncItem, type SyncOverview } from '@/lib/sync/syncOverview'
-import { pushedChanges, summarizeChanges } from '@/lib/sync/pushPlan'
+import { environmentChange, pushedChanges, pushedMarkers, summarizeChanges } from '@/lib/sync/pushPlan'
 import { TextDiffView } from '@/components/SyncDiff/TextDiffView'
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -141,9 +142,10 @@ function PickBox({ pick, busy, className = '' }: { pick: Pick; busy?: boolean; c
   )
 }
 
-/** O item de cima leva este no envio: a collection dele, ou uma pasta acima. */
+/** O item de cima leva este no envio: a collection dele, uma pasta acima, ou a request de um exemplo. */
 function sentWith(parent: SyncItem, item: SyncItem): boolean {
-  if (parent.id === item.id || parent.rootId !== item.rootId || parent.kind !== 'folder') return false
+  if (parent.id === item.id || parent.rootId !== item.rootId) return false
+  if (parent.kind !== 'folder' && !(parent.kind === 'request' && item.kind === 'example')) return false
   if (parent.id === parent.rootId) return true
   const above = parent.localPath ?? parent.path
   const path = item.localPath ?? item.path
@@ -1055,7 +1057,11 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
   const sendable = shown?.outgoing ?? []
   const pickedItems = sendable.filter(i => picked.has(i.id) && i.rootId && i.change !== 'deleted')
   const impliedBy = (item: SyncItem) => pickedItems.some(p => sentWith(p, item))
-  const sendableEnvs = shown ? [...new Set([...shown.envOutgoing, ...shown.envKeptMine].map(name => name.split(' › ')[0]))] : []
+  // Apagado aqui não sobe sozinho: quem tira o arquivo de lá é o push do workspace.
+  const envDeleted = (name: string) => environmentChange(shown?.envValues?.[name]) === 'deleted'
+  const sendableEnvs = shown
+    ? [...new Set([...shown.envOutgoing, ...shown.envKeptMine].map(name => name.split(' › ')[0]))].filter(name => !envDeleted(name))
+    : []
   const pickedEnvs = sendableEnvs.filter(name => picked.has(`env:${name}`))
   const goingItems = sendable.filter(i => pickedItems.includes(i) || impliedBy(i))
   const pickedCount = goingItems.length + pickedEnvs.length
@@ -1080,11 +1086,12 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
   // Uma caixa por environment: a das outras variáveis dele só acompanha.
   const pickOfEnv = (row: string, index: number): Pick => {
     const name = row.split(' › ')[0]
+    const deleted = envDeleted(name)
     return {
       checked: pickedEnvs.includes(name),
-      locked: envNames.findIndex(e => e.name.split(' › ')[0] === name) !== index,
+      locked: deleted || envNames.findIndex(e => e.name.split(' › ')[0] === name) !== index,
       label: t.scPickItem(name),
-      title: t.scPickEnv,
+      title: deleted ? t.scPickEnvDeleted : t.scPickEnv,
       toggle: () => togglePick(`env:${name}`),
     }
   }
@@ -1098,11 +1105,13 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
       : undefined
   // A mensagem que o commit leva se a pessoa não escrever outra (a mesma conta do push).
   const autoMessage = shown
-    ? summarizeChanges(
-        pickScope
-          ? pushedChanges(goingItems, pickedEnvs)
-          : pushedChanges(shown.outgoing, [...shown.envOutgoing, ...shown.envKeptMine])
-      )
+    ? summarizeChanges([
+        ...(pickScope
+          ? pushedChanges(goingItems, pickedEnvs, shown.envValues)
+          : pushedChanges(shown.outgoing, [...shown.envOutgoing, ...shown.envKeptMine], shown.envValues)),
+        // O catálogo vai junto com qualquer collection.
+        ...((pickScope ? goingItems.length > 0 : !filter?.environmentName) ? pushedMarkers(overview?.markersOutgoing) : []),
+      ])
     : ''
   // O que vai subir, contado ANTES da ação — pra faixa dizer o que foi
   // enviado, e não só "pushed to GitHub".
@@ -1211,6 +1220,7 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
       changed: overview.outgoing.length - created.length,
       conflicts: overview.conflicts.length,
       envs: overview.envOutgoing.length + overview.envKeptMine.length,
+      markers: markerChangeCount(overview.markersOutgoing ?? { added: [], changed: [], removed: [] }),
       incoming: total.incoming,
     })
   }
@@ -1239,11 +1249,12 @@ function SyncCenterBody({ workspace, loadOverview, lastChangeOf, runAction, disc
   useEffect(() => () => {
     syncAllOverride = null
   }, [])
-  const markerRows = shown && activeTab === 'incoming'
+  const markerChanges = activeTab === 'incoming' ? shown?.markers : activeTab === 'outgoing' ? shown?.markersOutgoing : undefined
+  const markerRows = markerChanges
     ? [
-        ...shown.markers.added.map(name => ({ name, kind: 'new' })),
-        ...shown.markers.changed.map(name => ({ name, kind: 'changed' })),
-        ...shown.markers.removed.map(name => ({ name, kind: 'deleted' })),
+        ...markerChanges.added.map(name => ({ name, kind: 'new' })),
+        ...markerChanges.changed.map(name => ({ name, kind: 'changed' })),
+        ...markerChanges.removed.map(name => ({ name, kind: 'deleted' })),
       ]
     : []
   const settingsButton = errorInSettings && openSettings && (

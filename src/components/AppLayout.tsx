@@ -128,7 +128,7 @@ import { changedFieldLabels, describeChanges } from '@/lib/unsavedChanges';
 import { stripTabsForSession, sameSessionTabs } from '@/lib/tabSessions';
 import { safeSetItem, sweepDeadKeys } from '@/lib/safeStorage';
 import { loadWorkspaceLocalData, loadWorkspaceMarkers, saveWorkspaceCollections, saveWorkspaceEnvironments, saveWorkspaceMarkers } from '@/storage/localSyncStore';
-import { type Marker, MARKER_BASE_PREFIX, markerBaseHashes, markerChangeCount, markerChangesFromRemote, mergeCatalogs, purgeOrphans, remapMarkers } from '@/lib/markers';
+import { type Marker, MARKER_BASE_PREFIX, markerBaseHashes, markerChangeCount, markerChangesFromRemote, markerChangesToSend, mergeCatalogs, purgeOrphans, remapMarkers } from '@/lib/markers';
 import {
   markCollectionsPendingPush,
   markEnvironmentsPendingPush,
@@ -183,8 +183,7 @@ function waitForSyncTurn(what: string): Promise<string | null> {
     },
   });
 }
-import { baseAfterPush, preparePush, type PushReport, type PushRequest, type PushScope } from '@/lib/sync/pushPipeline';
-import { summarizeChanges } from '@/lib/sync/pushPlan';
+import { baseAfterPush, preparePush, rateLimitRetry, type PushReport, type PushRequest, type PushScope } from '@/lib/sync/pushPipeline';
 import { sameContent } from '@/lib/canonicalCompare';
 import { exampleNameFor } from '@/lib/exampleName';
 import { withLocalOnlyValues } from '@/lib/sync/pulledEnvironments';
@@ -3173,7 +3172,8 @@ useEffect(() => {
     environments
       .filter(e => e?.id)
       .map(e => {
-        const { isDirty: _ignored, ...content } = e;
+        // A cor é escolha desta máquina: a de lá nunca é recebida.
+        const { isDirty: _ignored, color: _local, ...content } = e;
         const values = (content.values ?? []).map(v =>
           isSessionToken(v.key, v.value) ? { ...v, value: '[jwt]' } : v
         );
@@ -4915,12 +4915,15 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     // O catálogo de marcadores não entra no merge das collections: o que
     // receber mudaria aqui (o mesmo mergeCatalogs do pull, sem aplicar).
     const markers = markerChangesFromRemote(markersRef.current, remote.markers ?? null, base);
+    // Existe lá e não deu pra ler: o push também o deixa de fora.
+    const markersKnown = !!remote.markers || remote.markersMissing;
+    const markersOutgoing = markersKnown ? markerChangesToSend(markersRef.current, remote.markers, base) : undefined;
     // shas/idsByPath/wsRemotePath: pro "Descartar" marcar como sincronizado
     // exatamente o que ele acabou de igualar (ver markDiscardedSynced) — a
     // prévia nunca entra em lastFetched (de propósito, ver fetchRemoteWorkspace),
     // então quem descarta tem que levar essa versão consigo.
     return {
-      result, envResult, baseItemOf, markers, remoteKey, remoteTree, remoteEnvs, remoteMarkers: remote.markers ?? null,
+      result, envResult, baseItemOf, markers, markersOutgoing, remoteKey, remoteTree, remoteEnvs, remoteMarkers: markersKnown ? remote.markers ?? [] : null,
       wsRemotePath: workspaceRemotePath(workspaceName), shas: remote.shas, idsByPath: remote.idsByPath,
     };
   }, [importData, syncText]);
@@ -4986,7 +4989,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       wsRemotePath: merge.wsRemotePath, shas: merge.shas, idsByPath: merge.idsByPath,
     };
     const overview = withContentPreviews(
-      buildSyncOverview(merge.result, merge.envResult, merge.baseItemOf, merge.markers),
+      buildSyncOverview(merge.result, merge.envResult, merge.baseItemOf, merge.markers, merge.markersOutgoing),
       collectionsRef.current,
       merge.result.remote
     );
@@ -5026,13 +5029,15 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       if (target.envName) {
         const next = discardEnvironmentChange(environmentsRef.current, peek.remoteEnvs, target.envName);
         if (next === environmentsRef.current) return failed(syncText.scDiscardNothing(target.label));
+        const envName = target.envName.split(' › ')[0];
+        // Pelo id: descartar o nome novo devolve o antigo.
+        const before = environmentsRef.current.find(e => e.name === envName);
+        const env = next.find(e => (before ? e.id === before.id : e.name === envName));
+        const theirs = peek.remoteEnvs.find(e => e.id === env?.id) ?? peek.remoteEnvs.find(e => e.name === envName);
         suppressEnvPendingMarkRef.current = true;
         environmentsRef.current = next;
         setEnvironments(next);
         // Pendência dos environments: só o que ainda difere do GitHub.
-        const envName = target.envName.split(' › ')[0];
-        const env = next.find(e => e.name === envName);
-        const theirs = peek.remoteEnvs.find(e => e.name === envName);
         if (env) {
           if (envPendingAfterDiscard(env, theirs) === 'mark') markEnvironmentsPendingPush(workspace, [env.id]);
           else {
@@ -5046,7 +5051,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
         await recordAdoptedBase(workspace, adoptedRemoteEnvBase(next, peek.remoteEnvs, await loadSyncBase(workspace)));
         // Sem nada mais a receber, o arquivo conta como visto, e o "↓N mudou
         // no GitHub" (e o aviso) deixa de contá-lo.
-        const seen = environmentsSeenAfterDiscard(next, peek.remoteEnvs, await loadSyncBase(workspace), envName);
+        const seen = environmentsSeenAfterDiscard(next, peek.remoteEnvs, await loadSyncBase(workspace), env?.name ?? envName);
         if (seen) await githubSyncRef.current?.markDiscardedSynced(seen, fetched);
         return { result: 'done', messages: [{ type: 'success', message: syncText.scDiscarded(target.label), action: undo }] };
       }
@@ -5116,11 +5121,17 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
       environmentsRef.current = next.environments;
       setCollections(next.collections);
       setEnvironments(next.environments);
+      // Junto com a árvore: a união acima mantinha o que você mudou no catálogo.
+      if (peek.remoteMarkers) {
+        markersRef.current = peek.remoteMarkers;
+        setMarkers(peek.remoteMarkers);
+      }
       clearWorkspacePendingPush(workspace);
       setPendingPush(readPendingPush(workspace));
       setKnownConflicts(workspace, 0);
       await saveWorkspaceCollections(workspace, next.collections);
       await saveWorkspaceEnvironments(workspace, next.environments);
+      if (peek.remoteMarkers) await saveWorkspaceMarkers(workspace, peek.remoteMarkers);
       // Local = GitHub: vira a base. Com a antiga, o que veio junto pareceria
       // mudança sua, e a próxima do colega ali viraria conflito falso.
       await recordSyncBase(
@@ -6346,7 +6357,7 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
           force: mode === 'force',
           label,
           message: message ?? (prepared.report.changes.length > 0 ? undefined : pushMessageFor(workspace, scope, label)),
-          changes: summarizeChanges(prepared.report.changes),
+          changes: prepared.report.changes,
           // A gravação é parte deste push: segue com a trava dele.
           lockToken: lock,
         });
@@ -6402,22 +6413,20 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
         const retries = rateLimitRetryRef.current;
         const retryKey = JSON.stringify([request.workspace, request.scope]);
         clearTimeout(retries.get(retryKey));
-        const at = new Date(Date.now() + e.retryAfterMs + 5_000);
-        const when = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const { retry, delay, scheduled, notice } = rateLimitRetry({ ...request, message }, { message: e.message, retryAfterMs: e.retryAfterMs }, label);
         retries.set(retryKey, setTimeout(() => {
           retries.delete(retryKey);
-          void runPushRef.current?.({ workspace: request.workspace, scope: request.scope, mode: request.mode, message });
-        }, at.getTime() - Date.now()));
+          void runPushRef.current?.(retry);
+        }, delay));
         const cancel = () => {
           clearTimeout(retries.get(retryKey));
           retries.delete(retryKey);
           toast.info('Automatic push cancelled.');
         };
-        const message = `${e.message} "${label}" will be pushed again automatically at ${when}.`;
-        gh?.report('error', message);
-        reportSyncStatus('error', message, { label: 'Cancel', run: cancel });
+        gh?.report('error', notice);
+        reportSyncStatus('error', notice, { label: 'Cancel', run: cancel });
         toast.warning('GitHub rate limit reached', {
-          description: `"${label}" will be pushed again automatically at ${when}.`,
+          description: scheduled,
           duration: 15000,
           action: { label: 'Cancel', onClick: cancel },
         });

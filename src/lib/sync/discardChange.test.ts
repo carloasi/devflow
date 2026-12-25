@@ -103,6 +103,15 @@ describe('discardEnvironmentChange', () => {
     const out = discardEnvironmentChange(local, remote, '5by5 › url')[0].values;
     expect(Object.fromEntries(out.map(v => [v.key, v.value]))).toEqual({ url: 'https://antigo', other: 'a', bearerToken: JWT });
   });
+
+  it('o nome e a variável desligada também voltam', () => {
+    const off = (value: string) => ({ key: 'old', value, enabled: false, type: 'default' });
+    const remote = [{ ...env({ url: 'u' })[0], values: [...env({ url: 'u' })[0].values, off('1')] }];
+    const local = [{ ...remote[0], name: 'Novo', values: [remote[0].values[0], off('2')] }];
+    expect(discardEnvironmentChange(local, remote, 'Novo')[0].name).toBe('5by5');
+    const back = discardEnvironmentChange(local, remote, 'Novo › old')[0];
+    expect([back.name, back.values.map(v => v.value)]).toEqual(['Novo', ['u', '1']]);
+  });
 });
 
 describe('prévia de itens novos e movidos', () => {

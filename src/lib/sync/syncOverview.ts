@@ -59,6 +59,8 @@ export interface SyncOverview {
    * receber a mudança.
    */
   markers: MarkerChanges;
+  /** O que você mudou no catálogo e vai junto no push do workspace. */
+  markersOutgoing?: MarkerChanges;
 }
 
 const NO_MARKERS: MarkerChanges = { added: [], changed: [], removed: [] };
@@ -68,7 +70,8 @@ export function buildSyncOverview(
   envResult: Pick<EnvRebaseResult, 'incomingNames' | 'outgoingNames' | 'keptMineNames'> &
     Partial<Pick<EnvRebaseResult, 'sessionTokenNames' | 'values'>>,
   baseItemOf?: BaseItemOf,
-  markers: MarkerChanges = NO_MARKERS
+  markers: MarkerChanges = NO_MARKERS,
+  markersOutgoing: MarkerChanges = NO_MARKERS
 ): SyncOverview {
   const preview = buildRemoteChangePreview(result, [], baseItemOf);
   return {
@@ -81,6 +84,7 @@ export function buildSyncOverview(
     envSessionTokens: envResult.sessionTokenNames ?? [],
     envValues: envResult.values ?? {},
     markers,
+    markersOutgoing,
   };
 }
 
@@ -139,13 +143,14 @@ export function filterOverview(
     envValues: overview.envValues ?? {},
     // Marcador é do workspace, não de uma collection ou environment.
     markers: NO_MARKERS,
+    markersOutgoing: NO_MARKERS,
   };
 }
 
 export function overviewCounts(overview: SyncOverview): { incoming: number; outgoing: number; conflicts: number } {
   return {
     incoming: overview.incoming.length + overview.envIncoming.length + markerChangeCount(overview.markers ?? NO_MARKERS),
-    outgoing: overview.outgoing.length + overview.envOutgoing.length + overview.envKeptMine.length,
+    outgoing: overview.outgoing.length + overview.envOutgoing.length + overview.envKeptMine.length + markerChangeCount(overview.markersOutgoing ?? NO_MARKERS),
     conflicts: overview.conflicts.length,
   };
 }

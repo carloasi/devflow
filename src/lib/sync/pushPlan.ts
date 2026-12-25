@@ -1,4 +1,5 @@
 import { stripStarredFlags } from '@/components/collection-tree/utils/tree.utils';
+import type { MarkerChanges } from '@/lib/markers';
 
 // ─────────────────────────────────────────────────────────────────────────
 // O QUE um push vai gravar no GitHub — separado de COMO grava.
@@ -259,7 +260,9 @@ export function summarizeChanges(changes: PushedChange[]): string {
  */
 export function pushedChanges(
   items: { id: string; path: string[]; change: PushedChange['change']; rootId?: string }[],
-  envNames: string[]
+  envNames: string[],
+  /** Os dois lados de cada linha: um environment inteiro só de um lado é novo ou apagado. */
+  envValues: Record<string, { local?: string; remote?: string }> = {}
 ): PushedChange[] {
   const seen = new Set<string>();
   const once = (key: string) => !seen.has(key) && !!seen.add(key);
@@ -270,8 +273,20 @@ export function pushedChanges(
     ...envNames
       .map(name => name.split(' › ')[0])
       .filter(name => once(`env:${name}`))
-      .map(name => ({ name: `environment ${name}`, change: 'changed' as const })),
+      .map(name => ({ name: `environment ${name}`, change: environmentChange(envValues[name]) })),
   ];
+}
+
+/** O que houve com um environment, pela linha dele inteiro (sem ela, só variáveis mudaram). */
+export function environmentChange(value: { local?: string; remote?: string } | undefined): 'new' | 'changed' | 'deleted' {
+  if (value?.local !== undefined && value.remote === undefined) return 'new';
+  return value?.remote !== undefined && value.local === undefined ? 'deleted' : 'changed';
+}
+
+/** Os marcadores na mesma lista: o catálogo vai junto com as collections. */
+export function pushedMarkers(changes: MarkerChanges | undefined): PushedChange[] {
+  const as = (names: string[], change: PushedChange['change']) => names.map(name => ({ name: `marker ${name}`, change }));
+  return changes ? [...as(changes.added, 'new'), ...as(changes.changed, 'changed'), ...as(changes.removed, 'deleted')] : [];
 }
 
 /** Mensagem de commit do push de um workspace — em inglês, como o resto. */

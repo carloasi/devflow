@@ -289,18 +289,84 @@ export function withNamesAndDisabled(
       // Desligada lá e mudada aqui: ficou a sua, ligada — sem uma segunda
       // entrada com a de lá.
       if (enabledByKey(next.values).has(key) && !theirsOn.has(key)) continue;
-      const isOld = (v: EnvironmentValue) => v.key === key && !v.enabled;
-      const at = next.values.findIndex(isOld);
-      const values = next.values.filter(v => !isOld(v));
-      const incoming = (theirsOff.get(key) ?? []).map(v => ({ ...v, id: crypto.randomUUID() }));
-      values.splice(at < 0 ? values.length : at, 0, ...incoming);
-      next = { ...next, values };
+      next = { ...next, values: withDisabled(next.values, key, theirsOff.get(key)) };
       const shown = shownValues(mineOff.get(key)?.[0], theirsOff.get(key)?.[0]);
       came(`${mine.name} › ${key}`, shown.local, shown.remote);
     }
     if (next !== current) changed.set(mine.id, next);
   }
   return changed.size > 0 ? merged.map(env => changed.get(env.id) ?? env) : merged;
+}
+
+/** As entradas desabilitadas de `key` passam a ser estas. */
+function withDisabled(values: EnvironmentValue[], key: string, theirs: EnvironmentValue[] | undefined): EnvironmentValue[] {
+  const isOld = (v: EnvironmentValue) => v.key === key && !v.enabled;
+  const at = values.findIndex(isOld);
+  const out = values.filter(v => !isOld(v));
+  out.splice(at < 0 ? out.length : at, 0, ...(theirs ?? []).map(v => ({ ...v, id: crypto.randomUUID() })));
+  return out;
+}
+
+/** Uma diferença que o diff de environments não mostra: o nome (sem `key`) ou uma variável desligada. */
+interface HiddenDifference {
+  local: Environment;
+  remote: Environment;
+  key?: string;
+}
+
+export function hiddenDifferences(local: Environment[], remote: Environment[]): HiddenDifference[] {
+  const out: HiddenDifference[] = [];
+  for (const pair of matchEnvironments(withoutSessionTokens(local), withoutSessionTokens(remote))) {
+    if (!pair.local || !pair.remote) continue;
+    const { local: mine, remote: theirs } = pair;
+    if ((mine.name ?? '') !== (theirs.name ?? '')) out.push({ local: mine, remote: theirs });
+    const mineOff = disabledByKey(mine.values);
+    const theirsOff = disabledByKey(theirs.values);
+    for (const key of new Set([...mineOff.keys(), ...theirsOff.keys()])) {
+      if (offHash(mineOff.get(key)) !== offHash(theirsOff.get(key))) out.push({ local: mine, remote: theirs, key });
+    }
+  }
+  return out;
+}
+
+const hiddenLabel = (name: string, key: string | undefined) => (key === undefined ? name : `${name} › ${key}`);
+
+/** Descartar uma dessas: `local` com o nome, ou a variável desligada, do GitHub. */
+export function discardHiddenDifference(local: Environment[], remote: Environment[], label: string): Environment[] {
+  const found = hiddenDifferences(local, remote).find(d => hiddenLabel(d.local.name, d.key) === label);
+  if (!found) return local;
+  const { key, remote: theirs } = found;
+  return local.map(env => {
+    if (env.id !== found.local.id) return env;
+    return key === undefined
+      ? { ...env, name: theirs.name }
+      : { ...env, values: withDisabled(env.values, key, disabledByKey(theirs.values).get(key)) };
+  });
+}
+
+/**
+ * Põe em `result` o que ainda difere depois da mescla e só o push resolve: sem
+ * isto, renomear um environment ou mudar uma variável desligada deixava a
+ * Central dizendo "tudo sincronizado", sem botão pra enviar.
+ */
+function listHidden(result: EnvRebaseResult, local: Environment[], remote: Environment[], base: NodeHashes | null): void {
+  const listed = new Set([...result.incomingNames, ...result.outgoingNames, ...result.keptMineNames]);
+  // O nome DAQUI, como nas outras linhas: o de lá pode ter acabado de entrar.
+  const names = new Map(local.map(env => [env.id, env.name]));
+  for (const { local: mine, remote: theirs, key } of hiddenDifferences(result.merged, remote)) {
+    const label = hiddenLabel(names.get(mine.id) ?? mine.name, key);
+    if (listed.has(label)) continue;
+    const baseId = baseIdOf(base, { local: mine, remote: theirs }, mine.id);
+    const mineOff = key === undefined ? undefined : disabledByKey(mine.values).get(key);
+    const theirsOff = key === undefined ? undefined : disabledByKey(theirs.values).get(key);
+    const recorded = base?.[key === undefined ? nameKey(baseId) : offKey(baseId, key)];
+    const there = key === undefined ? hashContent(theirs.name ?? '') : offHash(theirsOff);
+    if (base?.[envKey(baseId)] !== undefined && recorded !== there) {
+      result.keptMine++;
+      result.keptMineNames.push(label);
+    } else result.outgoingNames.push(label);
+    result.values[label] = key === undefined ? { local: mine.name, remote: theirs.name } : shownValues(mineOff?.[0], theirsOff?.[0]);
+  }
 }
 
 export function rebaseEnvironments(
@@ -322,6 +388,7 @@ export function rebaseEnvironments(
     result.incomingNames.push(label);
     result.values[label] = { local: before, remote: after };
   });
+  listHidden(result, local ?? [], remote ?? [], base);
   return result;
 }
 
