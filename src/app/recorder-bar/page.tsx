@@ -34,6 +34,8 @@ export default function RecorderBarPage() {
   useEffect(() => {
     const win = getCurrentWindow();
     const unlisten = win.listen<BarState>('recorder-bar:state', (e) => setState(e.payload));
+    // Pausada antes da barrinha abrir, ela ficava vazia: não havia estado novo a mandar.
+    void unlisten.then(() => win.emit('recorder-bar:ready'));
     return () => { void unlisten.then(f => f()); };
   }, []);
 

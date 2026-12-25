@@ -22,7 +22,7 @@ vi.mock('@tauri-apps/api/window', () => {
     constructor(public a: number, public b: number) {}
     toLogical() { return { x: this.a, y: this.b, width: this.a, height: this.b }; }
   }
-  return { currentMonitor: async () => screen.monitor, getCurrentWindow: () => ({}), PhysicalPosition: Physical, PhysicalSize: Physical };
+  return { currentMonitor: async () => screen.monitor, getCurrentWindow: () => ({ onCloseRequested: async (cb: (e?: unknown) => Promise<void>) => { listeners.close = cb; return () => {}; } }), PhysicalPosition: Physical, PhysicalSize: Physical };
 });
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async (name: string, cb: (e?: unknown) => void) => { listeners[name] = cb; return () => {}; },
@@ -65,6 +65,10 @@ const wait = async (ms: number) => {
   for (let t = 0; t < ms; t += 100) await act(async () => { await vi.advanceTimersByTimeAsync(100); });
 };
 const calls = (cmd: string) => invoke.mock.calls.filter(c => c[0] === cmd);
+
+const size = { width: 1920, height: 1080, toLogical: () => ({ width: 1920, height: 1080 }) };
+const position = { x: 0, y: 0, toLogical: () => ({ x: 0, y: 0 }) };
+const monitor = { position, size, scaleFactor: 1, workArea: { position, size } };
 
 async function openFullScreen() {
   await act(async () => { root.render(React.createElement(ScreenRecorder, { onClose: () => root.render(null) })); });
@@ -116,9 +120,7 @@ describe('ScreenRecorder', () => {
   });
 
   it('borda e contagem ficam numa janela fora da captura, e nada é desenhado no DevFlow', async () => {
-    const size = { width: 1920, height: 1080, toLogical: () => ({ width: 1920, height: 1080 }) };
-    const position = { x: 0, y: 0, toLogical: () => ({ x: 0, y: 0 }) };
-    screen.monitor = { position, size, scaleFactor: 1, workArea: { position, size } };
+    screen.monitor = monitor;
     await act(async () => { root.render(React.createElement(ScreenRecorder, { onClose: () => root.render(null) })); });
     await act(async () => { [...container.querySelectorAll('button')].find(b => b.textContent!.startsWith('Área da tela'))!.click(); });
     await wait(100);
@@ -161,6 +163,9 @@ describe('ScreenRecorder', () => {
     expect(Object.keys(globalKeys)).toEqual([]);
     await wait(4000);
     expect(Object.keys(globalKeys).sort()).toEqual(['F10', 'Shift+F9']);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+    await wait(100);
+    expect(calls('stop_screen_recording')).toHaveLength(0); // com o DevFlow em foco também não
     invoke.mockClear();
     await act(async () => { globalKeys.F10({ state: 'Pressed' }); });
     await act(async () => { globalKeys.F10({ state: 'Released' }); });
@@ -216,6 +221,70 @@ describe('ScreenRecorder', () => {
     await act(async () => { button('Exportar GIF').click(); });
     expect(calls('export_gif')).toEqual([['export_gif', { path: '/novo/video.mp4', parts: [[0, 20]], progress: expect.anything() }]]);
     expect(container.textContent).toContain('video.gif (1,5 MB)');
+  });
+
+  // Como o Tauri: a janela só fecha se ninguém impedir.
+  const closeApp = async () => {
+    let prevented = false;
+    let closing: unknown;
+    await act(async () => { closing = listeners.close({ preventDefault: () => { prevented = true; } }); });
+    await wait(300);
+    await closing;
+    return !prevented;
+  };
+
+  it('fechar o DevFlow gravando para e salva antes', async () => {
+    save.mockResolvedValue('/novo/video.mp4');
+    await openFullScreen();
+    await wait(4500);
+    expect(await closeApp()).toBe(true);
+    expect(calls('stop_screen_recording')).toHaveLength(1);
+    expect(calls('save_recording').at(-1)![1].destPath).toBe('/novo/video.mp4');
+    expect(windows.every(w => w.closed)).toBe(true);
+  });
+
+  it('fechar o DevFlow na contagem ou escolhendo a área não deixa janela nem captura pra trás', async () => {
+    screen.monitor = monitor;
+    await act(async () => { root.render(React.createElement(ScreenRecorder, { onClose: () => root.render(null) })); });
+    await act(async () => { [...container.querySelectorAll('button')].find(b => b.textContent!.startsWith('Área da tela'))!.click(); });
+    await wait(100);
+    expect(await closeApp()).toBe(true);
+    expect(windows.map(w => w.closed)).toEqual([true]);
+    expect(calls('start_screen_recording')).toHaveLength(0);
+
+    await act(async () => { root.render(null); });
+    windows.length = 0;
+    await openFullScreen();
+    await wait(500);
+    expect(await closeApp()).toBe(true);
+    expect(windows.map(w => w.closed)).toEqual([true]);
+    expect(calls('discard_recording')).toHaveLength(1);
+  });
+
+  it('desistir do "Salvar como" não apaga o vídeo: dá pra salvar depois, e o DevFlow não fecha antes disso', async () => {
+    const button = (text: string) => [...container.querySelectorAll('button')].find(b => b.textContent === text)!;
+    save.mockResolvedValue(null);
+    await openFullScreen();
+    await wait(4500);
+    expect(await closeApp()).toBe(false);
+    expect(container.textContent).toContain('ainda não foi salvo');
+    expect(calls('discard_recording')).toHaveLength(0);
+    expect(await closeApp()).toBe(false);
+    save.mockResolvedValue('/novo/video.mp4');
+    await act(async () => { button('Salvar').click(); });
+    await wait(100);
+    expect(calls('save_recording').at(-1)![1]).toEqual({ tempPath: 'temp.mp4', destPath: '/novo/video.mp4' });
+    expect(container.textContent).toContain('Vídeo salvo');
+  });
+
+  it('captura que acaba sozinha salva o que gravou e avisa, sem o aviso sumir', async () => {
+    save.mockResolvedValue('/novo/video.mp4');
+    await openFullScreen();
+    await wait(4500);
+    await act(async () => { listeners['recorder:ended'](); listeners['recorder:ended'](); });
+    await wait(15_000);
+    expect(calls('stop_screen_recording')).toHaveLength(1);
+    expect(container.textContent).toContain('parou sozinha');
   });
 
   it('parar duas vezes para uma só, e pasta padrão que sumiu pergunta onde salvar em vez de perder o vídeo', async () => {

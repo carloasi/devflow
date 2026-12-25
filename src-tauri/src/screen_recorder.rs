@@ -132,7 +132,7 @@ mod windows_impl {
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
-    use tauri::Manager;
+    use tauri::{Emitter, Manager};
     use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
     use windows_capture::encoder::{
         AudioSettingsBuilder, ContainerSettingsBuilder, VideoEncoder, VideoSettingsBuilder, VideoSettingsSubType,
@@ -154,6 +154,8 @@ mod windows_impl {
         path: String,
         region: Option<RegionArg>,
         quality: VideoQuality,
+        /// A captura acabou sem ninguém mandar parar: a tela precisa saber.
+        on_ended: Box<dyn Fn() + Send>,
     }
 
     pub struct Recorder {
@@ -173,6 +175,7 @@ mod windows_impl {
         last_frame: Vec<u8>,
         last_ticks: Option<i64>,
         outcome: Option<Result<(), String>>,
+        on_ended: Box<dyn Fn() + Send>,
     }
 
     impl Recorder {
@@ -196,6 +199,7 @@ mod windows_impl {
         fn fail(&mut self, message: String) -> RecorderError {
             self.encoder = None;
             self.outcome = Some(Err(message.clone()));
+            (self.on_ended)();
             message.into()
         }
 
@@ -264,6 +268,7 @@ mod windows_impl {
                 last_frame: Vec::new(),
                 last_ticks: None,
                 outcome: None,
+                on_ended: ctx.flags.on_ended,
             })
         }
 
@@ -296,12 +301,9 @@ mod windows_impl {
             let out_size = (area.width, area.height);
             match resolve_region(Some(area), frame_w, frame_h) {
                 Some(visible) => {
-                    let mut buffer = frame.buffer_crop(
-                        visible.x,
-                        visible.y,
-                        visible.x + visible.width,
-                        visible.y + visible.height,
-                    )?;
+                    let mut buffer = frame
+                        .buffer_crop(visible.x, visible.y, visible.x + visible.width, visible.y + visible.height)
+                        .inspect_err(|_| (self.on_ended)())?;
                     let row_pitch = buffer.row_pitch() as usize;
                     let size = (visible.width, visible.height);
                     copy_flipped(buffer.as_raw_buffer(), row_pitch, size, out_size, &mut self.last_frame);
@@ -318,9 +320,15 @@ mod windows_impl {
         }
 
         fn on_closed(&mut self) -> Result<(), Self::Error> {
-            // Janela fechou com a gravação ainda em aberto — finaliza o
-            // arquivo mesmo assim, senão o MP4 fica corrompido/incompleto.
-            Ok(self.finish()?)
+            // Janela fechou (ou o monitor foi desligado) com a gravação ainda em
+            // aberto — finaliza o arquivo mesmo assim, senão o MP4 fica
+            // corrompido/incompleto.
+            if self.last_ticks.is_none() {
+                return Err(self.fail("a tela ou a janela a gravar foi desconectada ou fechada.".into()));
+            }
+            let finished = self.finish();
+            (self.on_ended)();
+            Ok(finished?)
         }
     }
 
@@ -414,7 +422,11 @@ mod windows_impl {
         // então o destino final só é decidido (e o arquivo movido pra lá) em
         // save_recording, depois do stop.
         let path = temp_file_path();
-        let flags = RecorderFlags { path: path.clone(), region, quality };
+        let handle = app.clone();
+        let on_ended = Box::new(move || {
+            let _ = handle.emit("recorder:ended", ());
+        });
+        let flags = RecorderFlags { path: path.clone(), region, quality, on_ended };
 
         let control = match mode {
             CaptureMode::Window => {
@@ -476,7 +488,7 @@ mod windows_impl {
             let wait = |ms| std::thread::sleep(Duration::from_millis(ms));
             let path = temp_file_path();
             let region = Some(RegionArg { x: 11, y: 7, width: 641, height: 361 });
-            let flags = RecorderFlags { path: path.clone(), region, quality: VideoQuality::High };
+            let flags = RecorderFlags { path: path.clone(), region, quality: VideoQuality::High, on_ended: Box::new(|| {}) };
             let control = capture(Monitor::primary().unwrap(), false, flags).unwrap();
             wait(500);
             control.callback().lock().set_paused(false).unwrap();

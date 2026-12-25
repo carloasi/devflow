@@ -44,7 +44,7 @@ export interface ScreenRecorderProps {
   onError?: (message: string) => void;
 }
 
-type Phase = 'choosing-source' | 'selecting' | 'selecting-region' | 'countdown' | 'starting' | 'recording' | 'paused' | 'stopping' | 'saving' | 'done' | 'editing' | 'error';
+type Phase = 'choosing-source' | 'selecting' | 'selecting-region' | 'countdown' | 'starting' | 'recording' | 'paused' | 'stopping' | 'saving' | 'unsaved' | 'done' | 'editing' | 'error';
 type CaptureMode = 'window' | 'fullScreen';
 type RegionArg = { x: number; y: number; width: number; height: number };
 type BarWindow = { close: () => Promise<void>; emit: (event: string, payload?: unknown) => Promise<void> };
@@ -91,6 +91,12 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   // foco no DevFlow) — nesse caso mostra um fallback mínimo na própria
   // janela principal em vez de renderizar null durante a gravação.
   const [barFailed, setBarFailed] = useState(false);
+  const [barReady, setBarReady] = useState(false);
+  // Vídeo pronto mas ainda no temporário: a pessoa fechou o "Salvar como" ou o
+  // destino falhou. Só some se ela mandar descartar.
+  const [unsaved, setUnsaved] = useState<{ tempPath: string; message: string } | null>(null);
+  // A captura acabou sozinha (monitor desconectado, disco cheio...).
+  const [endedEarly, setEndedEarly] = useState(false);
 
   const rect = start && current ? normalizeRect(start, current) : null;
 
@@ -102,6 +108,8 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   const barWindowRef = useRef<BarWindow | null>(null);
   const togglePauseRef = useRef<() => void>(() => {});
   const handleStopRef = useRef<() => void>(() => {});
+  const captureEndedRef = useRef<() => void>(() => {});
+  const closeRequestedRef = useRef<(e: { preventDefault: () => void }) => Promise<void>>(async () => {});
   const regionWindowRef = useRef<RegionWindow | null>(null);
   const regionMonitorRef = useRef<{ x: number; y: number } | null>(null);
   const onRegionSelectedRef = useRef<(r: RegionArg) => void>(() => {});
@@ -126,10 +134,10 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   // com contentProtected na criação, não aparecer no vídeo gravado (um
   // overlay de DOM normal apareceria, já que faz parte do que é renderizado
   // na tela). Aberta só enquanto grava (fecha em stop/erro/desmontagem).
-  const closeBarWindow = () => {
+  const closeBarWindow = async () => {
     const win = barWindowRef.current;
     barWindowRef.current = null;
-    if (win) void win.close().catch(() => {});
+    await win?.close().catch(() => {});
   };
 
   // Devolve se a barrinha realmente abriu (tauri://created) — falso em erro
@@ -181,17 +189,16 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     });
   };
 
-  const closeOverlay = (ref: RefObject<OverlayWindow | null>) => {
+  const closeOverlay = async (ref: RefObject<OverlayWindow | null>) => {
     const win = ref.current;
     ref.current = null;
-    if (win) void win.close().catch(() => {});
+    await win?.close().catch(() => {});
   };
 
-  const closeOverlays = () => {
+  const closeOverlays = async () => {
     stopFollowingRef.current?.();
     stopFollowingRef.current = null;
-    closeOverlay(countdownWindowRef);
-    closeOverlay(borderWindowRef);
+    await Promise.all([closeOverlay(countdownWindowRef), closeOverlay(borderWindowRef)]);
   };
 
   // Janela por cima da tela que deixa os cliques passarem. `rect` em px físicos.
@@ -233,7 +240,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       await win.setSize(new PhysicalSize(rect.width, rect.height));
     } catch (e) {
       // Sem deixar o clique passar, ela travaria o que está sendo gravado.
-      if (ref.current === overlay) closeOverlay(ref);
+      if (ref.current === overlay) void closeOverlay(ref);
       throw e;
     }
   };
@@ -279,10 +286,23 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   // tanto numa seleção válida quanto no cancelamento (Esc) ou se o usuário
   // fechar essa janela na marra (Alt+F4 — daí o onRegionCancel reaproveitado
   // no tauri://destroyed).
-  const closeRegionWindow = () => {
+  const closeRegionWindow = async () => {
     const win = regionWindowRef.current;
     regionWindowRef.current = null;
-    if (win) void win.close().catch(() => {});
+    await win?.close().catch(() => {});
+  };
+
+  // Larga tudo: fecha as janelas em volta e joga fora a captura que estiver viva.
+  const abandon = async () => {
+    mountedRef.current = false;
+    recordingRef.current = false;
+    const session = sessionRef.current;
+    sessionRef.current = null;
+    await Promise.all([closeBarWindow(), closeOverlays(), closeRegionWindow()]);
+    const tempPath = await session?.catch(() => null);
+    if (!tempPath) return;
+    try { await invoke('stop_screen_recording'); } catch { /* já tinha caído: descarta igual */ }
+    try { await invoke('discard_recording', { tempPath }); } catch { /* sobra um temporário */ }
   };
 
   const openRegionSelectWindow = async () => {
@@ -347,6 +367,15 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   }, []);
 
   useEffect(() => {
+    const unlistenReady = listen('recorder-bar:ready', () => setBarReady(true));
+    const unlistenEnded = listen('recorder:ended', () => captureEndedRef.current());
+    // Fechar o DevFlow não fecha as outras janelas: sem isto a gravação seguia
+    // sozinha, com uma barrinha que não respondia mais.
+    const unlistenClose = getCurrentWindow().onCloseRequested(e => closeRequestedRef.current(e));
+    return () => { for (const unlisten of [unlistenReady, unlistenEnded, unlistenClose]) void unlisten.then(f => f()); };
+  }, []);
+
+  useEffect(() => {
     const unlisten = listen('recorder-countdown:ready', () => { if (countdownWindowRef.current) setCountdownWindow('ready'); });
     return () => { void unlisten.then(f => f()); };
   }, []);
@@ -372,19 +401,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   // deixa de ser 'video'), nunca por re-render do pai — por isso deps: [].
   useEffect(() => {
     mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      closeBarWindow();
-      closeOverlays();
-      closeRegionWindow();
-      recordingRef.current = false;
-      const session = sessionRef.current;
-      sessionRef.current = null;
-      void session?.then(async (tempPath) => {
-        await invoke('stop_screen_recording').catch(() => {});
-        await invoke('discard_recording', { tempPath });
-      }).catch(() => {});
-    };
+    return () => { void abandon(); };
   }, []);
 
   useEffect(() => {
@@ -407,7 +424,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       clickHighlight: clickHighlightEnabled,
       clickHighlightHint: `Destaque de clique no vídeo: ${clickHighlightEnabled ? 'ligado' : 'desligado'}`,
     }).catch(() => {});
-  }, [phase, elapsedMs, shortcuts, clickHighlightEnabled]);
+  }, [phase, elapsedMs, shortcuts, clickHighlightEnabled, barReady]);
 
   // Desenha o anel de destaque DENTRO da janela principal — é o que está
   // sendo gravado (ver comentário mais abaixo, antes do "if (phase ===
@@ -426,11 +443,11 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // Escape sempre cancela (saída de emergência), além do atalho
-      // configurável — padrão também é Escape.
+      // Escape sempre cancela, além do atalho configurável (padrão também é Escape).
+      // Gravando não: fechar um menu do DevFlow com Esc encerrava o vídeo no meio.
       const isCancel = e.key === 'Escape' || matchesCombo(e, shortcuts.cancel);
       if (isCancel && (phase === 'choosing-source' || phase === 'selecting' || phase === 'selecting-region' || phase === 'countdown' || phase === 'starting' || phase === 'done' || phase === 'error')) { onCloseRef.current(); return; }
-      const isStop = isCancel || (!e.repeat && matchesCombo(e, shortcuts.startRecording));
+      const isStop = !e.repeat && matchesCombo(e, shortcuts.startRecording);
       if (isStop && (phase === 'recording' || phase === 'paused')) { e.preventDefault(); void handleStop(); return; }
       if (!e.repeat && matchesCombo(e, shortcuts.pause) && (phase === 'recording' || phase === 'paused')) {
         e.preventDefault();
@@ -465,10 +482,10 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   // Tempo pra ler "Vídeo salvo" e, se quiser, escolher "Cortar / GIF" ou "Abrir
   // pasta" antes da barra sumir sozinha.
   useEffect(() => {
-    if (phase !== 'done') return;
+    if (phase !== 'done' || endedEarly) return; // parou sozinha: o aviso espera ser lido
     const id = setTimeout(() => onCloseRef.current(), 10_000);
     return () => clearTimeout(id);
-  }, [phase]);
+  }, [phase, endedEarly]);
 
   // ── Fase 1: escolher a região (igual o Print Scrim) ────────────────────
   const handleMouseDown = (e: ReactMouseEvent) => {
@@ -512,7 +529,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     if (!pickRegion) { startCountdown('fullScreen'); return; }
     onRegionSelectedRef.current = (region) => {
       const origin = regionMonitorRef.current;
-      closeRegionWindow();
+      void closeRegionWindow();
       if (!origin) return;
       // O overlay pode nascer uns px fora do canto do monitor (DPI misto): o
       // backend não aceita posição negativa, e o que passa da borda ele corta.
@@ -524,7 +541,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
         height: region.height + Math.min(0, y),
       });
     };
-    onRegionCancelRef.current = () => { closeRegionWindow(); onCloseRef.current(); };
+    onRegionCancelRef.current = () => { void closeRegionWindow(); onCloseRef.current(); };
     setPhase('selecting-region');
     openRegionSelectWindow().catch((e) => {
       console.error('Gravação de tela: falha ao abrir a seleção de área', e);
@@ -570,7 +587,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       await invoke('pause_screen_recording', { paused: true });
       if (!mountedRef.current) return; // Esc: a desmontagem já parou e descartou
       setPhase('starting');
-      closeOverlay(countdownWindowRef);
+      void closeOverlay(countdownWindowRef);
       // Tempo de chegar um quadro sem a contagem: retomar grava o último visto.
       await new Promise(resolve => setTimeout(resolve, 200));
       if (!mountedRef.current) return;
@@ -578,21 +595,22 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       if (!mountedRef.current) return;
       recordingRef.current = true;
       startRef.current = Date.now();
+      // Já está gravando: enquanto a barrinha abre, os atalhos precisam valer.
+      setPhase('recording');
       const barOk = await openBarWindow();
-      // Parou (ou fechou) enquanto a barrinha abria: não volta pra 'recording'.
+      // Parou (ou fechou) enquanto a barrinha abria.
       if (!recordingRef.current) return;
       setBarFailed(!barOk);
       if (!barOk) {
-        closeBarWindow();
+        void closeBarWindow();
         try { onErrorRef.current?.('A barrinha de controle da gravação não abriu — use os botões aqui mesmo pra pausar/parar.'); } catch { /* nada a fazer */ }
       }
-      setPhase('recording');
     } catch (e) {
       if (!mountedRef.current) return; // cancelou: não é falha
       const message = e instanceof Error ? e.message : String(e);
       console.error('Gravação de tela: falha ao iniciar', e);
-      closeBarWindow();
-      closeOverlays();
+      void closeBarWindow();
+      void closeOverlays();
       setError(`Não deu pra começar a gravar: ${message}`);
       setPhase('error');
       try { onErrorRef.current?.(`Falha ao iniciar a gravação: ${message}`); } catch { /* nada a fazer */ }
@@ -607,6 +625,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
         await invoke('pause_screen_recording', { paused: true });
       } catch (e) {
         console.error('Gravação de tela: falha ao pausar', e);
+        captureEnded(); // só falha com a captura morta: salva o que deu
       }
     } else if (phase === 'paused') {
       if (pausedSinceRef.current !== null) {
@@ -618,60 +637,92 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
         await invoke('pause_screen_recording', { paused: false });
       } catch (e) {
         console.error('Gravação de tela: falha ao retomar', e);
+        captureEnded();
       }
     }
   };
 
-  const handleStop = async () => {
-    // Clique duplo, ou Esc junto com a barrinha: a segunda parada dava erro por
+  const captureEnded = () => {
+    if (!recordingRef.current) return; // foi a pessoa que parou
+    setEndedEarly(true);
+    try { onErrorRef.current?.('A gravação parou sozinha: a tela foi desconectada ou a captura falhou.'); } catch { /* nada a fazer */ }
+    void handleStop();
+  };
+
+  // Devolve se o vídeo ficou salvo.
+  const handleStop = async (): Promise<boolean> => {
+    // Clique duplo, ou atalho junto com a barrinha: a segunda parada dava erro por
     // cima do vídeo que ainda estava sendo salvo.
-    if (!recordingRef.current) return;
+    if (!recordingRef.current) return false;
     setPhase('stopping');
     recordingRef.current = false;
     sessionRef.current = null;
-    closeBarWindow();
-    closeOverlays();
-    let tempPath: string | null = null;
+    void closeBarWindow();
+    void closeOverlays();
+    let tempPath: string;
     try {
       tempPath = await invoke<string>('stop_screen_recording');
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      console.error('Gravação de tela: falha ao parar', e);
+      setError(`Não deu pra finalizar o vídeo: ${message}`);
+      setPhase('error');
+      try { onErrorRef.current?.(`Falha ao finalizar a gravação: ${message}`); } catch { /* nada a fazer */ }
+      return false;
+    }
 
-      // Pasta padrão já definida (Settings → Shortcuts, ou escolhida numa
-      // gravação anterior): salva direto ali, sem perguntar de novo.
-      const fileName = `devflow-${timestampForFileName()}.mp4`;
+    // Pasta padrão já definida (Settings → Shortcuts, ou escolhida numa
+    // gravação anterior): salva direto ali, sem perguntar de novo.
+    try {
       const defaultFolder = await loadDefaultVideoFolder();
-      let destPath: string | null = null;
       if (defaultFolder) {
-        try {
-          const target = await join(defaultFolder, fileName);
-          await invoke('save_recording', { tempPath, destPath: target });
-          destPath = target;
-        } catch (e) {
-          // Pasta apagada, pendrive/rede fora do ar: pergunta em vez de perder o vídeo.
-          console.error('Gravação de tela: falha ao salvar na pasta padrão', e);
-        }
+        const target = await join(defaultFolder, `devflow-${timestampForFileName()}.mp4`);
+        await invoke('save_recording', { tempPath, destPath: target });
+        setSavedPath(target);
+        setPhase('done');
+        return true;
       }
+    } catch (e) {
+      // Pasta apagada, pendrive/rede fora do ar: pergunta em vez de perder o vídeo.
+      console.error('Gravação de tela: falha ao salvar na pasta padrão', e);
+    }
+    return askWhereToSave(tempPath);
+  };
 
-      if (!destPath) {
-        setPhase('saving');
-        destPath = await save({ defaultPath: fileName, filters: [{ name: 'MP4', extensions: ['mp4'] }] });
-        if (!destPath) {
-          await invoke('discard_recording', { tempPath }).catch(() => {});
-          onCloseRef.current();
-          return;
-        }
+  const askWhereToSave = async (tempPath: string): Promise<boolean> => {
+    setPhase('saving');
+    let message = 'O vídeo ainda não foi salvo.';
+    try {
+      const destPath = await save({ defaultPath: `devflow-${timestampForFileName()}.mp4`, filters: [{ name: 'MP4', extensions: ['mp4'] }] });
+      if (destPath) {
         await invoke('save_recording', { tempPath, destPath });
         // A pasta escolhida vira o padrão das próximas.
         await saveDefaultVideoFolder(await dirname(destPath)).catch(() => {});
+        setSavedPath(destPath);
+        setPhase('done');
+        return true;
       }
-      setSavedPath(destPath);
-      setPhase('done');
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      console.error('Gravação de tela: falha ao parar/salvar', e);
-      setError(`Não deu pra finalizar o vídeo: ${message}${tempPath ? ` — a gravação continua em ${tempPath}` : ''}`);
-      setPhase('error');
-      try { onErrorRef.current?.(`Falha ao finalizar a gravação: ${message}`); } catch { /* nada a fazer */ }
+      console.error('Gravação de tela: falha ao salvar', e);
+      message = `Não deu pra salvar o vídeo: ${e instanceof Error ? e.message : String(e)}`;
+      try { onErrorRef.current?.(message); } catch { /* nada a fazer */ }
     }
+    setUnsaved({ tempPath, message });
+    setPhase('unsaved');
+    return false;
+  };
+
+  const discardUnsaved = async (tempPath: string) => {
+    await invoke('discard_recording', { tempPath }).catch(e => console.error('Gravação de tela: falha ao descartar', e));
+    onCloseRef.current();
+  };
+
+  // Fechar o DevFlow: gravando, para e salva antes; sem conseguir, ou com um vídeo
+  // ainda por salvar, continua aberto. Fora disso só larga o que estiver aberto.
+  const handleCloseRequested = async (e: { preventDefault: () => void }) => {
+    if (phase === 'stopping' || phase === 'saving' || phase === 'unsaved') e.preventDefault();
+    else if (!recordingRef.current) await abandon();
+    else if (!(await handleStop())) e.preventDefault();
   };
 
   const editSavedVideo = async () => {
@@ -695,6 +746,8 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
 
   togglePauseRef.current = () => void togglePause();
   handleStopRef.current = () => void handleStop();
+  captureEndedRef.current = captureEnded;
+  closeRequestedRef.current = handleCloseRequested;
 
   // data-blocking-overlay nos dois casos abaixo: sem isto, Ctrl+Enter aqui
   // também disparava o "Enviar request" da aba por trás (ver
@@ -850,7 +903,9 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       {phase === 'saving' && <p className="text-[12px] text-pm-text-secondary">Escolha onde salvar o vídeo...</p>}
       {phase === 'done' && (
         <div className="flex items-center gap-2">
-          <p className="text-[12px] text-pm-text-secondary">Vídeo salvo.</p>
+          <p className="text-[12px] text-pm-text-secondary">
+            {endedEarly ? 'A gravação parou sozinha; o vídeo até ali foi salvo.' : 'Vídeo salvo.'}
+          </p>
           {savedPath && (
             <>
               <button onClick={() => setPhase('editing')} className="rounded px-2 py-1 text-[12px] text-pm-text-secondary hover:bg-pm-hover">
@@ -859,6 +914,22 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
               <RevealButton path={savedPath} />
             </>
           )}
+          {endedEarly && (
+            <button onClick={() => onCloseRef.current()} className="rounded px-2 py-1 text-[12px] text-pm-text-secondary hover:bg-pm-hover">
+              Fechar
+            </button>
+          )}
+        </div>
+      )}
+      {phase === 'unsaved' && unsaved && (
+        <div role="alert" className="flex items-center gap-2">
+          <p className="max-w-[60vw] break-words text-[12px] text-pm-text">{unsaved.message}</p>
+          <button onClick={() => void askWhereToSave(unsaved.tempPath)} className="rounded bg-pm-accent px-2 py-1 text-[12px] font-medium text-white hover:opacity-90">
+            Salvar
+          </button>
+          <button onClick={() => void discardUnsaved(unsaved.tempPath)} className="rounded px-2 py-1 text-[12px] text-red-400 hover:bg-pm-hover">
+            Descartar
+          </button>
         </div>
       )}
       {phase === 'error' && (
