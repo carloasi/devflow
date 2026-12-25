@@ -741,6 +741,38 @@ export const THEMES: ThemeDefinition[] = [
       accentSecondary: '#e0c08a',
     },
   },
+  {
+    id: 'hanami',
+    name: 'Hanami 花見',
+    mode: 'dark',
+    implemented: true,
+    motion: 'lively',
+    preview: {
+      windowBg: '#17121f',
+      titleBarBg: '#1c1627',
+      contentBg: '#17121f',
+      textBar: '#463850',
+      inputBorder: '#463850',
+      accent: '#f3a6bf',
+      accentSecondary: '#ea6a5e',
+    },
+  },
+  {
+    id: 'dragon',
+    name: 'Dragon 龍',
+    mode: 'dark',
+    implemented: true,
+    motion: 'lively',
+    preview: {
+      windowBg: '#0f1222',
+      titleBarBg: '#131729',
+      contentBg: '#0f1222',
+      textBar: '#363d5e',
+      inputBorder: '#363d5e',
+      accent: '#f2b75c',
+      accentSecondary: '#ee6352',
+    },
+  },
 ];
 
 export const DEFAULT_THEME_ID = 'dark';

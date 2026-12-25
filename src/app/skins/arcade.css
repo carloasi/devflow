@@ -1,0 +1,203 @@
+/* Skin Arcade — retrô moderno: botões, abas e menus em pixel, conteúdo limpo.
+   As cores vêm todas do tema. O canto em degrau é corner-shape: notch, e não
+   clip-path: a borda acompanha e os menus que abrem dentro de um controle não
+   são recortados. Sem suporte (WebKit), cai pra canto arredondado de 4px.
+   No fundo, estrelas em pixel sobre um horizonte pontilhado; um tema animado traz
+   a arte dele no lugar (o :where() está explicado em globals.css). */
+html[data-skin='arcade'] {
+  --ar-line: color-mix(in srgb, var(--color-pm-text) 26%, var(--color-pm-bg));
+  --ar-face: color-mix(in srgb, var(--color-pm-text) 8%, var(--color-pm-surface));
+  --ar-light: rgb(255 255 255 / 0.22);
+  --ar-dark: rgb(0 0 0 / 0.34);
+  --ar-bevel: inset 2px 2px 0 var(--ar-light), inset -2px -2px 0 var(--ar-dark);
+  --ar-font: var(--font-jersey), var(--font-geist-sans), sans-serif;
+}
+:where(html[data-skin='arcade']) {
+  --ar-dot: color-mix(in srgb, var(--color-pm-accent) 34%, transparent);
+  --theme-veil: 76%;
+  --theme-art:
+    conic-gradient(var(--ar-dot) 25%, transparent 0 50%, var(--ar-dot) 0 75%, transparent 0) 0 100% / 8px 8px repeat-x,
+    conic-gradient(var(--ar-dot) 25%, transparent 0) 0 calc(100% - 8px) / 8px 8px repeat-x,
+    conic-gradient(var(--ar-dot) 25%, transparent 0) 0 calc(100% - 16px) / 16px 8px repeat-x,
+    conic-gradient(from 90deg at 4px 4px, transparent 75%, var(--ar-dot) 0) 0 calc(100% - 28px) / 32px 8px repeat-x,
+    linear-gradient(to top, color-mix(in srgb, var(--color-pm-accent) 14%, transparent), transparent 45%);
+  --theme-fx: linear-gradient(100deg, var(--color-pm-accent), var(--color-pm-accent-2, var(--color-pm-accent)));
+  --theme-fx-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='480' shape-rendering='crispEdges'%3E%3Cpath d='M4 40h4v4h-4zM204 104h4v4h-4zM244 372h4v4h-4zM220 24h4v4h-4zM28 464h4v4h-4zM420 52h4v4h-4zM360 36h4v4h-4zM312 200h4v4h-4zM384 116h4v4h-4zM420 36h4v4h-4zM448 140h4v4h-4zM124 400h4v4h-4zM112 160h4v4h-4zM404 132h4v4h-4zM424 348h4v4h-4zM104 300h4v4h-4zM68 224h4v4h-4zM388 84h4v4h-4zM292 212h4v4h-4zM344 156h4v4h-4zM312 220h4v4h-4zM192 168h4v4h-4zM96 120h4v4h-4zM276 204h4v4h-4zM216 252h4v4h-4zM360 384h4v4h-4zM176 248h4v4h-4zM68 80h4v4h-4zM40 392h4v4h-4zM88 416h4v4h-4zM24 304h4v4h-4zM4 424h4v4h-4zM280 148h4v4h-4zM120 384h4v4h-4z' fill-opacity='.45'/%3E%3Cpath d='M180 132h4v8h8v4h-8v8h-4v-8h-8v-4h8zM244 408h4v8h8v4h-8v8h-4v-8h-8v-4h8zM276 148h4v8h8v4h-8v8h-4v-8h-8v-4h8zM200 180h4v8h8v4h-8v8h-4v-8h-8v-4h8zM88 248h4v8h8v4h-8v8h-4v-8h-8v-4h8z' fill-opacity='.5'/%3E%3C/svg%3E");
+  --theme-fx-inset: 0 -480px 0 0;
+  --theme-fx-anim: arcade-drift 60s steps(120) infinite;
+}
+/* 120 passos de 4px: anda de pixel em pixel, como num console antigo. */
+@keyframes arcade-drift {
+  to { transform: translateX(-480px); }
+}
+
+/* ── Fontes: pixel nos controles, limpa no conteúdo ────────────────────*/
+[data-skin='arcade'] :is(#app-root, #app-root .font-sans) {
+  font-family: var(--font-geist-sans), sans-serif;
+}
+[data-skin='arcade'] :is(
+  button:not([role='treeitem'] *), label, h1, h2, h3, #status-bar,
+  [role='menu'], [role='menuitem'], [role='tab'],
+  [data-slot^='dropdown-menu'], [data-slot$='-title'], #tab-bar [data-tab-id]
+):not(.font-mono) {
+  font-family: var(--ar-font);
+  /* A letra dela é pequena no corpo: iguala a altura à da fonte limpa. */
+  font-size-adjust: 0.52;
+  font-synthesis: none;
+  letter-spacing: 0.03em;
+}
+/* Texto corrido dentro de um botão (descrição de cartão) fica na fonte limpa. */
+[data-skin='arcade'] button :is(p, div.text-pm-text-muted) {
+  font-family: var(--font-geist-sans), sans-serif;
+  font-size-adjust: none;
+  letter-spacing: normal;
+}
+
+/* ── Painéis ───────────────────────────────────────────────────────────
+   Moldura desenhada por cima, em ::before: não mexe na conta de tamanho do
+   react-resizable-panels. Acende no painel em uso. */
+[data-skin='arcade'] #app-root :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel) {
+  position: relative;
+}
+[data-skin='arcade'] :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel)::before {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  z-index: 1;
+  border: 2px solid var(--ar-line);
+  border-radius: 6px;
+  corner-shape: notch;
+  pointer-events: none;
+}
+[data-skin='arcade'] :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel):focus-within::before {
+  border-color: var(--color-pm-accent);
+}
+[data-skin='arcade'] [data-slot='resizable-handle']:not(:hover, :focus-visible) {
+  background: transparent;
+}
+
+/* ── Botões ────────────────────────────────────────────────────────────
+   !important nas sombras: globals.css zera box-shadow de todo button assim. */
+html[data-skin='arcade'] :is(
+  button:not(.rounded-full), input:not([type='checkbox'], [type='radio']), textarea, select,
+  #url-bar, #save-split-button, #env-selector,
+  #response-status-badge, #response-time-badge, #response-size-badge
+) {
+  border-radius: 4px;
+  corner-shape: notch;
+}
+html[data-skin='arcade'] button:not(.rounded-full):hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--color-pm-accent) 20%, var(--color-pm-surface));
+}
+/* Com caixa própria: relevo de tecla, que afunda no clique. */
+html[data-skin='arcade'] button:is(.border, .bg-pm-accent, .bg-red-500, [data-slot='button']):not(.rounded-full, .border-transparent, [data-variant='ghost'], [data-variant='link']) {
+  border-color: transparent;
+  box-shadow: var(--ar-bevel) !important;
+}
+html[data-skin='arcade'] button.border:not(.rounded-full, .border-transparent, .bg-pm-accent, .bg-red-500, .bg-pm-row-active, :hover) {
+  background-color: var(--ar-face);
+}
+html[data-skin='arcade'] button.bg-pm-accent:not(.rounded-full) {
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+html[data-skin='arcade'] button.bg-pm-accent:not(.rounded-full):hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--color-pm-accent) 86%, white);
+}
+html[data-skin='arcade'] button:not(.rounded-full):active:not(:disabled) {
+  transform: translateY(2px);
+}
+html[data-skin='arcade'] button:is(.border, .bg-pm-accent, .bg-red-500, [data-slot='button']):not(.rounded-full, .border-transparent, [data-variant='ghost'], [data-variant='link']):active:not(:disabled) {
+  box-shadow: inset 2px 2px 0 var(--ar-dark), inset -2px -2px 0 var(--ar-light) !important;
+}
+/* Foco de teclado: globals.css tira o contorno de todos os botões. */
+html[data-skin='arcade'] button:focus-visible {
+  outline: 2px solid var(--color-pm-accent) !important;
+  outline-offset: 1px;
+}
+/* Controles compostos: um relevo só, no conjunto. */
+html[data-skin='arcade'] :is(#url-bar, #save-split-button, #env-selector) {
+  border: 2px solid var(--ar-line);
+}
+html[data-skin='arcade'] #url-bar {
+  background: color-mix(in srgb, var(--color-pm-bg) 70%, transparent);
+}
+html[data-skin='arcade'] #url-bar:focus-within {
+  border-color: var(--color-pm-accent);
+}
+html[data-skin='arcade'] :is(#url-bar, #save-split-button, #env-selector) > button {
+  border-radius: 0;
+  box-shadow: none !important;
+}
+/* Liga/desliga quadrado. */
+html[data-skin='arcade'] button[role='switch'],
+html[data-skin='arcade'] button[role='switch'] > span {
+  border-radius: 4px;
+  corner-shape: notch;
+}
+
+/* ── Menus e janelas ───────────────────────────────────────────────────
+   Os feitos à mão se reconhecem por borda do tema + sombra. A sombra cai em
+   bloco, sem desfoque. */
+html[data-skin='arcade'] :is(
+  [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='popover-content'],
+  [data-slot='dialog-content'], [data-slot='alert-dialog-content'], [data-slot='sheet-content'],
+  .border-pm-border[class*='shadow-']:not(button, input), #url-bar div:has(> [role='listbox'])
+) {
+  border: 2px solid var(--ar-line);
+  border-radius: 6px;
+  corner-shape: notch;
+  box-shadow: 6px 6px 0 rgb(0 0 0 / 0.42);
+}
+/* Item escolhido: faixa do acento e o cursor ▶ em pixel, na folga da esquerda. */
+[data-skin='arcade'] :is([role^='menuitem'], [role='option']) {
+  position: relative;
+  border-radius: 0;
+}
+[data-skin='arcade'] :is([role^='menuitem'], [role='option']):is(:hover, :focus-visible, [data-highlighted]):not([data-disabled], :disabled) {
+  background-color: color-mix(in srgb, var(--color-pm-accent) 26%, transparent) !important;
+}
+[data-skin='arcade'] :is([role^='menuitem'], [role='option']):is(:hover, :focus-visible, [data-highlighted]):not([data-disabled], :disabled)::before,
+[data-skin='arcade'] [role='treeitem'][aria-selected='true']::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: calc(50% - 5px);
+  width: 6px;
+  height: 10px;
+  pointer-events: none;
+  background: var(--color-pm-accent);
+  clip-path: polygon(0 0, 2px 0, 2px 2px, 4px 2px, 4px 4px, 6px 4px, 6px 6px, 4px 6px, 4px 8px, 2px 8px, 2px 10px, 0 10px);
+}
+
+/* ── Abas ──────────────────────────────────────────────────────────────*/
+html[data-skin='arcade'] #tab-bar [data-tab-id] {
+  padding: 4px 0 0 4px;
+  border-right: 0;
+}
+html[data-skin='arcade'] #tab-bar [data-tab-id] > div {
+  border: 2px solid var(--ar-line);
+  border-bottom: 0;
+  border-radius: 6px 6px 0 0;
+  corner-shape: notch;
+}
+html[data-skin='arcade'] #tab-bar [data-tab-id]:has(> span.bg-\[\#047ae7\]) > div {
+  border-color: var(--color-pm-accent);
+  background: color-mix(in srgb, var(--color-pm-accent) 18%, var(--color-pm-bg));
+}
+html[data-skin='arcade'] #tab-bar [data-tab-id] > span.bg-\[\#047ae7\] {
+  display: none;
+}
+html[data-skin='arcade'] button:is([data-slot='tabs-trigger'][aria-selected='true'], [data-panel-tab][aria-pressed='true']) {
+  background-color: color-mix(in srgb, var(--color-pm-accent) 24%, var(--color-pm-surface));
+  color: var(--color-pm-text);
+  box-shadow: inset 0 -2px 0 var(--color-pm-accent) !important;
+}
+
+/* !important: a linha da árvore arredonda por style inline. */
+[data-skin='arcade'] [role='treeitem'] {
+  border-radius: 0 !important;
+}
+[data-skin='arcade'] ::-webkit-scrollbar-thumb {
+  border-radius: 0;
+}

@@ -6,6 +6,7 @@
 @import "./skins/gamer.css";
 @import "./skins/lofi.css";
 @import "./skins/zen.css";
+@import "./skins/arcade.css";
 
 @theme {
   --color-pm-bg: #1c1c1c;
@@ -698,6 +699,38 @@
   --color-pm-surface: #18201d;
 }
 
+/* Hanami — entardecer no Japão: cerejeira ao vento, pétalas, montanha e torii. */
+[data-theme='hanami'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #17121f;
+  --color-pm-sidebar: #1c1627;
+  --color-pm-border: #463850;
+  --color-pm-accent: #f3a6bf;
+  --color-pm-accent-2: #ea6a5e;
+  --color-pm-text: #f9eef2;
+  --color-pm-text-muted: #a596ad;
+  --color-pm-text-secondary: #d3c4d3;
+  --color-pm-hover: #231c2f;
+  --color-pm-row-active: #342842;
+  --color-pm-surface: #1e182a;
+}
+
+/* Dragon — dragão oriental vermelho e dourado diante da lua, entre nuvens. */
+[data-theme='dragon'] {
+  --color-pm-on-accent: var(--color-pm-bg);
+  --color-pm-bg: #0f1222;
+  --color-pm-sidebar: #131729;
+  --color-pm-border: #363d5e;
+  --color-pm-accent: #f2b75c;
+  --color-pm-accent-2: #ee6352;
+  --color-pm-text: #f4f0e6;
+  --color-pm-text-muted: #949bb8;
+  --color-pm-text-secondary: #c8cbdc;
+  --color-pm-hover: #1a1f36;
+  --color-pm-row-active: #2a3150;
+  --color-pm-surface: #161a2e;
+}
+
 /* Reset para o Tauri */
 html, body, #__next {
   height: 100%;
@@ -725,13 +758,14 @@ html, body, #__next {
    pedaço da outra. No "Imagem de fundo" a arte vai em #skin-theme-fx.
    Só opacity/transform são animados, e com steps(): animar
    background-position repintava a janela inteira a cada quadro. */
-html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'], [data-theme='cyberpunk'], [data-theme='arasaka'], [data-theme='aurora'], [data-theme='nebula'], [data-theme='synthwave'], [data-theme='matrix'], [data-theme='hologram'], [data-theme='orbital'], [data-theme='warp'], [data-theme='radar'], [data-theme='neon-rain'], [data-theme='reactor'], [data-theme='snowfall'], [data-theme='sakura'], [data-theme='autumn'], [data-theme='fireflies'], [data-theme='megacity'], [data-theme='gamer'], [data-theme='lofi'], [data-theme='zen']) {
+html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'], [data-theme='cyberpunk'], [data-theme='arasaka'], [data-theme='aurora'], [data-theme='nebula'], [data-theme='synthwave'], [data-theme='matrix'], [data-theme='hologram'], [data-theme='orbital'], [data-theme='warp'], [data-theme='radar'], [data-theme='neon-rain'], [data-theme='reactor'], [data-theme='snowfall'], [data-theme='sakura'], [data-theme='autumn'], [data-theme='fireflies'], [data-theme='megacity'], [data-theme='gamer'], [data-theme='lofi'], [data-theme='zen'], [data-theme='hanami'], [data-theme='dragon']) {
   :where(&) {
     --theme-veil: 86%;
     --theme-header: color-mix(in srgb, var(--color-pm-bg) 62%, transparent);
     --theme-side: color-mix(in srgb, var(--color-pm-bg) var(--theme-veil), transparent);
     --theme-art: none;
     --theme-art-inset: 0;
+    --theme-art-origin: center;
     --theme-art-anim: none;
     --theme-fx: none;
     --theme-fx-inset: 0;
@@ -747,7 +781,7 @@ html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'],
   &:not([data-theme='cyberpunk']) #cyberpunk-backdrop > :not(.cp-crt) {
     display: none;
   }
-  :is(&, html[data-skin='gamer'], html[data-skin='lofi'], html[data-skin='zen']) {
+  :is(&, html[data-skin='gamer'], html[data-skin='lofi'], html[data-skin='zen'], html[data-skin='arcade']) {
     :is(body, body > .bg-background, #app-root) {
       background: none;
     }
@@ -778,6 +812,7 @@ html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'],
 :is(html:not([data-skin='image']) body:has(#app-root), #skin-theme-fx)::before {
   inset: var(--theme-art-inset, 0);
   background: var(--theme-art);
+  transform-origin: var(--theme-art-origin, center);
   animation: var(--theme-art-anim, none);
 }
 :is(html:not([data-skin='image']) body:has(#app-root), #skin-theme-fx)::after {
@@ -990,6 +1025,59 @@ html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'],
   --theme-fx: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='960' height='900'%3E%3Cfilter id='b' x='-40%25' y='-200%25' width='180%25' height='500%25'%3E%3CfeGaussianBlur stdDeviation='14 8'/%3E%3C/filter%3E%3Cg fill='%23dfe9dc' filter='url(%23b)'%3E%3Cellipse cx='200' cy='470' rx='170' ry='16' fill-opacity='0.5'/%3E%3Cellipse cx='640' cy='520' rx='240' ry='20' fill-opacity='0.45'/%3E%3Cellipse cx='420' cy='585' rx='200' ry='14' fill-opacity='0.5'/%3E%3Cellipse cx='800' cy='610' rx='130' ry='12' fill-opacity='0.4'/%3E%3C/g%3E%3C/svg%3E") 0 100% / 960px 100% repeat-x;
   --theme-fx-inset: 0 0 0 -960px;
   --theme-fx-anim: theme-run 120s steps(1200) infinite;
+}
+
+/* Hanami e Dragon têm três camadas: o cenário parado vai no <html>, atrás da
+   figura que se mexe (art) e das partículas (fx). */
+html[data-theme='hanami']:has(#app-root) {
+  background: var(--color-pm-bg) url('/themes/hanami.svg') 50% 100% / cover no-repeat;
+}
+html[data-theme='dragon']:has(#app-root) {
+  background: var(--color-pm-bg) url('/themes/dragon-sky.svg') 50% 50% / cover no-repeat;
+}
+/* A árvore entorta a partir do chão e as pétalas vão no mesmo vento. */
+[data-theme='hanami'] {
+  --theme-veil: 80%;
+  /* a borda reta do desenho fica fora da tela mesmo no balanço máximo */
+  --theme-art-inset: 0 -60px 0 0;
+  --theme-art: url('/themes/hanami-tree.svg') 100% 100% / auto 100% no-repeat;
+  --theme-art-origin: 50% 100%;
+  --theme-art-anim: hanami-sway 9s steps(30) infinite;
+  --theme-fx: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600'%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(390 459) rotate(105) scale(0.55 0.44)' fill='%23f8b7cb' fill-opacity='0.73'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(239 240) rotate(242) scale(0.69 0.63)' fill='%23f093b2' fill-opacity='0.87'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(112 166) rotate(233) scale(0.64 0.42)' fill='%23ffdfe8' fill-opacity='0.71'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(205 64) rotate(156) scale(1.10 1.02)' fill='%23f8b7cb' fill-opacity='0.88'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(377 277) rotate(97) scale(0.69 0.37)' fill='%23f093b2' fill-opacity='0.84'/%3E%3Cpath d='M0-10C6-4 5 5 0 10C-5 5-6-4 0-10z' transform='translate(477 192) rotate(85) scale(0.88 0.71)' fill='%23a5643f' fill-opacity='0.88'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(461 560) rotate(297) scale(0.65 0.39)' fill='%23f8b7cb' fill-opacity='0.96'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(452 161) rotate(130) scale(0.92 0.52)' fill='%23f093b2' fill-opacity='0.82'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(118 490) rotate(139) scale(0.77 0.45)' fill='%23ffdfe8' fill-opacity='0.80'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(490 261) rotate(175) scale(1.03 0.77)' fill='%23f8b7cb' fill-opacity='0.78'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(312 346) rotate(214) scale(0.86 0.79)' fill='%23f093b2' fill-opacity='0.83'/%3E%3Cpath d='M0-10C6-4 5 5 0 10C-5 5-6-4 0-10z' transform='translate(273 436) rotate(132) scale(0.75 0.54)' fill='%238f9a55' fill-opacity='0.96'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(339 385) rotate(116) scale(0.78 0.64)' fill='%23f8b7cb' fill-opacity='0.77'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(500 93) rotate(225) scale(1.03 0.55)' fill='%23f093b2' fill-opacity='0.82'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(98 403) rotate(225) scale(0.75 0.72)' fill='%23ffdfe8' fill-opacity='0.82'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(318 445) rotate(203) scale(0.65 0.60)' fill='%23f8b7cb' fill-opacity='0.76'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(132 212) rotate(27) scale(0.59 0.47)' fill='%23f093b2' fill-opacity='0.80'/%3E%3Cpath d='M0-10C6-4 5 5 0 10C-5 5-6-4 0-10z' transform='translate(524 453) rotate(308) scale(0.81 0.41)' fill='%23a5643f' fill-opacity='0.75'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(295 458) rotate(266) scale(0.95 0.81)' fill='%23f8b7cb' fill-opacity='0.83'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(134 470) rotate(22) scale(0.62 0.47)' fill='%23f093b2' fill-opacity='0.88'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(227 22) rotate(25) scale(0.82 0.46)' fill='%23ffdfe8' fill-opacity='0.85'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(128 531) rotate(211) scale(0.96 0.67)' fill='%23f8b7cb' fill-opacity='0.77'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(246 545) rotate(337) scale(1.00 0.73)' fill='%23f093b2' fill-opacity='0.91'/%3E%3Cpath d='M0-10C6-4 5 5 0 10C-5 5-6-4 0-10z' transform='translate(144 557) rotate(279) scale(1.11 0.95)' fill='%238f9a55' fill-opacity='0.91'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(39 419) rotate(296) scale(1.10 0.68)' fill='%23f8b7cb' fill-opacity='0.82'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(474 374) rotate(359) scale(0.74 0.57)' fill='%23f093b2' fill-opacity='0.74'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(160 75) rotate(5) scale(0.93 0.57)' fill='%23ffdfe8' fill-opacity='0.81'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(23 95) rotate(183) scale(1.12 0.63)' fill='%23f8b7cb' fill-opacity='0.90'/%3E%3Cpath d='M0-8C6-6 6 3 0 8C-6 3-6-6-1.5-7.5L0-5z' transform='translate(43 389) rotate(154) scale(0.99 0.70)' fill='%23f093b2' fill-opacity='0.93'/%3E%3Cpath d='M0-10C6-4 5 5 0 10C-5 5-6-4 0-10z' transform='translate(486 165) rotate(243) scale(0.76 0.70)' fill='%23a5643f' fill-opacity='0.78'/%3E%3C/svg%3E");
+  --theme-fx-inset: -600px -600px 0 0;
+  --theme-fx-anim: hanami-wind 15s steps(60) infinite;
+}
+@keyframes hanami-sway {
+  0%, 100% { transform: skewX(0deg); }
+  25% { transform: skewX(1.5deg); }
+  45% { transform: skewX(0.7deg); }
+  65% { transform: skewX(2deg); }
+}
+/* O corpo ondula: scaleY abre e fecha as curvas enquanto ele flutua. */
+[data-theme='dragon'] {
+  --theme-veil: 80%;
+  --theme-art-inset: 0 -80px;
+  --theme-art: url('/themes/dragon.svg') 50% 50% / cover no-repeat;
+  --theme-art-anim: dragon-float 14s steps(40) infinite;
+  --theme-fx: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600'%3E%3Cg fill='%23ffc15e'%3E%3Ccircle cx='12' cy='117' r='9.5' fill-opacity='.16'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(12 117) rotate(22) scale(3.0)' fill-opacity='0.91'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(571 255) rotate(21) scale(1.4)' fill-opacity='0.74'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(272 400) rotate(32) scale(2.3)' fill-opacity='0.77'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(453 35) rotate(39) scale(1.4)' fill-opacity='0.82'/%3E%3Ccircle cx='448' cy='116' r='6.0' fill-opacity='.16'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(448 116) rotate(35) scale(1.9)' fill-opacity='0.83'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(439 488) rotate(55) scale(3.1)' fill-opacity='0.69'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(123 507) rotate(38) scale(2.0)' fill-opacity='0.83'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(561 411) rotate(65) scale(3.0)' fill-opacity='0.68'/%3E%3Ccircle cx='140' cy='497' r='7.4' fill-opacity='.16'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(140 497) rotate(57) scale(2.3)' fill-opacity='0.94'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(388 406) rotate(39) scale(3.3)' fill-opacity='0.97'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(529 184) rotate(41) scale(1.5)' fill-opacity='0.66'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(299 230) rotate(25) scale(1.4)' fill-opacity='0.80'/%3E%3Ccircle cx='93' cy='323' r='8.4' fill-opacity='.16'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(93 323) rotate(62) scale(2.6)' fill-opacity='0.95'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(268 239) rotate(44) scale(3.0)' fill-opacity='0.85'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(303 275) rotate(27) scale(2.3)' fill-opacity='0.90'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(115 282) rotate(61) scale(2.2)' fill-opacity='0.97'/%3E%3Ccircle cx='271' cy='85' r='4.8' fill-opacity='.16'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(271 85) rotate(25) scale(1.5)' fill-opacity='0.92'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(395 372) rotate(69) scale(2.4)' fill-opacity='1.00'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(68 447) rotate(49) scale(1.6)' fill-opacity='0.69'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(365 420) rotate(38) scale(2.5)' fill-opacity='0.88'/%3E%3Ccircle cx='493' cy='133' r='8.0' fill-opacity='.16'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(493 133) rotate(48) scale(2.5)' fill-opacity='0.72'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(95 139) rotate(59) scale(1.9)' fill-opacity='0.77'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(356 435) rotate(15) scale(3.4)' fill-opacity='0.83'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(345 264) rotate(38) scale(3.2)' fill-opacity='0.63'/%3E%3Ccircle cx='483' cy='283' r='4.0' fill-opacity='.16'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(483 283) rotate(55) scale(1.3)' fill-opacity='0.66'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(235 266) rotate(49) scale(1.6)' fill-opacity='0.94'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(578 512) rotate(22) scale(2.0)' fill-opacity='0.76'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(293 298) rotate(30) scale(1.9)' fill-opacity='0.82'/%3E%3Ccircle cx='191' cy='356' r='3.9' fill-opacity='.16'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(191 356) rotate(33) scale(1.2)' fill-opacity='0.93'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(403 171) rotate(29) scale(1.4)' fill-opacity='0.73'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(113 386) rotate(58) scale(1.5)' fill-opacity='0.94'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(394 92) rotate(47) scale(3.1)' fill-opacity='0.65'/%3E%3Ccircle cx='144' cy='177' r='7.4' fill-opacity='.16'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(144 177) rotate(60) scale(2.3)' fill-opacity='0.66'/%3E%3Cpath d='M0-2C1-.6 1 1 0 2C-1 1-1-.6 0-2z' transform='translate(78 494) rotate(44) scale(1.8)' fill-opacity='0.86'/%3E%3C/g%3E%3C/svg%3E");
+  --theme-fx-inset: 0 0 -600px -600px;
+  --theme-fx-anim: dragon-embers 24s steps(300) infinite;
+}
+@keyframes dragon-float {
+  0%, 100% { transform: translate(-14px, 6px) scaleY(0.95) rotate(-0.8deg); }
+  30% { transform: translate(6px, -14px) scaleY(1.04) rotate(0.6deg); }
+  55% { transform: translate(18px, 4px) scaleY(0.96) rotate(1.2deg); }
+  80% { transform: translate(0, 14px) scaleY(1.03) rotate(-0.2deg); }
+}
+@keyframes dragon-embers {
+  to { transform: translate(600px, -600px); }
+}
+/* Um ladrilho por volta; o vento aperta e afrouxa no caminho. */
+@keyframes hanami-wind {
+  25% { transform: translate(-190px, 140px); }
+  50% { transform: translate(-280px, 310px); }
+  75% { transform: translate(-480px, 440px); }
+  to { transform: translate(-600px, 600px); }
 }
 
 [data-theme='fireflies'] {

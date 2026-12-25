@@ -208,6 +208,14 @@ const PALETTES: Record<string, MonacoThemePalette> = {
     mode: 'dark', bg: '#111715', sidebar: '#151c19', border: '#33433c',
     accent: '#9cc5a5', text: '#e9efe9', textMuted: '#8a9b92', hover: '#1a2320', surface: '#18201d',
   },
+  hanami: {
+    mode: 'dark', bg: '#17121f', sidebar: '#1c1627', border: '#463850',
+    accent: '#f3a6bf', text: '#f9eef2', textMuted: '#a596ad', hover: '#231c2f', surface: '#1e182a',
+  },
+  dragon: {
+    mode: 'dark', bg: '#0f1222', sidebar: '#131729', border: '#363d5e',
+    accent: '#f2b75c', text: '#f4f0e6', textMuted: '#949bb8', hover: '#1a1f36', surface: '#161a2e',
+  },
 };
 
 const DEFAULT_PALETTE_ID = 'dark';

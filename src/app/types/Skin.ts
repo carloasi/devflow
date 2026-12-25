@@ -25,7 +25,7 @@ export const SKINS: SkinDefinition[] = [
   {
     id: 'gamer',
     name: 'Gamer',
-    description: 'Painéis de vidro escuro, neon no painel em uso, faixa RGB, luta e corrida em pixel.',
+    description: 'Painéis de vidro escuro, abas e menus em neon, faixa RGB, luta em pixel e um joguinho no rodapé.',
   },
   {
     id: 'lofi',
@@ -38,6 +38,12 @@ export const SKINS: SkinDefinition[] = [
     name: 'Zen',
     description: 'Limpo e calmo: quase sem linhas, uma folha só e ondas lentas ao fundo.',
     treeRowHeight: 28,
+  },
+  {
+    id: 'arcade',
+    name: 'Arcade',
+    description: 'Retrô moderno: botões, abas e menus em pixel, com cursor de jogo e conteúdo limpo.',
+    treeRowHeight: 26,
   },
   {
     id: 'image',

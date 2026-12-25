@@ -49,6 +49,7 @@ import { ClaudeChatPanel } from '@/claude/ClaudeChatPanel';
 import { CyberpunkHud } from '@/components/skins/CyberpunkHud';
 import { ImageBackdrop } from '@/components/skins/ImageBackdrop';
 import { GamerFight } from '@/components/skins/GamerFight';
+import { GamerRun } from '@/components/skins/GamerRun';
 import { recordNetlog } from '@/lib/netlogStore';
 import { useExtensionHost } from '@/extensions/useExtensionHost';
 import { ExtensionSlot } from '@/extensions/ExtensionSlot';
@@ -8232,8 +8233,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
           </button>
         </div>
 
-        {/* Corrida em pixel do Gamer (gamer.css); escondida nos outros temas. */}
-        <div id="gamer-run" aria-hidden="true"><i /></div>
+        <GamerRun />
 
         <div className="flex items-center h-full">
           <button

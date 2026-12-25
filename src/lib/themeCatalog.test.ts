@@ -42,7 +42,7 @@ describe('catálogo de temas', () => {
   });
 
   // Variável do skin que o tema animado não zera aparece misturada à arte dele.
-  it.each(['gamer', 'lofi', 'zen'])('tema animado zera toda a arte do skin %s', skin => {
+  it.each(['gamer', 'lofi', 'zen', 'arcade'])('tema animado zera toda a arte do skin %s', skin => {
     const reset = css.match(/:where\(&\) \{([^}]*)\}/)?.[1];
     const own = readFileSync(`src/app/skins/${skin}.css`, 'utf8')
       .matchAll(new RegExp(`:where\\(html\\[data-skin='${skin}'\\]\\)[^{]*\\{([^}]*)\\}`, 'g'));
