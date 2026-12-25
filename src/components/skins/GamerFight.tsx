@@ -2,12 +2,8 @@
 
 import { useEffect, useRef } from 'react'
 import { Move } from 'lucide-react'
+import { draw, H, newFight, tick, W } from '@/lib/gamerFight'
 
-// Dano de cada golpe em [Kaito, Raposa], na ordem das linhas de
-// public/themes/gamer-fight.png (scripts/gamer-fight.mjs). As duas linhas
-// seguintes são os K.O.: primeiro vence o Kaito, depois a Raposa.
-const DAMAGE = [[0, 0], [0, 0.3], [0, 0.25], [0.1, 0.25], [0.15, 0], [0.3, 0], [0.35, 0]]
-const ROUNDS_PER_FIGHT = 4
 const WIDTH = 300
 const HEIGHT = 176
 // Folgas da barra de título e do rodapé; as mesmas contas estão em gamer.css.
@@ -18,15 +14,16 @@ const HOME = [0.5, 1]
 
 const clamp = (n: number) => Math.min(1, Math.max(0, n))
 
-// Luta em pixel do Gamer: a cada volta da tira sorteia um golpe; a última da
-// luta é o K.O. de quem tem menos vida. Só aparece, e só dispara o evento, com o
-// tema ou o skin Gamer e a animação ligada (skins/gamer.css).
+// Luta em pixel do Gamer (as regras e o desenho estão em lib/gamerFight). O relógio
+// é uma animação de CSS de um quadro por volta: ela só existe, e só dispara o
+// evento, com o tema ou o skin Gamer e a animação ligada (skins/gamer.css).
 //
 // O lugar é uma fração (0 a 1) do espaço livre da janela, e não pixels: assim a
 // luta continua na tela quando a janela muda de tamanho. A alça é separada
 // porque a luta fica atrás dos painéis e não recebe o mouse.
 export function GamerFight() {
-  const fight = useRef({ round: 0, life: [1, 1] })
+  const fight = useRef(newFight())
+  const frame = useRef<ImageData | null>(null)
   const box = useRef<HTMLDivElement>(null)
   const spot = useRef(HOME)
   const grab = useRef<{ x: number; y: number; from: number[] } | null>(null)
@@ -59,36 +56,20 @@ export function GamerFight() {
 
   return (
     <div id="gamer-fight-spot" ref={box}>
-      <div
+      <canvas
         id="gamer-fight"
         aria-hidden="true"
-        onAnimationIteration={({ currentTarget: el }) => {
-          const f = fight.current
-          f.round = (f.round + 1) % ROUNDS_PER_FIGHT
-          if (!f.round) {
-            f.life = [1, 1]
-            el.animate?.({ opacity: [0, 1] }, { duration: 400, easing: 'steps(4)' })
-          }
-          const before = f.life
-          let move = Math.floor(Math.random() * DAMAGE.length)
-          if (f.round === ROUNDS_PER_FIGHT - 1) {
-            const raposaWins = before[0] === before[1] ? Math.random() < 0.5 : before[0] < before[1]
-            move = DAMAGE.length + Number(raposaWins)
-            f.life = raposaWins ? [0, before[1]] : [before[0], 0]
-          } else {
-            f.life = before.map((life, i) => Math.max(0.1, life - DAMAGE[move][i]))
-          }
-          el.style.setProperty('--move', String(move))
-          // A vida cai no quadro em que o golpe acerta.
-          Array.from(el.children, (bar, i) => bar.animate?.(
-            { transform: [`scaleX(${before[i]})`, `scaleX(${f.life[i]})`] },
-            { duration: 250, delay: 1100, fill: 'both', easing: 'steps(5)' },
-          ))
+        width={W}
+        height={H}
+        onAnimationIteration={({ currentTarget }) => {
+          tick(fight.current)
+          const ctx = currentTarget.getContext('2d')
+          if (!ctx) return
+          frame.current ??= ctx.createImageData(W, H)
+          draw(fight.current, frame.current.data)
+          ctx.putImageData(frame.current, 0, 0)
         }}
-      >
-        <i />
-        <i />
-      </div>
+      />
       <button
         type="button"
         id="gamer-fight-grip"

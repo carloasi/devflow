@@ -1,18 +1,47 @@
-/* Skin Lo-fi — feito pra horas de uso: luz de abajur, cantos macios, sem linhas
-   entre os painéis e destaque no painel em uso. Cores continuam do tema.
-   A luz é a arte do skin; um tema animado traz a dele no lugar (o :where()
-   está explicado em globals.css). */
+/* Skin Lo-fi — feito pra horas de uso, um quarto à noite: luz de abajur com
+   poeira no ar, varal de luzinhas, cantos macios e um gato com café. As cores
+   continuam do tema, só um pouco mais quentes. A luz é a arte do skin; um tema
+   animado traz a dele no lugar (o :where() está explicado em globals.css). */
 :where(html[data-skin='lofi']) {
-  --theme-veil: 82%;
+  --theme-veil: 74%;
   --theme-header: transparent;
   --theme-art:
-    radial-gradient(ellipse 60% 75% at 100% 0%, rgb(255 168 88 / 0.36), transparent 72%),
-    radial-gradient(ellipse 45% 50% at 0% 100%, rgb(214 110 130 / 0.2), transparent 72%);
+    radial-gradient(ellipse 34% 42% at 96% 0%, rgb(255 206 140 / 0.42), transparent 70%),
+    radial-gradient(ellipse 75% 95% at 100% 0%, rgb(255 150 72 / 0.42), transparent 74%),
+    radial-gradient(ellipse 60% 65% at 0% 100%, rgb(196 92 132 / 0.34), transparent 74%);
   --theme-art-anim: theme-breathe 14s steps(70) infinite alternate;
+  --theme-fx: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='500' height='500' fill='%23ffd9a3'%3E%3Ccircle cx='10' cy='224' r='0.9' fill-opacity='0.27'/%3E%3Ccircle cx='423' cy='206' r='1.1' fill-opacity='0.44'/%3E%3Ccircle cx='236' cy='145' r='0.8' fill-opacity='0.54'/%3E%3Ccircle cx='77' cy='192' r='1.2' fill-opacity='0.58'/%3E%3Ccircle cx='193' cy='50' r='0.8' fill-opacity='0.54'/%3E%3Ccircle cx='294' cy='276' r='1.1' fill-opacity='0.34'/%3E%3Ccircle cx='157' cy='392' r='0.6' fill-opacity='0.33'/%3E%3Ccircle cx='286' cy='352' r='0.6' fill-opacity='0.40'/%3E%3Ccircle cx='435' cy='260' r='0.7' fill-opacity='0.49'/%3E%3Ccircle cx='470' cy='163' r='1.5' fill-opacity='0.26'/%3E%3Ccircle cx='354' cy='397' r='1.5' fill-opacity='0.36'/%3E%3Ccircle cx='90' cy='393' r='1.5' fill-opacity='0.54'/%3E%3Ccircle cx='489' cy='394' r='1.0' fill-opacity='0.35'/%3E%3Ccircle cx='305' cy='21' r='1.6' fill-opacity='0.58'/%3E%3Ccircle cx='178' cy='429' r='0.6' fill-opacity='0.52'/%3E%3C/svg%3E");
+  --theme-fx-inset: 0 0 -500px -500px;
+  --theme-fx-anim: lofi-dust 90s steps(900) infinite;
+}
+@keyframes lofi-dust {
+  to { transform: translate(500px, -500px); }
+}
+html[data-skin='lofi'] {
+  --lf-warm: #ffb067;
+  --lf-panel: color-mix(in srgb, var(--lf-warm) 7%, var(--color-pm-surface));
+  --lf-soft: color-mix(in srgb, var(--color-pm-text) 8%, transparent);
+  --lf-lit: color-mix(in srgb, var(--color-pm-accent) 20%, transparent);
 }
 
 [data-skin='lofi'] :is(#app-root, #app-root .font-sans) {
   font-family: var(--font-nunito), sans-serif;
+}
+
+/* ── Varal de luzinhas ─────────────────────────────────────────────────
+   No alto da barra de título; as lâmpadas acesas se revezam. */
+[data-skin='lofi'] #app-root::before {
+  content: '';
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 1;
+  height: 14px;
+  pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 40'%3E%3Cpath d='M0 1Q30 13 60 1M60 1Q90 13 120 1M120 1Q150 13 180 1M180 1Q210 13 240 1' fill='none' stroke='%238a6a55' stroke-opacity='.8'/%3E%3Cpath d='M0 1Q30 13 60 1M60 1Q90 13 120 1M120 1Q150 13 180 1M180 1Q210 13 240 1' transform='translate(0 20)' fill='none' stroke='%238a6a55' stroke-opacity='.8'/%3E%3Ccircle cx='10' cy='7.833333333333334' r='5' fill='%23ffc36b' fill-opacity='.22'/%3E%3Ccircle cx='10' cy='7.833333333333334' r='2' fill='%23ffc36b' fill-opacity='1'/%3E%3Ccircle cx='30' cy='10.5' r='2' fill='%23ff9d7a' fill-opacity='0.45'/%3E%3Ccircle cx='50' cy='7.833333333333332' r='5' fill='%23ffe0a0' fill-opacity='.22'/%3E%3Ccircle cx='50' cy='7.833333333333332' r='2' fill='%23ffe0a0' fill-opacity='1'/%3E%3Ccircle cx='70' cy='7.833333333333334' r='2' fill='%23f2a0b4' fill-opacity='0.45'/%3E%3Ccircle cx='90' cy='10.5' r='5' fill='%23ffc36b' fill-opacity='.22'/%3E%3Ccircle cx='90' cy='10.5' r='2' fill='%23ffc36b' fill-opacity='1'/%3E%3Ccircle cx='110' cy='7.833333333333332' r='2' fill='%23ff9d7a' fill-opacity='0.45'/%3E%3Ccircle cx='130' cy='7.833333333333334' r='5' fill='%23ffe0a0' fill-opacity='.22'/%3E%3Ccircle cx='130' cy='7.833333333333334' r='2' fill='%23ffe0a0' fill-opacity='1'/%3E%3Ccircle cx='150' cy='10.5' r='2' fill='%23f2a0b4' fill-opacity='0.45'/%3E%3Ccircle cx='170' cy='7.833333333333332' r='5' fill='%23ffc36b' fill-opacity='.22'/%3E%3Ccircle cx='170' cy='7.833333333333332' r='2' fill='%23ffc36b' fill-opacity='1'/%3E%3Ccircle cx='190' cy='7.833333333333334' r='2' fill='%23ff9d7a' fill-opacity='0.45'/%3E%3Ccircle cx='210' cy='10.5' r='5' fill='%23ffe0a0' fill-opacity='.22'/%3E%3Ccircle cx='210' cy='10.5' r='2' fill='%23ffe0a0' fill-opacity='1'/%3E%3Ccircle cx='230' cy='7.833333333333332' r='2' fill='%23f2a0b4' fill-opacity='0.45'/%3E%3Ccircle cx='10' cy='27.833333333333336' r='2' fill='%23ffc36b' fill-opacity='0.45'/%3E%3Ccircle cx='30' cy='30.5' r='5' fill='%23ff9d7a' fill-opacity='.22'/%3E%3Ccircle cx='30' cy='30.5' r='2' fill='%23ff9d7a' fill-opacity='1'/%3E%3Ccircle cx='50' cy='27.833333333333332' r='2' fill='%23ffe0a0' fill-opacity='0.45'/%3E%3Ccircle cx='70' cy='27.833333333333336' r='5' fill='%23f2a0b4' fill-opacity='.22'/%3E%3Ccircle cx='70' cy='27.833333333333336' r='2' fill='%23f2a0b4' fill-opacity='1'/%3E%3Ccircle cx='90' cy='30.5' r='2' fill='%23ffc36b' fill-opacity='0.45'/%3E%3Ccircle cx='110' cy='27.833333333333332' r='5' fill='%23ff9d7a' fill-opacity='.22'/%3E%3Ccircle cx='110' cy='27.833333333333332' r='2' fill='%23ff9d7a' fill-opacity='1'/%3E%3Ccircle cx='130' cy='27.833333333333336' r='2' fill='%23ffe0a0' fill-opacity='0.45'/%3E%3Ccircle cx='150' cy='30.5' r='5' fill='%23f2a0b4' fill-opacity='.22'/%3E%3Ccircle cx='150' cy='30.5' r='2' fill='%23f2a0b4' fill-opacity='1'/%3E%3Ccircle cx='170' cy='27.833333333333332' r='2' fill='%23ffc36b' fill-opacity='0.45'/%3E%3Ccircle cx='190' cy='27.833333333333336' r='5' fill='%23ff9d7a' fill-opacity='.22'/%3E%3Ccircle cx='190' cy='27.833333333333336' r='2' fill='%23ff9d7a' fill-opacity='1'/%3E%3Ccircle cx='210' cy='30.5' r='2' fill='%23ffe0a0' fill-opacity='0.45'/%3E%3Ccircle cx='230' cy='27.833333333333332' r='5' fill='%23f2a0b4' fill-opacity='.22'/%3E%3Ccircle cx='230' cy='27.833333333333332' r='2' fill='%23f2a0b4' fill-opacity='1'/%3E%3C/svg%3E") 0 0 / 168px 28px repeat-x;
+  animation: lofi-lights 5s step-end infinite;
+}
+@keyframes lofi-lights {
+  50% { background-position-y: -14px; }
 }
 
 /* ── Painéis ───────────────────────────────────────────────────────────
@@ -24,58 +53,126 @@
 }
 [data-skin='lofi'] #app-root :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel) {
   border: 5px solid transparent !important;
-  border-radius: 21px;
-  background: color-mix(in srgb, var(--color-pm-surface) var(--theme-veil), transparent) padding-box;
+  border-radius: 23px;
+  background: color-mix(in srgb, var(--lf-panel) var(--theme-veil), transparent) padding-box;
   transition: opacity 0.35s ease;
 }
 [data-skin='lofi'] :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel) > div {
-  border-radius: 16px;
+  border-radius: 18px;
 }
 [data-skin='lofi'] [data-slot='resizable-handle']:not(:hover, :focus-visible) {
   background: transparent;
 }
 /* Painel em uso (mouse ou cursor de texto) nítido, os outros recuam. */
 [data-skin='lofi'] #app-root:has(:is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel):is(:hover, :focus-within)) :is(#sidebar-panel, #request-panel, #response-panel, #empty-request-panel, #empty-response-panel):not(:hover, :focus-within) {
-  opacity: 0.75;
+  opacity: 0.82;
+}
+
+/* ── Abas ──────────────────────────────────────────────────────────────
+   Pílulas; a aba em uso acende e a faixa dela vira um ponto de luz. */
+html[data-skin='lofi'] #tab-bar [data-tab-id] {
+  padding: 4px 0 4px 5px;
+  border-right: 0;
+}
+html[data-skin='lofi'] #tab-bar [data-tab-id] > div {
+  border-radius: 13px;
+  background: var(--lf-soft);
+  transition: background-color 0.25s ease;
+}
+html[data-skin='lofi'] #tab-bar [data-tab-id]:hover > div {
+  background: color-mix(in srgb, var(--color-pm-text) 11%, transparent);
+}
+html[data-skin='lofi'] #tab-bar [data-tab-id]:has(> span.bg-\[\#047ae7\]) > div {
+  background: linear-gradient(100deg, color-mix(in srgb, var(--lf-warm) 26%, var(--color-pm-surface)), color-mix(in srgb, var(--color-pm-accent) 20%, var(--color-pm-surface)));
+}
+html[data-skin='lofi'] #tab-bar [data-tab-id] > span.bg-\[\#047ae7\] {
+  inset: auto calc(50% - 5px) 5px;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--lf-warm);
+  box-shadow: 0 0 8px 1px color-mix(in srgb, var(--lf-warm) 70%, transparent);
+}
+/* Abas de dentro da request e da resposta (Body, Headers, Tests…). */
+html[data-skin='lofi'] button:is([data-slot='tabs-trigger'], [data-panel-tab]) {
+  border-radius: 999px;
+  transition: background-color 0.25s ease, color 0.25s ease;
+  &:hover:not(:disabled) {
+    background: var(--lf-soft);
+  }
+  &:is([data-slot='tabs-trigger'][aria-selected='true'], [data-panel-tab][aria-pressed='true']) {
+    background: var(--lf-lit);
+    color: var(--color-pm-text);
+  }
 }
 
 /* ── Controles ─────────────────────────────────────────────────────────*/
 [data-skin='lofi'] button:not(.rounded-full) {
-  border-radius: 10px;
+  border-radius: 12px;
 }
 [data-skin='lofi'] :is(#url-bar, #save-split-button, #env-selector) {
-  border-radius: 14px;
+  border-color: transparent;
+  border-radius: 16px;
+  background: var(--lf-soft);
+  transition: box-shadow 0.3s ease;
+}
+[data-skin='lofi'] :is(#url-bar, #env-selector):is(:focus-within, :has([aria-expanded='true'])) {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--lf-warm) 34%, transparent);
 }
 /* !important: globals.css zera box-shadow de todo button com !important. */
 [data-skin='lofi'] button.bg-pm-accent:not(.rounded-full) {
-  box-shadow: 0 4px 16px color-mix(in srgb, var(--color-pm-accent) 32%, transparent) !important;
+  box-shadow: 0 4px 18px color-mix(in srgb, var(--color-pm-accent) 38%, transparent), inset 0 1px 0 rgb(255 255 255 / 0.22) !important;
 }
 /* !important: a linha da árvore arredonda por style inline. */
 [data-skin='lofi'] [role='treeitem'] {
-  border-radius: 9px !important;
+  border-radius: 10px !important;
 }
 
-/* ── Gato ──────────────────────────────────────────────────────────────
-   Dorme no trecho vazio da barra de status. Dois quadros: rabo no chão e
-   rabo erguido. */
+/* ── Menus ─────────────────────────────────────────────────────────────
+   Os feitos à mão se reconhecem por posição solta + borda do tema + sombra. */
+html[data-skin='lofi'] :is(
+  [data-slot='dropdown-menu-content'], [data-slot='dropdown-menu-sub-content'], [data-slot='popover-content'],
+  .border-pm-border[class*='shadow-']:is(.absolute, .fixed):not([role='dialog'], [data-slot*='dialog']),
+  #url-bar div:has(> [role='listbox'])
+) {
+  border: 1px solid color-mix(in srgb, var(--lf-warm) 20%, transparent);
+  border-radius: 18px;
+  background: linear-gradient(200deg, color-mix(in srgb, var(--lf-warm) 14%, var(--color-pm-surface)), var(--lf-panel) 55%);
+  box-shadow: 0 18px 48px rgb(0 0 0 / 0.4);
+  & :is([role^='menuitem'], [role='option'], button.w-full) {
+    border-radius: 11px;
+    &:is(:hover, :focus-visible, [data-highlighted], [aria-selected='true']):not(:disabled, [data-disabled]) {
+      background: color-mix(in srgb, var(--lf-warm) 18%, transparent);
+    }
+  }
+}
+
+/* ── Gato e café ───────────────────────────────────────────────────────
+   No trecho vazio da barra de status. Quatro quadros: o vapor sobe e, no
+   terceiro, o rabo levanta. */
 [data-skin='lofi'] #app-root::after {
   content: '';
   position: fixed;
   left: 42%;
   bottom: 2px;
-  width: 50px;
-  height: 20px;
+  width: 80px;
+  height: 27.5px;
   pointer-events: none;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 8' shape-rendering='crispEdges'%3E%3Cpath fill='%23e3a566' d='M2 0h1v1h-1zM5 0h1v1h-1zM22 0h1v1h-1zM25 0h1v1h-1zM2 1h4v1h-4zM10 1h4v1h-4zM22 1h4v1h-4zM30 1h4v1h-4zM1 2h6v1h-6zM8 2h3v1h-3zM12 2h1v1h-1zM14 2h2v1h-2zM21 2h6v1h-6zM28 2h3v1h-3zM32 2h1v1h-1zM34 2h2v1h-2zM1 3h1v1h-1zM3 3h2v1h-2zM6 3h5v1h-5zM12 3h1v1h-1zM14 3h1v1h-1zM16 3h1v1h-1zM21 3h1v1h-1zM23 3h2v1h-2zM26 3h5v1h-5zM32 3h1v1h-1zM34 3h1v1h-1zM36 3h1v1h-1zM1 4h2v1h-2zM4 4h11v1h-11zM16 4h2v1h-2zM21 4h2v1h-2zM24 4h11v1h-11zM36 4h2v1h-2zM1 5h1v1h-1zM5 5h13v1h-13zM21 5h1v1h-1zM25 5h13v1h-13zM5 6h13v1h-13zM25 6h13v1h-13zM4 7h1v1h-1zM7 7h6v1h-6zM15 7h2v1h-2zM24 7h1v1h-1zM27 7h6v1h-6zM35 7h3v1h-3z'/%3E%3Cpath fill='%23b97a3d' d='M11 2h1v1h-1zM13 2h1v1h-1zM31 2h1v1h-1zM33 2h1v1h-1zM11 3h1v1h-1zM13 3h1v1h-1zM15 3h1v1h-1zM31 3h1v1h-1zM33 3h1v1h-1zM35 3h1v1h-1zM39 3h1v1h-1zM15 4h1v1h-1zM35 4h1v1h-1zM38 4h2v1h-2zM38 5h1v1h-1zM17 7h3v1h-3z'/%3E%3Cpath fill='%234a2f1d' d='M2 3h1v1h-1zM5 3h1v1h-1zM22 3h1v1h-1zM25 3h1v1h-1z'/%3E%3Cpath fill='%23e88b8b' d='M3 4h1v1h-1zM23 4h1v1h-1z'/%3E%3Cpath fill='%23f8e6ca' d='M2 5h3v1h-3zM22 5h3v1h-3zM2 6h3v1h-3zM22 6h3v1h-3zM2 7h2v1h-2zM5 7h2v1h-2zM13 7h2v1h-2zM22 7h2v1h-2zM25 7h2v1h-2zM33 7h2v1h-2z'/%3E%3C/svg%3E") 0 0 / 200% 100%;
-  animation: lofi-tail 9s step-end infinite;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 11' shape-rendering='crispEdges'%3E%3Cpath fill='%23e3a566' d='M2 3h1v1h-1zM5 3h1v1h-1zM34 3h1v1h-1zM37 3h1v1h-1zM66 3h1v1h-1zM69 3h1v1h-1zM98 3h1v1h-1zM101 3h1v1h-1zM2 4h4v1h-4zM10 4h4v1h-4zM34 4h4v1h-4zM42 4h4v1h-4zM66 4h4v1h-4zM74 4h4v1h-4zM98 4h4v1h-4zM106 4h4v1h-4zM1 5h6v1h-6zM8 5h3v1h-3zM12 5h1v1h-1zM14 5h2v1h-2zM33 5h6v1h-6zM40 5h3v1h-3zM44 5h1v1h-1zM46 5h2v1h-2zM65 5h6v1h-6zM72 5h3v1h-3zM76 5h1v1h-1zM78 5h2v1h-2zM97 5h6v1h-6zM104 5h3v1h-3zM108 5h1v1h-1zM110 5h2v1h-2zM1 6h1v1h-1zM3 6h2v1h-2zM6 6h5v1h-5zM12 6h1v1h-1zM14 6h1v1h-1zM16 6h1v1h-1zM33 6h1v1h-1zM35 6h2v1h-2zM38 6h5v1h-5zM44 6h1v1h-1zM46 6h1v1h-1zM48 6h1v1h-1zM65 6h1v1h-1zM67 6h2v1h-2zM70 6h5v1h-5zM76 6h1v1h-1zM78 6h1v1h-1zM80 6h1v1h-1zM97 6h1v1h-1zM99 6h2v1h-2zM102 6h5v1h-5zM108 6h1v1h-1zM110 6h1v1h-1zM112 6h1v1h-1zM1 7h2v1h-2zM4 7h11v1h-11zM16 7h2v1h-2zM33 7h2v1h-2zM36 7h11v1h-11zM48 7h2v1h-2zM65 7h2v1h-2zM68 7h11v1h-11zM80 7h2v1h-2zM97 7h2v1h-2zM100 7h11v1h-11zM112 7h2v1h-2zM1 8h1v1h-1zM5 8h13v1h-13zM33 8h1v1h-1zM37 8h13v1h-13zM65 8h1v1h-1zM69 8h13v1h-13zM97 8h1v1h-1zM101 8h13v1h-13zM5 9h13v1h-13zM37 9h13v1h-13zM69 9h13v1h-13zM101 9h13v1h-13zM4 10h1v1h-1zM7 10h6v1h-6zM15 10h3v1h-3zM36 10h1v1h-1zM39 10h6v1h-6zM47 10h3v1h-3zM68 10h1v1h-1zM71 10h6v1h-6zM79 10h3v1h-3zM100 10h1v1h-1zM103 10h6v1h-6zM111 10h3v1h-3z'/%3E%3Cpath fill='%23b97a3d' d='M11 5h1v1h-1zM13 5h1v1h-1zM43 5h1v1h-1zM45 5h1v1h-1zM75 5h1v1h-1zM77 5h1v1h-1zM107 5h1v1h-1zM109 5h1v1h-1zM11 6h1v1h-1zM13 6h1v1h-1zM15 6h1v1h-1zM43 6h1v1h-1zM45 6h1v1h-1zM47 6h1v1h-1zM75 6h1v1h-1zM77 6h1v1h-1zM79 6h1v1h-1zM83 6h1v1h-1zM107 6h1v1h-1zM109 6h1v1h-1zM111 6h1v1h-1zM15 7h1v1h-1zM47 7h1v1h-1zM79 7h1v1h-1zM82 7h2v1h-2zM111 7h1v1h-1zM82 8h1v1h-1zM17 10h3v1h-3zM49 10h3v1h-3zM113 10h3v1h-3z'/%3E%3Cpath fill='%234a2f1d' d='M2 6h1v1h-1zM5 6h1v1h-1zM34 6h1v1h-1zM37 6h1v1h-1zM66 6h1v1h-1zM69 6h1v1h-1zM98 6h1v1h-1zM101 6h1v1h-1z'/%3E%3Cpath fill='%23e88b8b' d='M3 7h1v1h-1zM35 7h1v1h-1zM67 7h1v1h-1zM99 7h1v1h-1z'/%3E%3Cpath fill='%23f8e6ca' d='M2 8h3v1h-3zM34 8h3v1h-3zM66 8h3v1h-3zM98 8h3v1h-3zM2 9h3v1h-3zM34 9h3v1h-3zM66 9h3v1h-3zM98 9h3v1h-3zM2 10h2v1h-2zM5 10h2v1h-2zM13 10h2v1h-2zM34 10h2v1h-2zM37 10h2v1h-2zM45 10h2v1h-2zM66 10h2v1h-2zM69 10h2v1h-2zM77 10h2v1h-2zM98 10h2v1h-2zM101 10h2v1h-2zM109 10h2v1h-2z'/%3E%3Cpath fill='%236b4226' d='M23 6h5v1h-5zM55 6h5v1h-5zM87 6h5v1h-5zM119 6h5v1h-5z'/%3E%3Cpath fill='%237fa99b' d='M23 7h6v1h-6zM55 7h6v1h-6zM87 7h6v1h-6zM119 7h6v1h-6zM23 8h2v1h-2zM26 8h2v1h-2zM29 8h1v1h-1zM55 8h2v1h-2zM58 8h2v1h-2zM61 8h1v1h-1zM87 8h2v1h-2zM90 8h2v1h-2zM93 8h1v1h-1zM119 8h2v1h-2zM122 8h2v1h-2zM125 8h1v1h-1zM23 9h6v1h-6zM55 9h6v1h-6zM87 9h6v1h-6zM119 9h6v1h-6zM24 10h4v1h-4zM56 10h4v1h-4zM88 10h4v1h-4zM120 10h4v1h-4z'/%3E%3Cpath fill='%23f8e6ca' d='M25 8h1v1h-1zM57 8h1v1h-1zM89 8h1v1h-1zM121 8h1v1h-1z'/%3E%3Cpath fill='%23fff1dc' fill-opacity='.5' d='M90 1h1v1h-1zM26 2h1v1h-1zM56 2h1v1h-1zM89 2h1v1h-1zM123 2h1v1h-1zM26 3h1v1h-1zM57 3h1v1h-1zM89 3h1v1h-1zM122 3h1v1h-1zM25 4h1v1h-1zM57 4h1v1h-1zM90 4h1v1h-1zM122 4h1v1h-1zM25 5h1v1h-1zM58 5h1v1h-1zM90 5h1v1h-1zM121 5h1v1h-1z'/%3E%3C/svg%3E") 0 0 / 400% 100%;
+  animation: lofi-desk 5.6s steps(4) infinite;
 }
-@keyframes lofi-tail {
-  88%, 94% { background-position-x: 100%; }
-  91%, 97% { background-position-x: 0; }
+@keyframes lofi-desk {
+  to { background-position-x: -320px; }
 }
-html[data-still][data-skin='lofi'] #app-root::after {
+/* No tema Gamer esses lugares são da faixa RGB e do joguinho. */
+[data-theme='gamer'][data-skin='lofi'] #app-root::before,
+[data-theme='gamer'][data-skin='lofi'] #app-root::after {
+  content: none;
+}
+html[data-still][data-skin='lofi'] #app-root:is(*)::before,
+html[data-still][data-skin='lofi'] #app-root:is(*)::after {
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-skin='lofi'] #app-root::after { animation: none; }
+  [data-skin='lofi'] #app-root:is(*)::before,
+  [data-skin='lofi'] #app-root:is(*)::after { animation: none; }
 }

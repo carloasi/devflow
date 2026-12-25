@@ -25,12 +25,12 @@ export const SKINS: SkinDefinition[] = [
   {
     id: 'gamer',
     name: 'Gamer',
-    description: 'Painéis de vidro escuro, abas e menus em neon, faixa RGB, luta em pixel e um joguinho no rodapé.',
+    description: 'Painéis de vidro escuro, abas e menus em neon, faixa RGB, luta em pixel com seis lutadores e um joguinho no rodapé.',
   },
   {
     id: 'lofi',
     name: 'Lo-fi',
-    description: 'Luz de abajur, cantos macios e destaque no painel em uso — pra codar por horas.',
+    description: 'Quarto à noite: luz de abajur, varal de luzinhas, cantos macios e um gato com café — pra codar por horas.',
     treeRowHeight: 26,
   },
   {

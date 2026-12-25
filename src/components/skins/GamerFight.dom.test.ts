@@ -8,30 +8,17 @@ import { GamerFight } from './GamerFight';
 
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); document.body.innerHTML = ''; });
 
-it('sorteia golpes, termina no K.O. de quem tem menos vida e recomeça com a vida cheia', () => {
-  const random = vi.spyOn(Math, 'random').mockReturnValue(0.999);
+it('desenha um quadro a cada volta do relógio', () => {
+  const putImageData = vi.fn();
+  const createImageData = vi.fn((w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }));
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ createImageData, putImageData } as never);
   const root = createRoot(document.body.appendChild(document.createElement('div')));
   act(() => root.render(React.createElement(GamerFight)));
-  const el = document.querySelector<HTMLElement>('#gamer-fight')!;
-  const bars = Array.from(el.children, bar => (bar.animate = vi.fn()));
-  const life = () => bars.map(b => (b.mock.lastCall![0] as { transform: string[] }).transform[1]);
-  const lap = () => {
-    act(() => { el.dispatchEvent(new Event('animationiteration', { bubbles: true })); });
-    return el.style.getPropertyValue('--move');
-  };
-
-  expect(lap()).toBe('6'); // gancho: só o Kaito perde vida
-  expect(life()).toEqual(['scaleX(0.65)', 'scaleX(1)']);
-  lap();
-  expect(lap()).toBe('8'); // K.O. com vitória da Raposa
-  expect(life()).toEqual(['scaleX(0)', 'scaleX(1)']);
-
-  lap();
-  expect(life()).toEqual(['scaleX(0.65)', 'scaleX(1)']);
-
-  random.mockReturnValue(0.2); // esfera: só a Raposa perde vida
-  lap(); lap(); lap(); lap(); lap(); lap();
-  expect(lap()).toBe('7');
+  const el = document.querySelector('#gamer-fight')!;
+  for (let i = 0; i < 3; i++) act(() => { el.dispatchEvent(new Event('animationiteration', { bubbles: true })); });
+  expect(putImageData).toHaveBeenCalledTimes(3);
+  expect(createImageData).toHaveBeenCalledTimes(1);
+  expect((putImageData.mock.lastCall![0] as ImageData).data.some(v => v > 0)).toBe(true);
   act(() => root.unmount());
 });
 

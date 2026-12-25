@@ -123,26 +123,13 @@ html:not([data-still]):is([data-theme='gamer'], [data-skin='gamer']) #gamer-figh
   width: 300px;
   height: 176px;
   pointer-events: none;
-  background: url('/themes/gamer-fight.png') 0 calc(var(--move, 0) * -176px) / 9000px auto;
   image-rendering: pixelated;
-  animation: gm-fight 2.5s steps(30) infinite;
+  /* É o relógio da luta, uma volta por quadro (GamerFight.tsx). Em opacity
+     porque ganha camada própria: outra propriedade repinta a página inteira. */
+  animation: gm-tick 83ms linear infinite;
 }
-#gamer-fight i {
-  position: absolute;
-  top: 6px;
-  left: 10px;
-  width: 116px;
-  height: 6px;
-  background: linear-gradient(#6ff5ff 50%, #2d8bff 50%);
-  transform-origin: left;
-}
-#gamer-fight i + i {
-  left: 174px;
-  background: linear-gradient(#ffb067 50%, #ff2b8a 50%);
-  transform-origin: right;
-}
-@keyframes gm-fight {
-  to { background-position-x: -9000px; }
+@keyframes gm-tick {
+  to { opacity: 0.999; }
 }
 /* Alça de arrastar, entre as duas barras de vida. Fica na frente dos painéis; a
    luta só vem pra frente enquanto é arrastada. */
