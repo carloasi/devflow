@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import { Move } from 'lucide-react'
+import { Move, X } from 'lucide-react'
+import { useSkin } from '@/components/SkinContext'
 import { draw, H, newFight, tick, W } from '@/lib/gamerFight'
 
 const WIDTH = 300
@@ -22,6 +23,7 @@ const clamp = (n: number) => Math.min(1, Math.max(0, n))
 // luta continua na tela quando a janela muda de tamanho. A alça é separada
 // porque a luta fica atrás dos painéis e não recebe o mouse.
 export function GamerFight() {
+  const { setFight } = useSkin()
   const fight = useRef(newFight())
   const frame = useRef<ImageData | null>(null)
   const box = useRef<HTMLDivElement>(null)
@@ -97,6 +99,15 @@ export function GamerFight() {
         }}
       >
         <Move size={12} />
+      </button>
+      <button
+        type="button"
+        id="gamer-fight-hide"
+        title="Hide the fight (Settings > Appearance > Pixel fight brings it back)"
+        aria-label="Hide the fight"
+        onClick={() => setFight(false)}
+      >
+        <X size={12} />
       </button>
     </div>
   )

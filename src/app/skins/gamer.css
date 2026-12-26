@@ -56,40 +56,47 @@ html[data-skin='gamer'] {
 html[data-still] #status-bar::before {
   animation: none !important;
 }
-/* Pisca Dash, o joguinho do rodapé (GamerRun.tsx). Parado, só o botão; jogando, a
-   fase abre 56px pra cima, por cima dos painéis, sem tirar o clique deles. */
+/* Os jogos do rodapé (GamerRun.tsx). Parados, um botão para cada; jogando, a fase
+   abre --game-h pra cima, por cima dos painéis, sem tirar o clique deles. */
 #gamer-run { display: none; }
 html:is([data-theme='gamer'], [data-skin='gamer']) #gamer-run {
-  display: block;
+  display: flex;
+  justify-content: center;
+  gap: 4px;
   position: relative;
   z-index: 2;
   flex: 1;
   align-self: stretch;
   min-width: 0;
   margin: 0 12px;
+}
+.gm-game {
+  padding: 0 8px;
   border: 0;
   background: none;
   color: var(--color-pm-text-muted);
   white-space: nowrap;
   cursor: pointer;
   &:is(:hover, :focus-visible) { color: #2de2ff; }
+  &:not([data-phase='idle']) { flex: 1; }
 }
+#gamer-run:has(.gm-game:not([data-phase='idle'])) .gm-game[data-phase='idle'] { display: none; }
 #gamer-run canvas {
   position: absolute;
   bottom: 0;
   left: 0;
   width: 100%;
-  height: 56px;
+  height: var(--game-h);
   border-radius: 8px 8px 0 0;
   background: color-mix(in srgb, var(--color-pm-bg) 90%, transparent);
   image-rendering: pixelated;
   pointer-events: none;
 }
-#gamer-run[data-phase='idle'] :is(canvas, .gm-run-hud) { display: none; }
+#gamer-run [data-phase='idle'] :is(canvas, .gm-run-hud) { display: none; }
 #gamer-run .gm-run-hud {
   position: absolute;
   right: 8px;
-  bottom: 38px;
+  bottom: calc(var(--game-h) - 18px);
   padding: 0 6px;
   border-radius: 6px;
   background: var(--color-pm-bg);
@@ -104,7 +111,7 @@ html:is([data-theme='gamer'], [data-skin='gamer']) #gamer-run {
   text-shadow: 0 0 4px var(--color-pm-bg), 0 0 8px var(--color-pm-bg);
   pointer-events: none;
 }
-#gamer-run[data-phase='over'] :is(canvas, .gm-run-hud) { opacity: 0.4; }
+#gamer-run [data-phase='over'] :is(canvas, .gm-run-hud) { opacity: 0.4; }
 
 /* Luta em pixel atrás dos painéis, em dobro do tamanho. GamerFight.tsx desenha no
    canvas e guarda o lugar (--x e --y, de 0 a 1). */
@@ -166,6 +173,22 @@ html:not([data-still], [data-no-fight]):is([data-theme='gamer'], [data-skin='gam
   background: rgb(45 226 255 / 0.12);
 }
 [data-dragging] #gamer-fight-grip { cursor: grabbing; }
+#gamer-fight-hide {
+  position: fixed;
+  z-index: 11;
+  left: calc(var(--left) + 139px);
+  top: calc(var(--top) + 25px);
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid #2de2ff;
+  border-radius: 6px;
+  background: var(--color-pm-surface);
+  color: var(--color-pm-text);
+  cursor: pointer;
+  &:is(:hover, :focus-visible) { background: #2de2ff; color: #0b0618; }
+}
 [data-dragging] #gamer-fight { z-index: 9; }
 @media (prefers-reduced-motion: reduce) {
   #status-bar::before { animation: none !important; }

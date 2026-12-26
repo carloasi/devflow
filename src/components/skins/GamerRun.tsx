@@ -1,10 +1,11 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Play } from 'lucide-react'
+import { cave, CAVE_HEIGHT, newDrift, puff, step as stepDrift, type Drift } from '@/lib/gamerDrift'
 import { grounded, jump, newRun, release, RUNNER_X, score, step, world, type Run } from '@/lib/gamerRun'
+import { CAVES, drawDrift } from './driftArt'
 
-const BEST_KEY = 'devflow_gamer_run_best'
 const HEIGHT = 28
 const GROUND = 22 // linha do topo do chão
 const SCALE = 2
@@ -81,17 +82,74 @@ function draw(g: CanvasRenderingContext2D, run: Run, width: number) {
   art(x, head - look.top.length, look.top)
 }
 
-const readBest = () => {
-  try { return Number(localStorage.getItem(BEST_KEY)) || 0 } catch { return 0 }
+interface Game<S> {
+  id: string
+  name: string
+  help: string
+  bestKey: string
+  height: number
+  create: () => S
+  /** Ao começar e ao voltar da pausa. */
+  start?: (state: S) => void
+  press: (state: S) => void
+  release?: (state: S) => void
+  step: (state: S, dt: number, width: number) => void
+  draw: (g: CanvasRenderingContext2D, state: S, width: number) => void
+  points: (state: S) => number
+  stage: (state: S) => string
 }
 
-// Pisca Dash, no rodapé do tema e do skin Gamer (skins/gamer.css). Parado é só um
-// botão; jogando, a fase abre por cima do rodapé. O teclado só é dele com o foco no
-// botão, e perder o foco pausa: nada de comer o espaço de quem está digitando.
+const PISCA_DASH: Game<Run> = {
+  id: 'run',
+  name: 'Pisca Dash',
+  help: 'Space, ↑ or click to jump (hold to jump higher), Esc to stop',
+  bestKey: 'devflow_gamer_run_best',
+  height: HEIGHT,
+  create: newRun,
+  press: jump,
+  release,
+  step,
+  draw,
+  points: score,
+  stage: run => WORLDS[world(run)].name,
+}
+
+const EMBER_DRIFT: Game<Drift> = {
+  id: 'drift',
+  name: 'Ember Drift',
+  help: 'Space, ↑ or click to fly up, Esc to stop',
+  bestKey: 'devflow_gamer_drift_best',
+  height: CAVE_HEIGHT,
+  create: newDrift,
+  start: puff,
+  press: puff,
+  step: stepDrift,
+  draw: drawDrift,
+  points: d => d.points,
+  stage: d => CAVES[cave(d)].name,
+}
+
+const readBest = (key: string) => {
+  try { return Number(localStorage.getItem(key)) || 0 } catch { return 0 }
+}
+
+// Os jogos do rodapé do tema e do skin Gamer (skins/gamer.css): parados, um botão
+// para cada; jogando um, o outro some.
 export function GamerRun() {
+  return (
+    <div id="gamer-run">
+      <GameButton game={PISCA_DASH} />
+      <GameButton game={EMBER_DRIFT} />
+    </div>
+  )
+}
+
+// Jogando, a fase abre por cima do rodapé. O teclado só é do jogo com o foco no
+// botão, e perder o foco pausa: nada de comer o espaço de quem está digitando.
+function GameButton<S extends { over: boolean }>({ game: rules }: { game: Game<S> }) {
   const [phase, setPhase] = useState<'idle' | 'playing' | 'over'>('idle')
   const [result, setResult] = useState({ points: 0, best: 0 })
-  const run = useRef<Run | null>(null)
+  const run = useRef<S | null>(null)
   const lostAt = useRef(0)
   const canvas = useRef<HTMLCanvasElement>(null)
   const hud = useRef<HTMLSpanElement>(null)
@@ -106,42 +164,45 @@ export function GamerRun() {
       if (!game) return
       const width = Math.floor(el.clientWidth / SCALE)
       if (el.width !== width) el.width = width
-      for (let left = Math.min(0.1, Math.max(0, now - last) / 1000); left > 0; left -= 1 / 60) step(game, Math.min(left, 1 / 60), width)
+      for (let left = Math.min(0.1, Math.max(0, now - last) / 1000); left > 0; left -= 1 / 60) rules.step(game, Math.min(left, 1 / 60), width)
       last = now
-      draw(g, game, width)
-      const points = score(game)
-      if (hud.current) hud.current.textContent = `${WORLDS[world(game)].name} · ${points}`
+      rules.draw(g, game, width)
+      const points = rules.points(game)
+      if (hud.current) hud.current.textContent = `${rules.stage(game)} · ${points}`
       if (!game.over) {
         raf = requestAnimationFrame(frame)
         return
       }
-      const best = Math.max(points, readBest())
-      try { localStorage.setItem(BEST_KEY, String(best)) } catch { /* sem storage, o recorde não fica */ }
+      const best = Math.max(points, readBest(rules.bestKey))
+      try { localStorage.setItem(rules.bestKey, String(best)) } catch { /* sem storage, o recorde não fica */ }
       run.current = null
       lostAt.current = now
       setResult({ points, best })
       setPhase('over')
     })
     return () => cancelAnimationFrame(raf)
-  }, [phase])
+  }, [phase, rules])
 
   const press = () => {
     if (phase === 'playing') {
-      if (run.current) jump(run.current)
+      if (run.current) rules.press(run.current)
       return
     }
     if (phase === 'over' && performance.now() - lostAt.current < RESTART_DELAY) return
-    run.current ??= newRun()
+    run.current ??= rules.create()
+    rules.start?.(run.current)
     setPhase('playing')
   }
-  const letGo = () => { if (run.current) release(run.current) }
+  const letGo = () => { if (run.current) rules.release?.(run.current) }
 
   return (
     <button
       type="button"
-      id="gamer-run"
+      className="gm-game"
+      data-game={rules.id}
       data-phase={phase}
-      title="Pisca Dash: Space, ↑ or click to jump (hold to jump higher), Esc to stop"
+      style={{ '--game-h': `${rules.height * SCALE}px` } as CSSProperties}
+      title={`${rules.name}: ${rules.help}`}
       onPointerDown={e => {
         if (e.button !== 0) return
         e.currentTarget.focus()
@@ -162,12 +223,12 @@ export function GamerRun() {
       }}
       onKeyUp={e => { if (e.key === ' ' || e.key === 'ArrowUp' || e.key === 'Enter') letGo() }}
     >
-      <canvas ref={canvas} height={HEIGHT} aria-hidden="true" />
+      <canvas ref={canvas} height={rules.height} aria-hidden="true" />
       <span ref={hud} className="gm-run-hud" aria-hidden="true" />
-      {phase === 'idle' && <span className="inline-flex items-center gap-1"><Play size={10} /> Play Pisca Dash</span>}
+      {phase === 'idle' && <span className="inline-flex items-center gap-1"><Play size={10} /> {rules.name}</span>}
       {phase === 'over' && (
         <span className="gm-run-over" role="status">
-          Game over · {result.points} · Best {result.best} · Space to retry
+          Game over · {result.points} · Best {result.best} · Space to retry · Esc to choose a game
         </span>
       )}
     </button>

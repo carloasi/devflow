@@ -6,6 +6,9 @@ import { GamerFight } from './GamerFight';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const setFight = vi.fn();
+vi.mock('@/components/SkinContext', () => ({ useSkin: () => ({ setFight }) }));
+
 afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); document.body.innerHTML = ''; });
 
 it('desenha um quadro a cada volta do relógio', () => {
@@ -59,5 +62,13 @@ it('arrasta pela alça, prende na janela, guarda o lugar e volta a ele ao abrir'
   localStorage.setItem('devflow_gamer_fight_spot', '{quebrado');
   root = mount();
   expect(spot()).toEqual(['', '']);
+  act(() => root.unmount());
+});
+
+it('o X oculta a luta', () => {
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  act(() => root.render(React.createElement(GamerFight)));
+  act(() => document.querySelector<HTMLButtonElement>('#gamer-fight-hide')!.click());
+  expect(setFight).toHaveBeenCalledWith(false);
   act(() => root.unmount());
 });

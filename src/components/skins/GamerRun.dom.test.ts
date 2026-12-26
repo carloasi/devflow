@@ -12,6 +12,7 @@ let frames: FrameRequestCallback[] = [];
 
 beforeEach(() => {
   now = 1000;
+  game = 'run';
   frames = [];
   vi.spyOn(performance, 'now').mockImplementation(() => now);
   vi.stubGlobal('requestAnimationFrame', (f: FrameRequestCallback) => frames.push(f));
@@ -26,7 +27,8 @@ afterEach(() => {
   vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); document.body.innerHTML = '';
 });
 
-const button = () => document.querySelector<HTMLButtonElement>('#gamer-run')!;
+let game = 'run';
+const button = () => document.querySelector<HTMLButtonElement>(`#gamer-run [data-game="${game}"]`)!;
 const key = (k: string) => act(() => { button().dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })); });
 const run = (seconds: number) => act(() => {
   for (let i = 0; i < seconds * 60; i++) { now += 1000 / 60; for (const f of frames.splice(0)) f(now); }
@@ -77,4 +79,22 @@ it('a tecla que vinha apertada na derrota não recomeça o jogo', () => {
   now += 600;
   key(' ');
   expect(button().dataset.phase).toBe('playing');
+});
+
+it('os dois jogos têm partida e recorde separados', () => {
+  localStorage.setItem('devflow_gamer_run_best', '900');
+  act(() => button().focus());
+  key(' ');
+  run(0.3);
+  key('Escape');
+
+  game = 'drift';
+  act(() => button().focus());
+  key(' ');
+  expect(button().dataset.phase).toBe('playing');
+  expect(document.querySelector<HTMLElement>('[data-game="run"]')!.dataset.phase).toBe('idle');
+  run(5); // sem soprar, a lanterna cai
+  expect(button().dataset.phase).toBe('over');
+  expect(localStorage.getItem('devflow_gamer_run_best')).toBe('900');
+  expect(localStorage.getItem('devflow_gamer_drift_best')).not.toBeNull();
 });
