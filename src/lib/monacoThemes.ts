@@ -267,7 +267,13 @@ function buildThemeData(palette: MonacoThemePalette): MonacoEditorNS.IStandalone
   };
 }
 
-let registered = false;
+let registered: Monaco | null = null;
+
+/** Cria ou atualiza o tema de um tema do usuário. */
+export function setCustomMonacoTheme(id: string, palette: MonacoThemePalette): void {
+  PALETTES[id] = palette;
+  registered?.editor.defineTheme(`devflow-${id}`, buildThemeData(palette));
+}
 
 /** Registra todos os temas Monaco de uma vez (idempotente — chame no
  * beforeMount de cada Editor/DiffEditor, é seguro chamar mais de uma vez). */
@@ -276,5 +282,5 @@ export function registerDevflowMonacoThemes(monaco: Monaco): void {
   Object.entries(PALETTES).forEach(([id, palette]) => {
     monaco.editor.defineTheme(`devflow-${id}`, buildThemeData(palette));
   });
-  registered = true;
+  registered = monaco;
 }

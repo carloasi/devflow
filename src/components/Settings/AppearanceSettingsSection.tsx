@@ -3,6 +3,7 @@
 import type { ThemeDefinition } from '@/app/types/Theme'
 import { useSkin } from '../SkinContext'
 import { useTheme } from '../ThemeContext'
+import { MyThemes } from './MyThemes'
 import { SettingsToggle } from './SettingsToggle'
 import { SkinImageControls } from './SkinImageControls'
 import { ThemePreviewCard } from './ThemePreviewCard'
@@ -15,8 +16,9 @@ const GROUPS: { title: string; has: (theme: ThemeDefinition) => boolean }[] = [
 ]
 
 export function AppearanceSettingsSection() {
-  const { themes, themeId, syncWithSystem, setThemeId, setSyncWithSystem } = useTheme()
+  const { themes, customThemes, previewing, themeId, syncWithSystem, setThemeId, setSyncWithSystem } = useTheme()
   const { skinId, setSkinId, skins, animated, setAnimated, fight, setFight } = useSkin()
+  const baseThemeId = customThemes.find(t => t.id === themeId)?.base ?? themeId
 
   return (
     <div>
@@ -52,7 +54,7 @@ export function AppearanceSettingsSection() {
           checked={animated}
           onChange={setAnimated}
         />
-        {(skinId === 'gamer' || themeId === 'gamer') && (
+        {(skinId === 'gamer' || baseThemeId === 'gamer') && (
           <SettingsToggle
             label="Pixel fight"
             description="Off hides the Gamer fighters. The rest of the animation stays."
@@ -90,7 +92,9 @@ export function AppearanceSettingsSection() {
         </div>
       </div>
 
-      {GROUPS.map(group => (
+      <MyThemes />
+
+      {!previewing && GROUPS.map(group => (
         <section key={group.title} className="mt-3">
           <h4 className="text-[11.5px] font-medium text-pm-text-muted">{group.title}</h4>
           <div className="mt-1 grid grid-cols-3 gap-2">

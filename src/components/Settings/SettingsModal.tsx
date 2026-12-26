@@ -6,6 +6,7 @@ import { SecuritySettingsSection } from './SecuritySettingsSection';
 import { DataSettingsSection } from './DataSettingsSection';
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import { ErrorReportSettingsSection } from './ErrorReportSettingsSection';
+import { useTheme } from '../ThemeContext';
 import { AppearanceSettingsSection } from './AppearanceSettingsSection';
 import { LanguageSettingsSection } from './LanguageSettingsSection';
 import { NetworkSettingsSection } from './NetworkSettingsSection';
@@ -61,6 +62,7 @@ function loadLastSection(): SectionId {
 // espremido (botões quebrando linha, descrições apertadas ao lado dos
 // botões) e achar uma opção exigia rolar bastante.
 export function SettingsModal({ isOpen, onClose, requestedSection, mcp, extensionHost, collections, onApplySecrets, onJumpToItem, environmentVariables, onReplaceAllFromGitHub }: SettingsModalProps) {
+  const { previewing } = useTheme();
   const [active, setActive] = useState<SectionId>(loadLastSection);
   // Ajuste durante o render (sem efeito): ao abrir com uma seção pedida, ela
   // vira a ativa uma vez; depois o usuário navega livre.
@@ -108,7 +110,8 @@ export function SettingsModal({ isOpen, onClose, requestedSection, mcp, extensio
     <div
       data-blocking-overlay
       className="fixed inset-0 z-[9998] flex items-center justify-center bg-black/60 backdrop-blur-sm"
-      onClick={onClose}
+      // Clicar fora fecha a paleta de cores do sistema; não pode levar junto o tema em edição.
+      onClick={previewing ? undefined : onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}

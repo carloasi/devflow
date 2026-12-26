@@ -10,30 +10,7 @@ import { AppUpdateGate } from "@/components/AppUpdateGate";
 import { ErrorLogger } from "@/components/ErrorLogger";
 import { Toaster } from 'sonner';
 import { MergeDiffHost } from '@/components/SyncDiff/MergeDiffHost';
-
-// Roda ANTES do primeiro paint (script bloqueante no <head>) pra já aplicar
-// o data-theme certo no <html> — sem isso, a tela nasceria sempre no tema
-// default e só trocaria pro tema salvo depois que o React hidratasse
-// (flash visível de tema errado a cada abertura do app).
-const themeInitScript = `
-(function() {
-  try {
-    var sync = localStorage.getItem('devflow_theme_sync_with_system') === 'true';
-    var stored = localStorage.getItem('devflow_theme_id');
-    var theme = 'dark';
-    if (sync) {
-      theme = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
-    } else if (stored) {
-      // Qualquer um dos 12 temas salvos (não só light/dark) — ThemeContext.tsx
-      // já valida o id contra a lista THEMES na hidratação; aqui, se o valor
-      // for inválido/antigo, o [data-theme='...'] simplesmente não casa com
-      // nenhum bloco do CSS e cai no fallback (paleta dark do @theme), sem quebrar nada.
-      theme = stored;
-    }
-    document.documentElement.setAttribute('data-theme', theme);
-  } catch (e) {}
-})();
-`;
+import { themeInitScript } from '@/lib/themeInitScript';
 
 // Mesma ideia do themeInitScript acima, pro skin — evita que a UI nasça no
 // visual default e só troque pro skin salvo depois que o React hidratar.
