@@ -850,6 +850,9 @@ const GitHubSync = forwardRef<GitHubSyncHandle, GitHubSyncProps>(function GitHub
   // do workspace ERRADO no painel. `workspaceRef.current` é sempre o atual.
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
+  // O "substituir tudo" espera a vez e baixa um workspace por vez: vale o de agora.
+  const hasUnsyncedChangesRef = useRef(hasUnsyncedChanges);
+  hasUnsyncedChangesRef.current = hasUnsyncedChanges;
   const [loading, setLoading] = useState(false);
   // Separado de `loading` de propósito: `loading` aciona o overlay
   // fullscreen (isBlocking) usado pelas operações de workspace inteiro
@@ -2328,16 +2331,15 @@ useEffect(() => {
       // trabalho deles sem pergunta nenhuma (a confirmação do "Pull all" fala
       // só do aberto). Ficam de fora — Pull ou Push deles pelo menu.
       const skippedUnsynced: string[] = [];
+      // O aberto conta também as abas com edição (hasUnsyncedChanges).
+      const unsynced = (name: string) =>
+        !isPendingEmpty(readPendingPush(name)) || (name === workspaceRef.current && !!hasUnsyncedChangesRef.current);
 
       for (let i = 0; i < folders.length; i++) {
         const folder = folders[i];
-        // O aberto conta também as abas com edição (hasUnsyncedChanges).
         // Sincronizado por último com outro repositório/branch: o que só foi
         // enviado pra lá não está pendente, mas também não está neste.
-        if (
-          (folder.name === workspace ? !!hasUnsyncedChanges : !isPendingEmpty(readPendingPush(folder.name))) ||
-          (await syncRemoteChanged(folder.name))
-        ) {
+        if (unsynced(folder.name) || (await syncRemoteChanged(folder.name))) {
           skippedUnsynced.push(folder.name);
           continue;
         }
@@ -2353,6 +2355,12 @@ useEffect(() => {
           // collection sumiria daqui. Pula o workspace inteiro e avisa.
           if (failedPaths.length > 0) {
             failedWorkspaces.push(folder.name);
+            continue;
+          }
+
+          // Mudou aqui durante o download (um agente ou o Runner).
+          if (unsynced(folder.name)) {
+            skippedUnsynced.push(folder.name);
             continue;
           }
 

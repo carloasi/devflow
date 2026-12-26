@@ -1,4 +1,5 @@
 import { LazyStore } from '@tauri-apps/plugin-store';
+import type { CollectionItem } from '@/app/types/CollectionItem';
 import { Tab } from '@/app/types/Tab';
 import { closeSavedStreams } from './grpcStream';
 import type { TabGroup } from '@/lib/tabGroups';
@@ -9,6 +10,7 @@ const store = new LazyStore('open-tabs.devflow', { autoSave: 300 });
 
 const TABS_KEY_PREFIX = 'tabs';
 const ACTIVE_TAB_KEY_PREFIX = 'activeTabId';
+const TAB_BASES_KEY_PREFIX = 'tabBases';
 // Grupos da barra. Chave própria, no mesmo arquivo das abas: eles só fazem
 // sentido junto delas, e separar em outro arquivo abriria a chance de um ser
 // gravado sem o outro.
@@ -85,8 +87,16 @@ export async function loadTabs(workspace: string): Promise<Tab[]> {
   return closeSavedStreams(migrateTabHeaders(tabs));
 }
 
-export async function saveTabs(workspace: string, tabs: Tab[]): Promise<void> {
-  await store.set(workspaceKey(TABS_KEY_PREFIX, workspace), tabs);
+/** `bases`: a request de que cada aba editada é cópia (openTabContent.sessionBases). */
+export async function saveTabs(workspace: string, tabs: Tab[], bases: Record<string, CollectionItem>): Promise<void> {
+  await Promise.all([
+    store.set(workspaceKey(TABS_KEY_PREFIX, workspace), tabs),
+    store.set(workspaceKey(TAB_BASES_KEY_PREFIX, workspace), bases),
+  ]);
+}
+
+export async function loadTabBases(workspace: string): Promise<Record<string, CollectionItem>> {
+  return (await store.get<Record<string, CollectionItem>>(workspaceKey(TAB_BASES_KEY_PREFIX, workspace))) ?? {};
 }
 
 export async function loadTabGroups(workspace: string): Promise<TabGroup[]> {

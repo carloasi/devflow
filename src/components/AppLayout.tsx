@@ -112,7 +112,7 @@ import UserBadge from '@/components/UserBadge'
 import { TabSession, TabSessionSelector } from './TabSessionSelector';
 import { SettingsModal } from './Settings/SettingsModal';
 import { loadCurrentSessionId, loadTabSessions, saveCurrentSessionId, saveTabSessions } from '@/lib/tabSessionsStore';
-import { loadTabs, saveTabs, loadTabGroups, saveTabGroups, loadActiveTabId, saveActiveTabId } from '@/lib/tabsStore';
+import { loadTabs, loadTabBases, saveTabs, loadTabGroups, saveTabGroups, loadActiveTabId, saveActiveTabId } from '@/lib/tabsStore';
 import { getTabDraft, removeTabDraft, removeTabDrafts } from '@/storage/tabDraftsStore';
 import { openSecureLocal } from '@/storage/secureLocal';
 import { EditableTitle } from './EditableTitle.';
@@ -163,6 +163,7 @@ import { alignedBaseUpdate, alignIds, applyReview, rebaseCollections, reviewInpu
 import { buildRemoteChangePreview, commitChangeItems, detailItems } from '@/lib/sync/remoteChangeAlert';
 import { reloadedTab, tabsAfterSync } from '@/lib/sync/openTabsRefresh';
 import { editedSince, sessionBases, sessionTabsOnTree } from '@/lib/openTabContent';
+import { snapshotInPlace } from '@/lib/sync/snapshotInPlace';
 import { mergeTabSave } from '@/lib/sync/tabSaveMerge';
 import { acquireSyncLock, acquireSyncLockQueued, acquireWorkspaceChange, holdsSyncLock, releaseSyncLock, SYNC_BUSY_MESSAGE, syncLockHolder, syncWaitMessage } from '@/lib/sync/syncLock';
 
@@ -1262,6 +1263,21 @@ export default function AppLayout() {
   // estava ANTES dele (a base da edição). O Save junta a aba com o que
   // chegou (lib/sync/tabSaveMerge) em vez de gravar por cima.
   const syncedUnderTabRef = useRef(new Map<string, CollectionItem>());
+  // As bases vão pro disco com as abas. Da árvore que o efeito de collections viu
+  // por último: logo depois de um sync, a de agora já é a nova.
+  const basesOfOpenTabs = () => {
+    const seen = treeSeenRef.current;
+    const tree = seen?.workspace === selectedWorkspaceRef.current ? seen.tree : collectionsRef.current;
+    return sessionBases(tabsRef.current, syncedUnderTabRef.current, tree);
+  };
+  // Abas guardadas (no disco ou numa sessão) sobre a árvore de agora: as sem
+  // edição mostram a request atual, e as editadas voltam com a base.
+  const openSavedTabs = (saved: Tab[], bases: Record<string, CollectionItem> | undefined, tree: CollectionItem[]) => {
+    const restored = sessionTabsOnTree(saved, bases, tree, applyTabUpdatesToItem, buildTabFromItem);
+    for (const t of restored.tabs) syncedUnderTabRef.current.delete(t.id);
+    for (const [id, base] of restored.bases) syncedUnderTabRef.current.set(id, base);
+    return restored.tabs;
+  };
   // O Save "mesmo assim" do aviso de conflito chama o saveTabsList de agora.
   const saveTabsListRef = useRef<((tabs: Tab[]) => Promise<unknown>) | null>(null);
   // "Receber só este" da Central (handleReceiveItem, declarado mais abaixo).
@@ -1478,8 +1494,9 @@ useEffect(() => {
           await persistSelectedWorkspace(initialWorkspace);
         }
       }
-  const [loadedTabs, loadedActiveId, loadedSessions, loadedSessionId, localData, loadedMarkers] = await Promise.all([
+  const [loadedTabs, loadedBases, loadedActiveId, loadedSessions, loadedSessionId, localData, loadedMarkers] = await Promise.all([
         loadTabs(initialWorkspace),
+        loadTabBases(initialWorkspace),
         loadActiveTabId(initialWorkspace),
         loadTabSessions(),
         loadCurrentSessionId(),
@@ -1512,6 +1529,7 @@ useEffect(() => {
       // efeito) — suprimir tiraria essa única checagem.
       suppressEnvPendingMarkRef.current = true;
       skipNextEnvironmentsSaveRef.current = localData.environments;
+      setTabs(openSavedTabs(loadedTabs, loadedBases, fixedCollections));
       setCollections(fixedCollections);
       setEnvironments(localData.environments);
       setMarkers(loadedMarkers as Marker[]);
@@ -1643,7 +1661,7 @@ const handleWorkspaceChange = useCallback(async (newWorkspace: string) => {
     const previousWorkspace = selectedWorkspaceRef.current;
 
     if (tabsHydrated.current) {
-      await saveTabs(previousWorkspace, tabsRef.current);              // ✅
+      await saveTabs(previousWorkspace, tabsRef.current, basesOfOpenTabs());              // ✅
       await saveActiveTabId(previousWorkspace, activeTabIdRef.current); // ✅
     }
 
@@ -1691,13 +1709,14 @@ const handleSelectWorkspace = useCallback(async (path: string, heldLock?: string
     const previousWorkspace = selectedWorkspaceRef.current;
 
     if (tabsHydrated.current) {
-      await saveTabs(previousWorkspace, tabsRef.current);
+      await saveTabs(previousWorkspace, tabsRef.current, basesOfOpenTabs());
       await saveActiveTabId(previousWorkspace, activeTabIdRef.current);
       await saveActiveEnvironmentId(previousWorkspace, selectedEnvIdRef.current);
     }
 
-    const [workspaceTabs, workspaceActiveId, localData, savedEnvId, workspaceMarkers] = await Promise.all([
+    const [workspaceTabs, workspaceBases, workspaceActiveId, localData, savedEnvId, workspaceMarkers] = await Promise.all([
       loadTabs(path),
+      loadTabBases(path),
       loadActiveTabId(path),
       loadWorkspaceLocalData(path),
       loadActiveEnvironmentId(path),
@@ -1734,6 +1753,7 @@ const handleSelectWorkspace = useCallback(async (path: string, heldLock?: string
     // do próximo render, e leria a árvore do workspace anterior.
     collectionsRef.current = fixedCollections;
     environmentsRef.current = localData.environments;
+    setTabs(openSavedTabs(workspaceTabs, workspaceBases, fixedCollections));
     markersRef.current = workspaceMarkers as Marker[];
     setCollections(fixedCollections);
     setEnvironments(localData.environments);
@@ -1874,7 +1894,7 @@ const handleCreateWorkspace = useCallback(async (workspace: WorkspaceInfo) => {
     await forgetWorkspaceSyncState(workspace.path);
 
     if (tabsHydrated.current) {
-      await saveTabs(previousWorkspace, tabsRef.current);
+      await saveTabs(previousWorkspace, tabsRef.current, basesOfOpenTabs());
       await saveActiveTabId(previousWorkspace, activeTabIdRef.current);
       await saveActiveEnvironmentId(previousWorkspace, selectedEnvIdRef.current);
     }
@@ -1954,8 +1974,9 @@ const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorksp
     // própria chave namespaced por workspace, igual tabs/collections/
     // environments, mas não estavam sendo migrados — o rename "perdia" esses
     // dados (ficavam órfãos sob o path antigo).
-    const [oldTabs, oldActiveId, oldLocalData, oldTabGroups, oldActiveEnvId, oldMarkers] = await Promise.all([
+    const [oldTabs, oldBases, oldActiveId, oldLocalData, oldTabGroups, oldActiveEnvId, oldMarkers] = await Promise.all([
       loadTabs(oldPath),
+      loadTabBases(oldPath),
       loadActiveTabId(oldPath),
       loadWorkspaceLocalData(oldPath),
       loadTabGroups(oldPath),
@@ -1964,7 +1985,7 @@ const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorksp
     ]);
 
     await Promise.all([
-      saveTabs(newPath, oldTabs),
+      saveTabs(newPath, oldTabs, oldBases),
       saveActiveTabId(newPath, oldActiveId),
       saveWorkspaceCollections(newPath, oldLocalData.collections),
       saveWorkspaceEnvironments(newPath, oldLocalData.environments),
@@ -1977,7 +1998,7 @@ const handleRenameWorkspaceLocal = useCallback(async (oldPath: string, newWorksp
 
     // Limpa as chaves antigas pra não deixar lixo órfão no storage.
     await Promise.all([
-      saveTabs(oldPath, []),
+      saveTabs(oldPath, [], {}),
       saveActiveTabId(oldPath, null),
       saveWorkspaceCollections(oldPath, []),
       saveWorkspaceEnvironments(oldPath, []),
@@ -2082,7 +2103,12 @@ const stopIfRenamedOnGitHub = useCallback(async (workspaceName: string, remote: 
 
 useEffect(() => {
   if (!tabsHydrated.current || isSwitchingWorkspaceRef.current) return;
-  saveTabs(selectedWorkspace, tabs).catch(err => console.error('Erro ao salvar tabs:', err));
+  // Fechada ou salva, a aba não tem mais edição: a base velha dela dava conflito
+  // falso (ou engolia a edição) ao reabrir a mesma request.
+  for (const id of [...syncedUnderTabRef.current.keys()]) {
+    if (!tabs.some(t => t.id === id && t.isDirty)) syncedUnderTabRef.current.delete(id);
+  }
+  saveTabs(selectedWorkspace, tabs, basesOfOpenTabs()).catch(err => console.error('Erro ao salvar tabs:', err));
 }, [tabs, selectedWorkspace]);
 
 // Grupos da barra de abas, por workspace. Efeito próprio (e não junto da
@@ -2143,10 +2169,7 @@ const handleLoadSession = useCallback((sessionId: string) => {
   // trocar de grupo só deve carregar o alvo, nunca gravar por cima da origem.
   // As abas guardadas são de quando a sessão foi salva: as sem edição mostram a
   // request de agora. Abrir a cópia velha fazia o Save gravá-la por cima.
-  const restored = sessionTabsOnTree(target.tabs, target.bases, collectionsRef.current, applyTabUpdatesToItem, buildTabFromItem);
-  for (const t of restored.tabs) syncedUnderTabRef.current.delete(t.id);
-  for (const [id, base] of restored.bases) syncedUnderTabRef.current.set(id, base);
-  setTabs(closeSavedStreams(restored.tabs));
+  setTabs(closeSavedStreams(openSavedTabs(target.tabs, target.bases, collectionsRef.current)));
   setActiveTabId(target.activeTabId);
   // Os grupos voltam junto. Sem isto, restaurar uma sessão de doze abas
   // devolvia as doze soltas — a organização montada à mão sumia. Sessão
@@ -4710,7 +4733,8 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
     // ainda não ter vindo, e esta revisão mostraria a árvore de antes dela.
     const collections = collectionsRef.current;
     const imported = importData(rawCollections);
-    const fetchedTree = backfillExampleRequests(imported.collections ?? []);
+    const importedTree = backfillExampleRequests(imported.collections ?? []);
+    const fetchedTree = base === 'snapshot' ? snapshotInPlace(collections, importedTree) : importedTree;
     const { nodes, remote: remoteTree, base: reviewBase, links } =
       base === 'snapshot'
         ? { nodes: diffTrees(collections, fetchedTree), remote: fetchedTree, base: null, links: {} }
@@ -7259,7 +7283,7 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
 
   try {
     await Promise.all([
-      saveTabs(path, []),
+      saveTabs(path, [], {}),
       saveActiveTabId(path, null),
       saveWorkspaceCollections(path, []),
       saveWorkspaceEnvironments(path, []),

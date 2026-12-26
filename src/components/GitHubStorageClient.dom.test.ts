@@ -63,7 +63,9 @@ import { closeSyncCenter, SyncSetupError, useSyncCenter } from '@/lib/sync/syncC
 import { FakeGitHub, res } from '@/lib/sync/testing/fakeGitHub';
 import { clearRequestCache, noteRateLimit, recentWrites, resetRateLimitInfo } from '@/lib/sync/githubStorage';
 import { loadSyncedShas, recordSyncedShas } from '@/lib/remoteVersions';
+import { acquireSyncLock, releaseSyncLock } from '@/lib/sync/syncLock';
 import { markSyncRemote, recordSyncBase } from '@/lib/syncBase';
+import { markCollectionsPendingPush } from '@/storage/pendingPushStore';
 import type { Environment } from '@/app/types/Environment';
 import GitHubSync, { COMMIT_PAGE_SIZE, PASSPHRASE_COMMIT_MESSAGE, type GitHubSyncHandle } from './GitHubStorageClient';
 
@@ -84,7 +86,7 @@ async function flush(times = 10) {
 
 const onPullWithReview = vi.fn(async () => undefined);
 const onImportWorkspace = vi.fn(async (_name: string) => true);
-async function render(workspace: string) {
+async function render(workspace: string, hasUnsyncedChanges = false) {
   await act(async () => {
     root.render(
       React.createElement(GitHubSync, {
@@ -96,6 +98,7 @@ async function render(workspace: string) {
         onImportWorkspace,
         onRemoteWorkspaceDeleted,
         onPullWorkspaceData,
+        hasUnsyncedChanges,
       })
     );
   });
@@ -515,6 +518,31 @@ describe('GitHub panel — replace all from GitHub', () => {
     // Um pull ou push normal aqui já juntou os dois: volta a entrar.
     await markSyncRemote('W');
     expect(await replaceAll()).toEqual(['Other', 'W']);
+  });
+
+  it('an edit made while it waits for another sync, or while it downloads, keeps the workspace out', async () => {
+    gh.commit({ 'Postman/W/c1.postman_collection.json': '{"id":"c1"}' });
+    await mount();
+    onPullWorkspaceData.mockClear();
+    const lock = acquireSyncLock('push');
+    let waiting: Promise<void> | undefined;
+    await act(async () => {
+      waiting = sync.current!.replaceAllFromGitHub();
+    });
+    await render('W', true);
+    await act(async () => {
+      releaseSyncLock(lock);
+      await waiting;
+    });
+    expect(onPullWorkspaceData).not.toHaveBeenCalled();
+
+    await render('W');
+    http.fetch.mockImplementation(async (url: string, init: { method?: string; body?: string }) => {
+      if (url.includes('/git/blobs/') || url.includes('c1.postman')) markCollectionsPendingPush('W', ['c1']);
+      return gh.handle(url, init);
+    });
+    await act(async () => void (await sync.current!.replaceAllFromGitHub()));
+    expect(onPullWorkspaceData).not.toHaveBeenCalled();
   });
 });
 
