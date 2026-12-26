@@ -13,5 +13,9 @@ export default defineConfig({
     // de navegador simulado.
     environment: 'node',
     include: ['src/**/*.test.ts'],
+    // Sem limite, o vitest abre um processo por núcleo e trava o Windows.
+    // O mínimo vai junto: o padrão dele é o nº de núcleos e conflita com o máximo.
+    maxWorkers: 4,
+    minWorkers: 1,
   },
 });
