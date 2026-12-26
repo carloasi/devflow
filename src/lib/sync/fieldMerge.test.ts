@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CollectionItem } from '@/app/types/CollectionItem';
-import { nodeHashes } from '@/lib/syncBase';
+import { changedSinceBase, nodeHashes } from '@/lib/syncBase';
 import { fieldMergePlan, fieldOrigin } from './fieldMerge';
 
 const req = (patch: Partial<NonNullable<CollectionItem['request']>> = {}, extra: Partial<CollectionItem> = {}): CollectionItem => ({
@@ -45,5 +45,15 @@ describe('fieldMergePlan', () => {
 
   it('returns null when something outside the known fields changed here', () => {
     expect(fieldMergePlan(req({ bodyType: 'graphql' }), req({ body: 'theirs' }), base)).toBeNull();
+  });
+});
+
+describe("bodyType 'raw' é o mesmo que não ter", () => {
+  it('gravado ao salvar a aba, não conflita com o body do colega', () => {
+    const headers = [{ key: 'h', value: '1' }] as never;
+    expect(fieldMergePlan(req({ headers, bodyType: 'raw' }), req({ body: 'theirs' }), base)).toEqual({ headers });
+    expect(changedSinceBase(base, 'r', req({ bodyType: 'raw' }))).toBe(false);
+    expect(changedSinceBase(nodeHashes([req({ bodyType: 'raw' })]), 'r', req())).toBe(false);
+    expect(changedSinceBase(base, 'r', req({ bodyType: 'graphql' }))).toBe(true);
   });
 });

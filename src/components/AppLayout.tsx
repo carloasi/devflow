@@ -186,6 +186,7 @@ function waitForSyncTurn(what: string): Promise<string | null> {
   });
 }
 import { baseAfterPush, preparePush, rateLimitRetry, type PushReport, type PushRequest, type PushScope } from '@/lib/sync/pushPipeline';
+import { requestsWithNewTokens } from '@/lib/secretScan';
 import { sameContent } from '@/lib/canonicalCompare';
 import { exampleNameFor } from '@/lib/exampleName';
 import { withLocalOnlyValues } from '@/lib/sync/pulledEnvironments';
@@ -6468,6 +6469,8 @@ const buildSnippetRequest = useCallback((keepBodyComments = false): SnippetReque
           label,
           message: message ?? (prepared.report.changes.length > 0 ? undefined : pushMessageFor(workspace, scope, label)),
           changes: prepared.report.changes,
+          // Só na primeira volta: a de novo é o mesmo envio, já confirmado.
+          newTokens: attempt === 0 ? requestsWithNewTokens(prepared.send.collections, remoteTree) : [],
           // A gravação é parte deste push: segue com a trava dele.
           lockToken: lock,
         });

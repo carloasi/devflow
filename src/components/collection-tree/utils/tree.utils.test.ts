@@ -165,43 +165,41 @@ describe('projectSiblingDrop', () => {
 describe('toggleStarNode', () => {
   const tree = () => [folder('Col', [folder('A'), folder('B'), folder('C')])];
 
-  it('favoritar move para o topo dos irmãos', () => {
+  // Como a 1.27 e as anteriores deixavam: no topo, com o lugar de volta.
+  const antigo = () => [folder('Col', [{ ...folder('C'), starred: true, starredAfterId: 'B' }, folder('A'), folder('B')])];
+
+  it('favoritar não muda a ordem: ela é a do time', () => {
     const next = toggleStarNode(tree(), 'C');
-    expect(names(find(next, 'Col')!.item)).toEqual(['C', 'A', 'B']);
+    expect(names(find(next, 'Col')!.item)).toEqual(['A', 'B', 'C']);
     expect(find(next, 'C')!.starred).toBe(true);
+    expect(find(next, 'C')!.starredAfterId).toBeUndefined();
   });
 
-  it('guarda de onde saiu', () => {
-    expect(find(toggleStarNode(tree(), 'C'), 'C')!.starredAfterId).toBe('B');
-  });
-
-  it('desfavoritar devolve à posição original', () => {
-    const favoritado = toggleStarNode(tree(), 'C');
-    const next = toggleStarNode(favoritado, 'C');
+  it('desfavoritar um que tinha ido pro topo devolve à posição original', () => {
+    const next = toggleStarNode(antigo(), 'C');
     expect(names(find(next, 'Col')!.item)).toEqual(['A', 'B', 'C']);
     expect(find(next, 'C')!.starred).toBeFalsy();
     expect(find(next, 'C')!.starredAfterId).toBeUndefined();
   });
 
   it('quem já era o primeiro continua no lugar ao desfavoritar', () => {
-    const next = toggleStarNode(toggleStarNode(tree(), 'A'), 'A');
+    const next = toggleStarNode([folder('Col', [{ ...folder('A'), starred: true, starredAfterId: null }, folder('B'), folder('C')])], 'A');
     expect(names(find(next, 'Col')!.item)).toEqual(['A', 'B', 'C']);
   });
 
   // Sem a âncora, desfavoritar teleportaria a pasta pra um lugar que o
   // usuário já abandonou de propósito.
   it('arrastar esquece a âncora', () => {
-    const favoritado = toggleStarNode(tree(), 'C');
-    const arrastado = moveNode(favoritado, 'C', 'B', 'after');
+    const arrastado = moveNode(antigo(), 'C', 'A', 'after');
     expect(find(arrastado, 'C')!.starredAfterId).toBeUndefined();
-    expect(names(find(toggleStarNode(arrastado, 'C'), 'Col')!.item)).toEqual(['A', 'B', 'C']);
+    expect(names(find(toggleStarNode(arrastado, 'C'), 'Col')!.item)).toEqual(['A', 'C', 'B']);
   });
 });
 
 // A estrela é preferência pessoal: não sobe pro GitHub, e o pull não pode
 // apagá-la.
 describe('marcas de favorito são locais', () => {
-  const comEstrela = () => toggleStarNode([folder('Col', [folder('A'), folder('B')])], 'B');
+  const comEstrela = () => [folder('Col', [{ ...folder('B'), starred: true, starredAfterId: 'A' }, folder('A')])];
 
   it('o que vai pro GitHub não leva marca nenhuma', () => {
     const enviado = comEstrela().map(stripStarredFlags);
@@ -212,6 +210,13 @@ describe('marcas de favorito são locais', () => {
 
   it('o resto do conteúdo é preservado', () => {
     expect(names(stripStarredFlags(comEstrela()[0]).item)).toEqual(['B', 'A']);
+  });
+
+  it('favorito sem âncora continua no lugar depois do pull, e ao desfavoritar', () => {
+    const local = toggleStarNode([folder('Col', [folder('A'), folder('B')])], 'B');
+    const merged = applyStarMarks(local.map(stripStarredFlags), collectStarMarks(local));
+    expect(find(merged, 'B')!.starred).toBe(true);
+    expect(names(find(toggleStarNode(merged, 'B'), 'Col')!.item)).toEqual(['A', 'B']);
   });
 
   it('o pull recoloca as marcas locais', () => {

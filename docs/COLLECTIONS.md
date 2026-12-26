@@ -67,7 +67,7 @@ Right-click any node:
 | Move up / Move down | Reorders among siblings. Order is content here: the runner executes in tree order. |
 | Move out of folder | Lifts the node one level up |
 | Rename, Delete, Copy, Paste | |
-| Star | Pins to the top of its siblings. Local only — stars never go to GitHub, and a pull restores them. |
+| Star | Marks the item and adds it to the Favorites list, without changing the order. Local only — stars never go to GitHub, and a pull restores them. |
 
 ### Saving
 

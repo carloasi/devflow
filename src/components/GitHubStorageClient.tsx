@@ -298,6 +298,8 @@ export interface CommitPushInput {
   message?: string;
   /** O que mudou, pra mensagem automática (sem ele, só as quantidades). */
   changes?: PushedChange[];
+  /** Requests com token que o GitHub ainda não tem (requestsWithNewTokens): pergunta antes de enviar. */
+  newTokens?: string[];
   /** Nome no aviso "Sending ...". */
   label?: string;
   /** Trava do push que chama (runPush): a gravação é parte dele (lib/sync/syncLock). */
@@ -1645,6 +1647,23 @@ useEffect(() => {
   }
 
 
+  const [pendingTokens, setPendingTokens] = useState<string[] | null>(null);
+  const tokenConfirmResolveRef = useRef<((confirmed: boolean) => void) | null>(null);
+
+  function askTokenConfirmation(names: string[]): Promise<boolean> {
+    return new Promise((resolve) => {
+      tokenConfirmResolveRef.current?.(false);
+      tokenConfirmResolveRef.current = resolve;
+      setPendingTokens(names);
+    });
+  }
+
+  function resolvePendingTokens(confirmed: boolean) {
+    tokenConfirmResolveRef.current?.(confirmed);
+    tokenConfirmResolveRef.current = null;
+    setPendingTokens(null);
+  }
+
   // ── Histórico de commits de um workspace ────────────────────────────────
   // Janela aberta pelo ícone de relógio no menu de workspaces: lista os
   // commits que tocaram a pasta daquele workspace no GitHub e deixa baixar
@@ -2007,6 +2026,10 @@ useEffect(() => {
           status: "collision",
           message: `Push cancelled: GitHub already has a different ${kind} named "${name}" (someone else created it). Receive it first, or rename yours.`,
         };
+      }
+
+      if (input.newTokens?.length && !(await askTokenConfirmation(input.newTokens))) {
+        return { status: "error", message: "Push cancelled. Nothing was sent to GitHub." };
       }
 
       const existing = await storage.workspaceListing(wsRemotePath);
@@ -2559,6 +2582,47 @@ useImperativeHandle(ref, () => ({
                 onClick={() => resolvePendingDelete(true)}
               >
                 Remove
+              </button>
+            </div>
+          </ModalCard>
+        </div>
+      )}
+
+      {pendingTokens && (
+        <div className="fixed inset-0 z-[10001] pointer-events-auto flex items-center justify-center bg-black/60 backdrop-blur-sm">
+          <ModalCard className="w-[380px]" onClose={() => resolvePendingTokens(false)} closeLabel="Cancel">
+            <div className="px-4 py-3 border-b border-pm-border text-[13px] font-semibold text-pm-text">
+              Send access tokens to GitHub?
+            </div>
+
+            <div className="px-4 py-3 flex flex-col gap-2">
+              <p className="text-[12px] text-pm-text-muted leading-relaxed">
+                {pendingTokens.length === 1
+                  ? "This request has an access token written in it:"
+                  : `These ${pendingTokens.length} requests have an access token written in them:`}
+              </p>
+              <ul className="max-h-[140px] overflow-y-auto text-[11.5px] text-pm-text-secondary bg-pm-hover/60 border border-pm-border rounded-md p-2 list-disc list-inside">
+                {pendingTokens.map((name) => (
+                  <li key={name} className="truncate" title={name}>{name}</li>
+                ))}
+              </ul>
+              <p className="text-[11px] text-amber-400/90">
+                {"Everyone using this workspace gets the token. To keep it to yourself, cancel and use an environment variable, like {{token}}, in the request."}
+              </p>
+            </div>
+
+            <div className="flex gap-2 px-4 py-3 border-t border-pm-border bg-pm-hover/20">
+              <button
+                className="flex-1 h-[32px] rounded-md text-xs font-semibold cursor-pointer border border-pm-border bg-pm-hover text-pm-text hover:bg-pm-row-active hover:text-pm-text transition-colors"
+                onClick={() => resolvePendingTokens(false)}
+              >
+                Cancel
+              </button>
+              <button
+                className="flex-1 h-[32px] rounded-md text-xs font-semibold cursor-pointer border-none bg-amber-600 text-white hover:bg-amber-500 transition-colors"
+                onClick={() => resolvePendingTokens(true)}
+              >
+                Send anyway
               </button>
             </div>
           </ModalCard>

@@ -110,12 +110,46 @@ export function restOf(item: CollectionItem): unknown {
   return own;
 }
 
+/** Um campo que o REST cobre (REST_DIFF_FIELDS), como o diff o compara. */
+export function restFieldValue(item: CollectionItem, field: string): unknown {
+  switch (field) {
+    case 'bodyType': return item.request?.bodyType ?? 'raw';
+    case 'disabledDefaultHeaders': return item.request?.disabledDefaultHeaders;
+    case 'disabledQueryParams': return item.request?.disabledQueryParams;
+    case 'protocol': return item.protocol ?? 'http';
+    case 'grpc': return item.grpc;
+    case 'variable': return item.variable;
+  }
+}
+
 /** Hashes por campo de um item, já com as chaves da base. */
 export function fieldHashesOf(item: CollectionItem): Record<string, string> {
   const out: Record<string, string> = {};
   for (const field of MERGE_FIELDS) out[fieldHashKey(item.id, field)] = hashContent(fieldValue(item, field));
   out[fieldHashKey(item.id, REST)] = hashContent(restOf(item));
   return out;
+}
+
+/** O mesmo conteúdo com `bodyType: 'raw'` onde ele falta, e sem ele onde está; `null` = não se aplica. */
+function withRawToggled(own: unknown): unknown {
+  const request = (own as { request?: { bodyType?: unknown } } | null)?.request;
+  if (!request || (request.bodyType ?? 'raw') !== 'raw') return null;
+  const next: Record<string, unknown> = { ...request };
+  if (request.bodyType) delete next.bodyType;
+  else next.bodyType = 'raw';
+  return { ...(own as object), request: next };
+}
+
+/**
+ * Este conteúdo (o nó, ou o `~rest` dele) é o que a base registrou? Sem tipo de
+ * body e 'raw' são o mesmo (collectionDiff.fieldDiffs): salvar a aba grava 'raw'
+ * numa request que não o tinha, e isso contava como mudança. Comparado aqui, e
+ * não no hash: normalizar o hash invalidaria as bases já gravadas.
+ */
+export function matchesRecorded(own: unknown, recorded: string): boolean {
+  if (hashContent(own) === recorded) return true;
+  const toggled = withRawToggled(own);
+  return toggled !== null && hashContent(toggled) === recorded;
 }
 
 export type FieldOrigin = 'here' | 'github' | 'both' | 'same' | 'unknown';
@@ -136,8 +170,10 @@ export function fieldOrigin(
   if (sameContent({ v: localValue }, { v: remoteValue })) return 'same';
   const recorded = base?.[fieldHashKey(nodeId, field)];
   if (recorded === undefined) return 'unknown';
-  const changedHere = hashContent(localValue) !== recorded;
-  const changedThere = hashContent(remoteValue) !== recorded;
+  const changedHere = !matchesRecorded(localValue, recorded);
+  const changedThere = !matchesRecorded(remoteValue, recorded);
+  // Um com 'raw' e o outro sem: ninguém mudou nada.
+  if (!changedHere && !changedThere) return 'same';
   if (changedHere && changedThere) return 'both';
   return changedHere ? 'here' : 'github';
 }

@@ -33,7 +33,9 @@ import { isLikelySecretValue, maskValue, maskValueAgainst } from '@/lib/secretSc
 //   env:<envId>:<key>   → hash de valor + descrição da variável;
 //   env:<envId>::type:<key> → 'secret' ou 'default';
 //   env:<envId>::name   → hash do nome;
-//   env:<envId>::off:<key> → hash das entradas DESABILITADAS dessa key.
+//   env:<envId>::off:<key> → hash das entradas DESABILITADAS dessa key;
+//   env:<envId>::offtype:<key> → os tipos delas ('secret,default');
+//   env:<envId>::order  → as entradas em ordem (JSON).
 // ─────────────────────────────────────────────────────────────────────────
 
 export const ENV_BASE_PREFIX = 'env:';
@@ -45,6 +47,8 @@ const nameKey = (envId: string) => varKey(envId, ':name');
 // valer pras variáveis secret, e a mudança do colega nelas seria sobrescrita.
 const typeKey = (envId: string, key: string) => varKey(envId, `:type:${key}`);
 const offKey = (envId: string, key: string) => varKey(envId, `:off:${key}`);
+const offTypeKey = (envId: string, key: string) => varKey(envId, `:offtype:${key}`);
+const orderKey = (envId: string) => varKey(envId, ':order');
 
 /**
  * Prefixo das variáveis de UM environment na base, com o `:` final. Sem ele,
@@ -69,6 +73,47 @@ function disabledByKey(values: EnvironmentValue[] | undefined): Map<string, Envi
 
 const offHash = (values: EnvironmentValue[] | undefined) =>
   values?.length ? hashContent(values.map(varHash)) : undefined;
+
+const offTypes = (values: EnvironmentValue[] | undefined) => (values?.length ? values.map(variableType).join(',') : undefined);
+
+/** Cada entrada pela key, ligada ou não, e a repetição dela: os ids são refeitos no pull. */
+function entryIds(values: EnvironmentValue[] | undefined): string[] {
+  const seen = new Map<string, number>();
+  return (values ?? []).map(v => {
+    const id = `${v.enabled ? 'on' : 'off'}:${v.key}`;
+    const n = seen.get(id) ?? 0;
+    seen.set(id, n + 1);
+    return `${id}#${n}`;
+  });
+}
+
+const sameOrder = (a: string[], b: string[]) => {
+  const inA = new Set(a);
+  const inB = new Set(b);
+  return a.filter(id => inB.has(id)).join('\n') === b.filter(id => inA.has(id)).join('\n');
+};
+
+/**
+ * Quem reordenou as variáveis desde a base, pelas que existem nos três lados.
+ * Base de antes de a ordem ser gravada: vale a do GitHub (nenhum envio a tinha
+ * registrado, e perguntar em todo environment seria só ruído).
+ */
+function orderSide(recorded: string | undefined, mine: string[], theirs: string[]): 'mine' | 'theirs' | 'both' {
+  if (recorded === undefined) return 'theirs';
+  const base = new Set<string>(JSON.parse(recorded));
+  const common = [...base].filter(id => mine.includes(id) && theirs.includes(id));
+  if (sameOrder(common, mine) || sameOrder(mine.filter(id => base.has(id)), theirs)) return 'theirs';
+  return sameOrder(common, theirs) ? 'mine' : 'both';
+}
+
+/** `values` na sequência de `order`; o que não está nela fica no lugar. */
+function sortEntries(values: EnvironmentValue[], order: string[]): EnvironmentValue[] {
+  const position = new Map(order.map((id, i) => [id, i]));
+  const placed = entryIds(values).map((id, i) => ({ at: position.get(id), value: values[i] }));
+  const sorted = placed.filter(p => p.at !== undefined).sort((a, b) => a.at! - b.at!);
+  let next = 0;
+  return placed.map(p => (p.at === undefined ? p.value : sorted[next++].value));
+}
 
 /** O tipo (secret ou não) difere: vale o do GitHub? Só lá mudou; sem base pra dizer, secret ganha. */
 function takesRemoteType(base: NodeHashes | null, baseId: string, key: string, mine: EnvironmentValue, theirs: EnvironmentValue): boolean {
@@ -98,7 +143,11 @@ export function environmentHashes(environments: Environment[] | null | undefined
     if (!env?.id) continue;
     out[envKey(env.id)] = '1';
     out[nameKey(env.id)] = hashContent(env.name ?? '');
-    for (const [key, values] of disabledByKey(env.values)) out[offKey(env.id, key)] = offHash(values)!;
+    out[orderKey(env.id)] = JSON.stringify(entryIds(env.values));
+    for (const [key, values] of disabledByKey(env.values)) {
+      out[offKey(env.id, key)] = offHash(values)!;
+      out[offTypeKey(env.id, key)] = offTypes(values)!;
+    }
     for (const [key, value] of enabledByKey(env.values)) {
       out[varKey(env.id, key)] = varHash(value);
       out[typeKey(env.id, key)] = variableType(value);
@@ -143,6 +192,10 @@ export function adoptedRemoteEnvBase(
     for (const [key, value] of Object.entries(remoteHashes)) {
       if (mergedHashes[key] === value && base?.[key] !== value) hashes[key] = value;
     }
+    // A ordem é uma chave só: com uma variável minha ainda não enviada as listas
+    // nunca seriam iguais, e a próxima reordenação do colega parecia conflito.
+    const order = orderKey(id);
+    if (base?.[order] !== remoteHashes[order] && sameOrder(entryIds(pair.local.values), entryIds(pair.remote.values))) hashes[order] = remoteHashes[order];
     // Variável que a base tinha e que não existe mais em nenhum dos dois
     // lados sai — só nos environments presentes dos dois lados: `merged` e
     // `remote` podem ser só um environment, e a ausência dos outros não diz
@@ -248,7 +301,7 @@ function envsAsText(mine: Environment | undefined, theirs: Environment | undefin
 }
 
 /**
- * O nome do environment e as variáveis desabilitadas, que o diff não compara:
+ * O nome do environment, a ordem e as variáveis desabilitadas, que o diff não compara:
  * o que o colega renomeou, criou ou apagou ali nunca chegava, e o push
  * seguinte (que leva o arquivo inteiro) desfazia no GitHub.
  *
@@ -284,14 +337,36 @@ export function withNamesAndDisabled(
     const theirsOff = disabledByKey(theirs.values);
     const theirsOn = enabledByKey(theirs.values);
     for (const key of new Set([...mineOff.keys(), ...theirsOff.keys()])) {
-      const here = offHash(mineOff.get(key));
-      if (here === offHash(theirsOff.get(key)) || here !== base[offKey(baseId, key)]) continue;
+      const mineList = mineOff.get(key);
+      const theirsList = theirsOff.get(key);
+      const here = offHash(mineList);
+      const takeValues = here !== offHash(theirsList) && here === base[offKey(baseId, key)];
+      // O tipo à parte do valor, como nas ligadas (takesRemoteType).
+      const types = base[offTypeKey(baseId, key)];
+      const sameCount = !!mineList && mineList.length === theirsList?.length;
+      const takeTypes =
+        sameCount && offTypes(mineList) !== offTypes(theirsList) &&
+        (types === undefined ? theirsList!.some(v => variableType(v) === 'secret') : types === offTypes(mineList));
+      if (!takeValues && !takeTypes) continue;
       // Desligada lá e mudada aqui: ficou a sua, ligada — sem uma segunda
       // entrada com a de lá.
       if (enabledByKey(next.values).has(key) && !theirsOn.has(key)) continue;
-      next = { ...next, values: withDisabled(next.values, key, theirsOff.get(key)) };
-      const shown = shownValues(mineOff.get(key)?.[0], theirsOff.get(key)?.[0]);
+      const typed = sameCount ? (takeTypes ? theirsList! : mineList) : null;
+      const list = (takeValues ? theirsList : mineList)?.map((v, i) => (typed ? { ...v, type: typed[i].type } : v));
+      next = { ...next, values: withDisabled(next.values, key, list) };
+      const shown = shownValues(mineList?.[0], theirsList?.[0]);
       came(`${mine.name} › ${key}`, shown.local, shown.remote);
+    }
+
+    const mineOrder = entryIds(mine.values);
+    const theirsOrder = entryIds(theirs.values);
+    if (orderSide(base[orderKey(baseId)], mineOrder, theirsOrder) === 'theirs') {
+      const values = sortEntries(next.values, theirsOrder);
+      if (values.some((v, i) => v !== next.values[i])) {
+        next = { ...next, values };
+        // Só uma variável nova entrando no lugar dela: já está na lista.
+        if (!sameOrder(mineOrder, entryIds(values))) came(`${mine.name} › ${ORDER_LABEL}`, orderText(mine), orderText(theirs));
+      }
     }
     if (next !== current) changed.set(mine.id, next);
   }
@@ -307,11 +382,15 @@ function withDisabled(values: EnvironmentValue[], key: string, theirs: Environme
   return out;
 }
 
-/** Uma diferença que o diff de environments não mostra: o nome (sem `key`) ou uma variável desligada. */
+const ORDER_LABEL = 'variable order';
+const orderText = (env: Environment) => env.values.map(v => v.key).join('\n');
+
+/** Uma diferença que o diff de environments não mostra: o nome (sem `key`), uma variável desligada ou a ordem. */
 interface HiddenDifference {
   local: Environment;
   remote: Environment;
   key?: string;
+  order?: true;
 }
 
 export function hiddenDifferences(local: Environment[], remote: Environment[]): HiddenDifference[] {
@@ -323,21 +402,29 @@ export function hiddenDifferences(local: Environment[], remote: Environment[]): 
     const mineOff = disabledByKey(mine.values);
     const theirsOff = disabledByKey(theirs.values);
     for (const key of new Set([...mineOff.keys(), ...theirsOff.keys()])) {
-      if (offHash(mineOff.get(key)) !== offHash(theirsOff.get(key))) out.push({ local: mine, remote: theirs, key });
+      if (
+        offHash(mineOff.get(key)) !== offHash(theirsOff.get(key)) ||
+        offTypes(mineOff.get(key)) !== offTypes(theirsOff.get(key))
+      ) out.push({ local: mine, remote: theirs, key });
     }
+    if (!sameOrder(entryIds(mine.values), entryIds(theirs.values))) out.push({ local: mine, remote: theirs, order: true });
   }
   return out;
 }
 
-const hiddenLabel = (name: string, key: string | undefined) => (key === undefined ? name : `${name} › ${key}`);
+const hiddenLabel = (name: string, { key, order }: HiddenDifference) => {
+  const what = order ? ORDER_LABEL : key;
+  return what === undefined ? name : `${name} › ${what}`;
+};
 
-/** Descartar uma dessas: `local` com o nome, ou a variável desligada, do GitHub. */
+/** Descartar uma dessas: `local` com o nome, a variável desligada ou a ordem do GitHub. */
 export function discardHiddenDifference(local: Environment[], remote: Environment[], label: string): Environment[] {
-  const found = hiddenDifferences(local, remote).find(d => hiddenLabel(d.local.name, d.key) === label);
+  const found = hiddenDifferences(local, remote).find(d => hiddenLabel(d.local.name, d) === label);
   if (!found) return local;
-  const { key, remote: theirs } = found;
+  const { key, order, remote: theirs } = found;
   return local.map(env => {
     if (env.id !== found.local.id) return env;
+    if (order) return { ...env, values: sortEntries(env.values, entryIds(theirs.values)) };
     return key === undefined
       ? { ...env, name: theirs.name }
       : { ...env, values: withDisabled(env.values, key, disabledByKey(theirs.values).get(key)) };
@@ -353,15 +440,24 @@ function listHidden(result: EnvRebaseResult, local: Environment[], remote: Envir
   const listed = new Set([...result.incomingNames, ...result.outgoingNames, ...result.keptMineNames]);
   // O nome DAQUI, como nas outras linhas: o de lá pode ter acabado de entrar.
   const names = new Map(local.map(env => [env.id, env.name]));
-  for (const { local: mine, remote: theirs, key } of hiddenDifferences(result.merged, remote)) {
-    const label = hiddenLabel(names.get(mine.id) ?? mine.name, key);
+  for (const difference of hiddenDifferences(result.merged, remote)) {
+    const { local: mine, remote: theirs, key, order } = difference;
+    const label = hiddenLabel(names.get(mine.id) ?? mine.name, difference);
     if (listed.has(label)) continue;
     const baseId = baseIdOf(base, { local: mine, remote: theirs }, mine.id);
+    if (order) {
+      const both = !!base && orderSide(base[orderKey(baseId)], entryIds(mine.values), entryIds(theirs.values)) === 'both';
+      if (both) result.keptMine++;
+      (both ? result.keptMineNames : result.outgoingNames).push(label);
+      result.values[label] = { local: orderText(mine), remote: orderText(theirs) };
+      continue;
+    }
     const mineOff = key === undefined ? undefined : disabledByKey(mine.values).get(key);
     const theirsOff = key === undefined ? undefined : disabledByKey(theirs.values).get(key);
-    const recorded = base?.[key === undefined ? nameKey(baseId) : offKey(baseId, key)];
-    const there = key === undefined ? hashContent(theirs.name ?? '') : offHash(theirsOff);
-    if (base?.[envKey(baseId)] !== undefined && recorded !== there) {
+    const onlyType = key !== undefined && offHash(mineOff) === offHash(theirsOff);
+    const recorded = base?.[key === undefined ? nameKey(baseId) : onlyType ? offTypeKey(baseId, key) : offKey(baseId, key)];
+    const there = key === undefined ? hashContent(theirs.name ?? '') : onlyType ? offTypes(theirsOff) : offHash(theirsOff);
+    if (base?.[envKey(baseId)] !== undefined && recorded !== there && !(onlyType && recorded === undefined)) {
       result.keptMine++;
       result.keptMineNames.push(label);
     } else result.outgoingNames.push(label);
@@ -476,7 +572,7 @@ function mergeVariables(
       ) ||
       differs(nameKey(baseId), hashContent(env.name ?? '')) ||
       // Base sem o nome é de antes de as desligadas entrarem nela: não diz nada.
-      (base?.[nameKey(baseId)] !== undefined && [...off].some(([key, values]) => base[offKey(baseId, key)] !== offHash(values)))
+      (base?.[nameKey(baseId)] !== undefined && [...off].some(([key, values]) => base[offKey(baseId, key)] !== offHash(values) || differs(offTypeKey(baseId, key), offTypes(values))))
     );
   };
 
@@ -535,7 +631,7 @@ function mergeVariables(
       if (recorded !== undefined && localValue && varHash(localValue) === recorded) {
         accepted.add(node.id);
         incoming++;
-      }
+      } else if (recorded !== undefined) keep(node); // mudou aqui, saiu (ou foi desligada) lá
       continue;
     }
 

@@ -57,11 +57,11 @@ export interface CollectionItem {
   // fica sem uso). Sem protocol = HTTP, como todas as requests antigas.
   protocol?: 'http' | 'grpc';
   grpc?: GrpcRequestData;
-  // Favoritar um item (pasta, request ou example) o move pro topo da lista de irmãos (a ordem real
-  // muda — ver toggleStarNode) e acende a estrela na árvore. É marca de uso
+  // Favoritar um item (pasta, request ou example) acende a estrela na árvore e o
+  // põe na lista de favoritos, sem mudar a ordem (ver toggleStarNode). É marca de uso
   // pessoal: nunca sobe pro GitHub, e o pull recoloca as marcas locais.
   starred?: boolean;
-  // Id do irmão que vinha logo ANTES desta pasta quando ela foi favoritada —
+  // Só em favoritos de até a 1.27, que iam pro topo: id do irmão que vinha logo ANTES —
   // `null` se ela já era a primeira. É o que permite devolvê-la ao lugar de
   // origem ao desfavoritar. Guardado por posição relativa, e não por índice,
   // porque os irmãos podem ter sido criados, apagados ou reordenados nesse

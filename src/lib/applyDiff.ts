@@ -1,6 +1,6 @@
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import { matchChildren, treeIds, type TreeIds } from './collectionDiff';
-import { applyOverrides, type OverrideMap } from './diffFields';
+import { applyOverrides, KEEP_MINE, type OverrideMap } from './diffFields';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Aplica só as mudanças escolhidas na tela de comparação.
@@ -114,7 +114,8 @@ function mergeNode(
 
   // Aceitar a ordem do remoto só vale quando o nó foi escolhido; senão a
   // mescla acima já preservou a sequência daqui.
-  if (takeRemote && remote.item?.length) {
+  // Num Merge com a SUA ordem (KEEP_MINE), ela também já é a daqui.
+  if (takeRemote && remote.item?.length && overrides[local.id]?.order !== KEEP_MINE) {
     merged.item = reorderLike(merged.item ?? [], remote.item, local.item ?? [], ids);
   }
 

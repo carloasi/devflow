@@ -345,6 +345,30 @@ export function scanTree(roots: CollectionItem[] | undefined | null): SecretFind
   return out;
 }
 
+/** Token de acesso, que vence e é de uma pessoa — não senha nem chave fixa. */
+const isAccessToken = ({ kind, location }: SecretFinding) =>
+  kind === 'jwt' ||
+  kind === 'bearer' ||
+  (location.type === 'oauth2' && (location.key === 'accessToken' || location.key === 'refreshToken')) ||
+  (location.type === 'header' && location.key.toLowerCase() === 'authorization');
+
+/**
+ * As requests de `sent` com um token que `there` (o GitHub) ainda não tem, pra
+ * avisar antes do envio. Vencido não conta: não serve mais pra ninguém.
+ */
+export function requestsWithNewTokens(sent: CollectionItem[], there: CollectionItem[]): string[] {
+  const tokensOf = (roots: CollectionItem[]) => {
+    const byId = new Map<string, CollectionItem>();
+    const index = (items: CollectionItem[]) => items.forEach(i => { byId.set(i.id, i); index(i.item ?? []); });
+    index(roots);
+    return scanTree(roots)
+      .filter(f => f.expired !== true && isAccessToken(f))
+      .map(f => ({ name: f.path.join(' / '), value: readAt(byId.get(f.requestId)!, f.location) }));
+  };
+  const known = new Set(tokensOf(there).map(t => t.value));
+  return [...new Set(tokensOf(sent).filter(t => !known.has(t.value)).map(t => t.name))];
+}
+
 export interface ScanSummary {
   total: number;
   /** JWT com `exp` no passado: não funcionam mais, só confundem. */

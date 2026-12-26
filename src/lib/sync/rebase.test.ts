@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import { nodeHashes } from '@/lib/syncBase';
-import { applyRemoteMoves, rebaseCollections } from './rebase';
+import { applyRemoteMoves, applyReview, rebaseCollections } from './rebase';
 import { applySelectedChanges } from '@/lib/applyDiff';
 import { diffTrees } from '@/lib/collectionDiff';
 
@@ -327,5 +327,27 @@ describe('mover e apagar a pasta de origem', () => {
     const res = rebaseCollections(local, remote, nodeHashes(synced), new Set(['root']));
     expect(res.conflicts).toContain('x');
     expect(parentOf(res.merged, 'x')).toBe('B');
+  });
+});
+
+describe('a ordem de um e o conteúdo do outro, na mesma pasta', () => {
+  const c = (order: string, description = '') => [{ ...folder('col', [...order].map(id => req(id))), description }] as CollectionItem[];
+  const show = (tree: CollectionItem[]) => `${tree[0].item!.map(i => i.id).join('')} ${(tree[0] as { description?: string }).description}`;
+  const before = nodeHashes(c('abc'));
+
+  it('os dois entram, e a ordem conta como recebida ou a enviar', () => {
+    const theirs = rebaseCollections(c('abc', 'minha'), c('cba'), before, new Set(['col']));
+    expect([show(theirs.merged), theirs.conflicts, theirs.incoming, theirs.outgoing]).toEqual(['cba minha', [], 1, 1]);
+    const mine = rebaseCollections(c('cba'), c('abc', 'dele'), before, new Set(['col']));
+    expect([show(mine.merged), mine.conflicts, mine.incoming, mine.outgoing]).toEqual(['cba dele', [], 1, 1]);
+  });
+
+  it('na revisão também: a escolha é do conteúdo', () => {
+    const review = (local: CollectionItem[], remote: CollectionItem[], selected: string[]) =>
+      show(applyReview(local, remote, before, diffTrees(local, remote), { selected: new Set(selected), overrides: {} }));
+    expect(review(c('abc', 'minha'), c('cba'), [])).toBe('cba minha');
+    expect(review(c('cba'), c('abc', 'dele'), ['col'])).toBe('cba dele');
+    // Os dois mexeram no conteúdo: vale o lado escolhido, inteiro.
+    expect(review(c('cba', 'minha'), c('abc', 'dele'), ['col'])).toBe('abc dele');
   });
 });

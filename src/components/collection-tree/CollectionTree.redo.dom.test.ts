@@ -265,21 +265,21 @@ describe('árvore: Shift+Home e Shift+End', () => {
 });
 
 describe('árvore: favoritar com a tecla F', () => {
-  it('a tela acompanha o item até o topo da pasta', () => {
-    items = [folder('A', Array.from({ length: 60 }, (_, i) => request(`r${i}`)))];
+  it('a tela acompanha o item que volta pro lugar de antes', () => {
+    const [first, ...rest] = Array.from({ length: 60 }, (_, i) => request(`r${i}`));
+    items = [folder('A', [{ ...first, starred: true, starredAfterId: 'r59' }, ...rest])];
     render();
     const el = treeEl();
     Object.defineProperty(el, 'clientHeight', { configurable: true, value: 220 });
     el.scrollTo = ((o: { top: number }) => { el.scrollTop = o.top; }) as never;
     click('A');
     key('ArrowRight');
-    key('End');
-    expect(el.scrollTop).toBeGreaterThan(1000);
+    click('r0');
     key('f');
-    expect(items[0].item![0].id).toBe('r59');
-    expect(el.scrollTop).toBeLessThanOrEqual(22);
-    undoKey();
+    expect(items[0].item![59].id).toBe('r0');
     expect(el.scrollTop).toBeGreaterThan(1000);
+    undoKey();
+    expect(el.scrollTop).toBeLessThanOrEqual(22);
   });
 });
 

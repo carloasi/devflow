@@ -75,18 +75,21 @@ describe('Number items: código de status no nome não é numeração', () => {
 
 describe('toggleStarNode: desfavoritar volta para o lugar de antes', () => {
   it('âncora que também foi favoritada', () => {
-    let t = [folder('X', []), folder('A', [])];
-    t = toggleStarNode(t, 'A');
-    t = toggleStarNode(t, 'X');
+    let t: CollectionItem[] = [
+      { ...folder('X', []), starred: true, starredAfterId: null },
+      { ...folder('A', []), starred: true, starredAfterId: 'X' },
+    ];
     t = toggleStarNode(t, 'A');
     t = toggleStarNode(t, 'X');
     expect(t.map(i => i.id)).toEqual(['X', 'A']);
   });
 
   it('desfavoritar na ordem inversa também', () => {
-    let t = [folder('X', []), folder('A', []), folder('B', [])];
-    t = toggleStarNode(t, 'A');
-    t = toggleStarNode(t, 'B');
+    let t: CollectionItem[] = [
+      { ...folder('B', []), starred: true, starredAfterId: 'X' },
+      { ...folder('A', []), starred: true, starredAfterId: 'X' },
+      folder('X', []),
+    ];
     t = toggleStarNode(t, 'B');
     t = toggleStarNode(t, 'A');
     expect(t.map(i => i.id)).toEqual(['X', 'A', 'B']);

@@ -176,7 +176,7 @@ describe('adoptedRemoteEnvBase', () => {
 
   it("with no base for either id, the keys go under the local id (the one pushed)", () => {
     const { hashes } = adoptedRemoteEnvBase([env({ a: '1' }, 'e1')], [env({ a: '1' }, 'gh-1')], {});
-    expect(Object.keys(hashes).sort()).toEqual(['env:e1', 'env:e1::name', 'env:e1::type:a', 'env:e1:a']);
+    expect(Object.keys(hashes).sort()).toEqual(['env:e1', 'env:e1::name', 'env:e1::order', 'env:e1::type:a', 'env:e1:a']);
   });
 });
 

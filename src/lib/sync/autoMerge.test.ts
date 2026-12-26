@@ -264,3 +264,32 @@ describe('mergePrefill (the Merge button)', () => {
   });
 });
 
+describe('Merge: os campos que só dá pra escolher', () => {
+  const result = (from: CollectionItem, mine: CollectionItem, theirs: CollectionItem, baseItem: CollectionItem | undefined = from) => {
+    const { nodes, base } = scenario([from], [mine], [theirs]);
+    const { overrides, conflicts } = mergePrefill(nodes[0], base, baseItem);
+    return { item: applySelectedChanges([mine], [theirs], new Set([from.id]), { [from.id]: overrides })[0], conflicts };
+  };
+
+  it('o tipo do body que só eu mudei fica', () => {
+    const merged = result(req('r'), req('r', { body: 'mine', bodyType: 'graphql' }), req('r', { body: 'theirs' }));
+    expect(merged.item.request).toMatchObject({ body: 'theirs', bodyType: 'graphql' });
+    expect(merged.conflicts).toEqual(['body']);
+  });
+
+  it('mudado pelos dois, ou sem saber por quem: decisão', () => {
+    expect(result(req('r'), req('r', { bodyType: 'graphql' }), req('r', { bodyType: 'none' })).conflicts).toEqual(['bodyType']);
+    const { nodes } = scenario([req('r')], [req('r', { bodyType: 'graphql' })], [req('r')]);
+    expect(mergePrefill(nodes[0], null, undefined).conflicts).toEqual(['bodyType']);
+  });
+
+  it('as variáveis e a ordem da collection que só eu mudei ficam', () => {
+    const c = (order: string, description: string, variable?: unknown) =>
+      ({ ...folder('c', [...order].map(id => req(id))), description, ...(variable ? { variable } : {}) }) as CollectionItem;
+    const variable = [{ key: 'k', value: 'mine' }];
+    const { item, conflicts } = result(c('abc', ''), c('cba', 'mine', variable), c('abc', 'theirs'));
+    expect(item).toMatchObject({ description: 'theirs', variable });
+    expect(item.item!.map(i => i.id).join('')).toBe('cba');
+    expect(conflicts).toEqual(['description']);
+  });
+});

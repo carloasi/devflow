@@ -24,11 +24,19 @@ describe('matchesSyncBase', () => {
     expect(matchesSyncBase(base, back[0])).toBe(true);
   });
 
-  it('favoritar e desfavoritar volta a bater', () => {
+  it('favoritar não vira mudança pra enviar', () => {
+    expect(matchesSyncBase(nodeHashes(tree()), toggleStarNode(tree(), 'b')[0])).toBe(true);
+  });
+
+  it("salvar a aba grava bodyType 'raw': não é mudança", () => {
+    const typed = (bodyType: string) => {
+      const next = tree();
+      (next[0].item![1].request as { bodyType?: string }).bodyType = bodyType;
+      return next[0];
+    };
     const base = nodeHashes(tree());
-    const starred = toggleStarNode(tree(), 'b');
-    expect(matchesSyncBase(base, starred[0])).toBe(false); // reordenou os irmãos
-    expect(matchesSyncBase(base, toggleStarNode(starred, 'b')[0])).toBe(true);
+    expect(matchesSyncBase(base, typed('raw'))).toBe(true);
+    expect(matchesSyncBase(base, typed('graphql'))).toBe(false);
   });
 
   it('item apagado não bate', () => {

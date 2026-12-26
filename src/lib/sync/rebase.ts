@@ -382,6 +382,21 @@ export function applyReview(
     selected: new Set([...choice.selected].filter(id => moved.has(id))),
     overrides: choice.overrides,
   });
+  // Conteúdo mudado de um lado só e ordem do outro, sem escolha da pessoa (que
+  // chega em `overrides`): aplicar o lado inteiro desfazia a ordem do outro.
+  const index = indexTree(merged);
+  for (const node of nodes) {
+    if (node.moved || node.change !== 'modified' || !node.fields.some(f => f.field === 'order') || choice.overrides[node.id]?.order) continue;
+    const origin = node.fields.some(f => f.field !== 'order') ? classifyNode(node, base).origin : null;
+    const picked = choice.selected.has(node.id);
+    const decision = orderDecision(base, node.id, node.local?.item, node.remote?.item);
+    const order =
+      origin === 'here' && !picked && decision === 'remote' ? node.remote?.item
+        : origin === 'github' && picked && decision === 'local' ? node.local?.item
+          : null;
+    const folder = index.get(node.id)?.node;
+    if (order && folder?.item) folder.item = sortLike(folder.item, order.map(c => c.id));
+  }
   return merged;
 }
 
@@ -427,6 +442,18 @@ function mergeTrees(
     conflictDetails.push(conflictDetail(node));
   };
 
+  /**
+   * Conteúdo de um lado e ordem do outro, na mesma pasta: os dois contam. Sem
+   * somar a ordem que veio de lá, a mescla não era aplicada aqui, a base a dava
+   * como vista e o envio seguinte desfazia a ordem do colega.
+   */
+  const countOrder = (node: DiffNode, side: 'local' | 'remote') => {
+    if (orders.get(node.id)?.decision !== side) return;
+    if (side === 'remote') incoming++;
+    else outgoing++;
+    (side === 'remote' ? incomingDetails : outgoingDetails).push({ id: node.id, path: node.path, change: 'reordered', fields: [] });
+  };
+
   for (const node of nodes) {
     // Ordem dos filhos: decidida à parte, pela base (o hash do item não
     // inclui a ordem). Aplicada no fim, sobre a árvore já mesclada.
@@ -447,9 +474,7 @@ function mergeTrees(
         // conta. Com outros campos mudados, quem conta é a decisão do
         // conteúdo, abaixo (antes contava duas vezes no relatório).
         if (node.fields.every(f => f.field === 'order')) {
-          if (decision === 'remote') incoming++;
-          else outgoing++;
-          (decision === 'remote' ? incomingDetails : outgoingDetails).push({ id: node.id, path: node.path, change: 'reordered', fields: [] });
+          countOrder(node, decision);
           continue;
         }
       }
@@ -459,6 +484,7 @@ function mergeTrees(
       accepted.add(node.id);
       incoming++;
       incomingDetails.push(detailOf(node, 'github'));
+      countOrder(node, 'local');
       continue;
     }
     // Sem base, "só existe aqui" é o caso de todo workspace que ainda não
@@ -474,6 +500,7 @@ function mergeTrees(
     if (origin === 'here') {
       outgoing++;
       outgoingDetails.push(detailOf(node, 'here'));
+      countOrder(node, 'remote');
       continue;
     }
     // Mudou dos dois lados: se cada um mexeu em campos diferentes, fica a

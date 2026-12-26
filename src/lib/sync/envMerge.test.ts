@@ -285,3 +285,71 @@ describe('an environment deleted on one side and changed on the other', () => {
     expect([r.merged[0].values, r.keptMineNames, r.outgoingNames]).toEqual([[], ['Dev › a'], []]);
   });
 });
+
+describe('mudou aqui, saiu (ou foi desligada) lá', () => {
+  it('fica a minha, e avisa', () => {
+    const from = [env({ a: '1', url: '1' })];
+    const mine = [env({ a: '1', url: '2' })];
+    const disabled = structuredClone(from);
+    disabled[0].values[1].enabled = false;
+    for (const theirs of [[env({ a: '1' })], disabled]) {
+      const r = rebaseEnvironments(mine, theirs, environmentHashes(from));
+      expect([valuesOf(r.merged).url, r.keptMineNames]).toEqual(['2', ['tst › url']]);
+    }
+  });
+});
+
+describe('secret de variável desligada', () => {
+  const v = (value: string, type: string): Environment[] => [{ id: 'e1', name: 'tst', values: [{ key: 'K', value, type, enabled: false }] }];
+  const from = environmentHashes(v('1', 'default'));
+
+  it('marcado lá chega aqui; marcado aqui aparece pra enviar', () => {
+    const theirs = rebaseEnvironments(v('1', 'default'), v('1', 'secret'), from);
+    expect([theirs.merged[0].values[0].type, theirs.incomingNames]).toEqual(['secret', ['tst › K']]);
+    const mine = rebaseEnvironments(v('1', 'secret'), v('1', 'default'), from);
+    expect([mine.merged[0].values[0].type, mine.outgoingNames]).toEqual(['secret', ['tst › K']]);
+  });
+
+  it('cada lado pode ter mudado um: valor de um, secret do outro', () => {
+    expect(rebaseEnvironments(v('2', 'default'), v('1', 'secret'), from).merged[0].values[0]).toMatchObject({ value: '2', type: 'secret' });
+    expect(rebaseEnvironments(v('1', 'secret'), v('2', 'default'), from).merged[0].values[0]).toMatchObject({ value: '2', type: 'secret' });
+  });
+});
+
+describe('ordem das variáveis', () => {
+  const e = (order: string) => [env(Object.fromEntries([...order].map(k => [k, '1'])))];
+  const from = environmentHashes(e('abc'));
+  const label = 'tst › variable order';
+  const merge = (mine: string, theirs: string, b = from) => {
+    const r = rebaseEnvironments(e(mine), e(theirs), b);
+    return [r.merged[0].values.map(v => v.key).join(''), r.incomingNames, r.outgoingNames, r.keptMineNames];
+  };
+
+  it('a do colega chega, a minha aparece pra enviar, e dos dois fica a minha com aviso', () => {
+    expect(merge('abc', 'cab')).toEqual(['cab', [label], [], []]);
+    expect(merge('cab', 'abc')).toEqual(['cab', [], [label], []]);
+    expect(merge('cab', 'bca')).toEqual(['cab', [], [], [label]]);
+    expect(merge('cab', 'cab')).toEqual(['cab', [], [], []]);
+  });
+
+  it('variável criada pelo colega no meio entra no lugar dela, sem contar como reordenação', () => {
+    expect(merge('abc', 'axbc')).toEqual(['axbc', ['tst › x'], [], []]);
+  });
+
+  it('com base de antes de a ordem ser gravada vale a do GitHub', () => {
+    const old = Object.fromEntries(Object.entries(from).filter(([k]) => !k.endsWith('::order')));
+    expect(merge('abc', 'cab', old)[0]).toBe('cab');
+  });
+
+  it('recebida com uma variável minha ainda não enviada, a próxima do colega também entra', () => {
+    const received = rebaseEnvironments(e('abcx'), e('cab'), from).merged;
+    const adopted = { ...from, ...adoptedRemoteEnvBase(received, e('cab'), from).hashes };
+    const r = rebaseEnvironments(received, e('bca'), adopted);
+    expect(r.merged[0].values.map(v => v.key).filter(k => k !== 'x').join('')).toBe('bca');
+    expect([r.incomingNames, r.keptMineNames]).toEqual([[label], []]);
+  });
+
+  it('descartar a minha volta pra do GitHub', () => {
+    expect(discardHiddenDifference(e('cab'), e('abc'), label)[0].values.map(v => v.key).join('')).toBe('abc');
+  });
+});

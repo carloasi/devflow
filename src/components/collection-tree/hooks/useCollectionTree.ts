@@ -239,8 +239,7 @@ export function useCollectionTree({ items, onUpdateItems,onRename }: Params) {
     onUpdateItems(removeNode(items, id))
   }, [items, onUpdateItems])
 
-  // Marca/desmarca uma pasta como favorita — marcar move ela pro topo dos
-  // irmãos (ver toggleStarNode).
+  // Marca/desmarca como favorita, sem mudar a ordem (ver toggleStarNode).
   const toggleStar = useCallback((id: string) => {
     onUpdateItems(toggleStarNode(items, id))
   }, [items, onUpdateItems])

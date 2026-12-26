@@ -100,6 +100,7 @@ const en = {
   orderNote:
     "The order of items can't be edited here. Choosing GitHub for this item uses GitHub's order; Mine keeps yours.",
   notEditable: "This one can't be edited here — accept it or leave it as is.",
+  pickOnlyNote: 'Pick one of the two sides above.',
 
   // Cabeçalho e aviso do push
   titlePush: 'Before you push: review changes on GitHub',
@@ -650,6 +651,7 @@ const ptBR: SyncDiffStrings = {
   orderNote:
     'A ordem dos itens não pode ser editada aqui. Escolher GitHub neste item usa a ordem do GitHub; Minha mantém a sua.',
   notEditable: 'Este não pode ser editado aqui — aceite ou deixe como está.',
+  pickOnlyNote: 'Escolha um dos dois lados acima.',
 
   titlePush: 'Antes do push: revise as mudanças no GitHub',
   titlePull: 'Revisar mudanças do GitHub',

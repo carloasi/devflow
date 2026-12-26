@@ -1,10 +1,11 @@
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import type { DiffNode } from '@/lib/collectionDiff';
 import { sameContent } from '@/lib/canonicalCompare';
+import { KEEP_MINE } from '@/lib/diffFields';
 import { classifyNode, type NodeOrigin } from '@/lib/diffOrigin';
 import type { NodeHashes } from '@/lib/syncBase';
 import { diffableText, lcsTable, MAX_CELLS } from '@/lib/textDiff';
-import { fieldOrigin, fieldValue, MERGE_FIELDS, REST, REST_DIFF_FIELDS, restOf, withLegacyFieldHashes, type FieldOrigin, type MergeField } from './fieldMerge';
+import { fieldOrigin, fieldValue, MERGE_FIELDS, REST, REST_DIFF_FIELDS, restFieldValue, restOf, withLegacyFieldHashes, type FieldOrigin, type MergeField } from './fieldMerge';
 import { hasOrderConflict, orderDecision } from './rebase';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -421,6 +422,21 @@ export function mergePrefill(
   if (node.change !== 'modified' || !node.local) return out;
   for (const diff of node.fields) {
     const field = diff.field;
+    if (field === 'order') {
+      const decision = orderDecision(base, node.id, node.local.item, node.remote?.item);
+      if (decision === 'local') out.overrides.order = KEEP_MINE;
+      else if (decision !== 'remote') out.conflicts.push(field);
+      continue;
+    }
+    if (REST_DIFF_FIELDS.has(field)) {
+      // A base só tem o hash do resto inteiro; com o item dela, dá pra dizer campo a campo.
+      const origin = baseItem
+        ? originOf(null, node.id, field, diff.local, diff.remote, { value: restFieldValue(baseItem, field) })
+        : fieldOrigin(base, node.id, REST, restOf(node.local), node.remote && restOf(node.remote));
+      if (origin === 'here') out.overrides[field] = diff.local;
+      else if (origin !== 'github') out.conflicts.push(field);
+      continue;
+    }
     if (!(MERGE_FIELDS as readonly string[]).includes(field)) continue;
     const baseValue: BaseValue = baseItem ? { value: fieldValue(baseItem, field as MergeField) } : undefined;
     const origin = originOf(base, node.id, field, diff.local, diff.remote, baseValue);

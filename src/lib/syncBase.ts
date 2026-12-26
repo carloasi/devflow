@@ -4,8 +4,8 @@ import { canonicalString } from './canonicalCompare';
 import { hashText } from './contentHash';
 import { repoKeyOf } from './remoteVersions';
 import { storeGet } from './tauriStore';
-import { stripStarredFlags } from '@/components/collection-tree/utils/tree.utils';
-import { fieldHashesOf, fieldHashKey, ORDER_FIELD, PARENT_FIELD, ROOT_FIELD } from './sync/fieldMerge';
+import { findNodeById, stripStarredFlags } from '@/components/collection-tree/utils/tree.utils';
+import { fieldHashesOf, fieldHashKey, matchesRecorded, ORDER_FIELD, PARENT_FIELD, REST, ROOT_FIELD } from './sync/fieldMerge';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Estado comum da última sincronização — a "base" de uma comparação de três
@@ -414,7 +414,7 @@ export function changedSinceBase(
     return true;
   }
   if (!local) return null;
-  return hash(canonicalString(ownContent(local))) !== recorded;
+  return !matchesRecorded(ownContent(local), recorded);
 }
 
 /**
@@ -443,6 +443,9 @@ export function matchesSyncBase(base: NodeHashes | null, root: CollectionItem | 
     // ele mudou — não é motivo pra deixar a pendência acesa.
     const hash = key.indexOf('#');
     if (base[key] === undefined && hash > 0 && base[key.slice(0, hash)] !== undefined) continue;
+    // Só o 'raw' que salvar a aba grava (matchesRecorded): não há o que enviar.
+    const id = hash > 0 ? key.slice(0, hash) : key;
+    if ((hash < 0 || key === fieldHashKey(id, REST)) && changedSinceBase(base, id, findNodeById([root], id) ?? undefined) === false) continue;
     return false;
   }
 

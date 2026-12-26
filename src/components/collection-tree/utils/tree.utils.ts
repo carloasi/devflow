@@ -30,15 +30,14 @@ export function renameNode(
 // Alterna o campo `starred` de um item — pasta, request ou example (ver
 // TreeActionMenu.tsx e a estrela na linha da árvore, em TreeNode.tsx).
 //
-// Favoritar MOVE a pasta pro topo dos irmãos de verdade, mexendo na ordem
-// guardada. Antes isso era feito só na hora de desenhar, por um sort que
-// empurrava favoritos pra cima: como a ordem real continuava outra, a
-// renderização desfazia silenciosamente qualquer drag-and-drop — com uma
-// pasta favoritada dentro dela, nada conseguia ser arrastado pra cima da
-// collection. Movendo de fato, o que está na tela é o que está no estado.
+// Favoritar não muda a ordem: ela é a de execução no Runner e sobe pro GitHub,
+// e a marca pessoal de um reordenava o fluxo do time inteiro (e dava conflito de
+// ordem). Também não dá pra fixar no topo só no desenho: o sort desfazia o
+// drag-and-drop. Quem quer achar rápido usa a lista de favoritos da árvore.
 //
-// Desfavoritar devolve a pasta pro lugar de onde ela saiu, usando o irmão que
-// vinha antes dela como âncora (`starredAfterId`). Se esse irmão não estiver
+// Até a 1.27 favoritar movia pro topo. Desfavoritar um desses o devolve pro
+// lugar de onde saiu, usando o irmão que vinha antes dele como âncora
+// (`starredAfterId`). Se esse irmão não estiver
 // mais na lista — foi apagado, ou a pasta foi arrastada pra outro pai — não há
 // "lugar de origem" que ainda faça sentido, então ela só perde a estrela e
 // fica onde está.
@@ -55,27 +54,14 @@ export function toggleStarNode(
   }
 
   const target = items[index]
+  if (!target.starred) return items.map((item) => (item.id === id ? { ...item, starred: true } : item))
   const rest = items.filter((item) => item.id !== id)
-
-  if (!target.starred) {
-    // Âncora = o irmão de antes que NÃO é favorito. Um favorito acima está
-    // no topo só por ser favorito, não no lugar dele: ancorar nele trocava a
-    // ordem quando os dois eram desfavoritados.
-    let anchorId: string | null = null
-    for (let j = index - 1; j >= 0; j--) {
-      if (!items[j].starred) {
-        anchorId = items[j].id
-        break
-      }
-    }
-    return [{ ...target, starred: true, starredAfterId: anchorId }, ...rest]
-  }
 
   const { starred: _starred, starredAfterId, ...cleared } = target
   const restored = cleared as CollectionItem
 
   if (starredAfterId === undefined) {
-    // Favoritada antes deste recurso existir: sem âncora pra onde voltar.
+    // Não saiu do lugar ao ser favoritada (ou foi arrastada depois).
     return items.map((item) => (item.id === id ? restored : item))
   }
 
@@ -86,7 +72,8 @@ export function toggleStarNode(
   while (anchor !== null) {
     const node = rest.find((item) => item.id === anchor)
     if (!node) return items.map((item) => (item.id === id ? restored : item))
-    if (!node.starred || seen.has(anchor)) break
+    // Favorita sem âncora: nunca saiu do lugar.
+    if (!node.starred || node.starredAfterId === undefined || seen.has(anchor)) break
     seen.add(anchor)
     anchor = node.starredAfterId ?? null
   }
@@ -96,7 +83,7 @@ export function toggleStarNode(
   const insertAt =
     anchor === null
       ? (() => {
-          const firstPlain = rest.findIndex((item) => !item.starred)
+          const firstPlain = rest.findIndex((item) => !item.starred || item.starredAfterId === undefined)
           return firstPlain === -1 ? rest.length : firstPlain
         })()
       : rest.findIndex((item) => item.id === anchor) + 1
@@ -600,9 +587,6 @@ export function itemPathText(items: CollectionItem[], id: string): string | null
 // locais no que desce (um pull substitui a árvore inteira — sem isso, baixar
 // atualizações apagaria os favoritos de quem puxou).
 //
-// O item ter sido MOVIDO pro topo ao ser favoritado continua indo pro GitHub
-// normalmente: isso é ordem da árvore, conteúdo de verdade, não preferência.
-
 // O que uma pasta favoritada guarda localmente: a estrela e a âncora pra onde
 // ela volta se for desfavoritada.
 export interface StarMark {

@@ -14,8 +14,7 @@ import { canonicalString } from './canonicalCompare';
 // A impressão é tirada do conteúdo JÁ SEM as marcas de favorito, que é
 // exatamente o que o push grava (stripStarredFlags). Assim a pergunta que o
 // fingerprint responde é "o arquivo remoto mudaria?", e não "algo mudou na
-// tela" — favoritar continua marcando pendência, mas só porque favoritar de
-// fato reordena os irmãos e isso vai pro arquivo.
+// tela" — favoritar não marca pendência.
 //
 // O custo é serializar a árvore a cada alteração. É da mesma ordem do que o
 // app já faz: toda mudança em `collections` grava o workspace inteiro em

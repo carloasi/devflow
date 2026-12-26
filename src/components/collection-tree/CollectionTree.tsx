@@ -700,8 +700,8 @@ export function CollectionTree({
     recordUndo(label, () => swap('after', 'before'), () => swap('before', 'after'))
   }, [items, onUpdateItems, recordUndo])
 
-  // Favoritar também muda o item de lugar: o desfazer devolve a estrela e a
-  // posição.
+  // Desfavoritar pode mudar o item de lugar (favorito de até a 1.27): o
+  // desfazer devolve a estrela e a posição.
   const toggleStarWithUndo = useCallback((id: string) => {
     const next = toggleStarNode(items, id)
     const stateIn = (tree: CollectionItem[]) => {

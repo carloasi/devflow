@@ -30,10 +30,8 @@ export function cloneRequestNode(source: CollectionItem, name: string): Collecti
 function reassignIds(node: CollectionItem): CollectionItem {
   const next: CollectionItem = { ...node, id: crypto.randomUUID() };
 
-  // Favoritar move o item pro topo dos irmãos e guarda a âncora de volta. A
-  // cópia entra no FIM da pasta, então herdar a marca deixaria a estrela
-  // acesa num item que não está no topo — e a âncora apontaria pro vizinho do
-  // original, em outro lugar da árvore.
+  // A estrela é do original. E a âncora (favorito de até a 1.27) apontaria pro
+  // vizinho dele, em outro lugar da árvore.
   delete next.starred;
   delete next.starredAfterId;
 

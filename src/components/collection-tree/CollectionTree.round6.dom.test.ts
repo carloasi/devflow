@@ -93,12 +93,13 @@ const menuItem = (text: RegExp) =>
 
 describe('árvore: Ctrl+Z vale pra toda ação da árvore', () => {
   // Antes: a ação sem registro era pulada e o Ctrl+Z desfazia a de antes dela.
-  it('favoritar: volta a estrela e a posição; só depois a exclusão', () => {
+  it('favoritar: volta a estrela, sem mexer na ordem; só depois a exclusão', () => {
     const start = ids();
     confirmDelete('a3');
     click('a2');
     key('f');
-    expect(ids(items[0].item)).toBe('a2 a1');
+    expect(ids(items[0].item)).toBe('a1 a2');
+    expect(items[0].item![1].starred).toBe(true);
     undoKey();
     expect(lastToast()).toBe('Undone: Added "a2" to Favorites');
     expect(ids(items[0].item)).toBe('a1 a2');
@@ -108,9 +109,11 @@ describe('árvore: Ctrl+Z vale pra toda ação da árvore', () => {
     expect(ids()).toBe(start);
   });
 
-  it('desfavoritar: volta favorita, no topo', () => {
+  it('desfavoritar uma que a 1.27 levou ao topo: volta favorita, no topo', () => {
+    const [a1, a2, a3] = items[0].item!;
+    items = [{ ...items[0], item: [{ ...a3, starred: true, starredAfterId: 'a2' }, a1, a2] }, ...items.slice(1)];
+    render();
     click('a3');
-    key('f');
     key('f');
     expect(ids(items[0].item)).toBe('a1 a2 a3');
     undoKey();

@@ -10,6 +10,7 @@ vi.mock('sonner', () => ({ toast }));
 import { diffTrees } from '@/lib/collectionDiff';
 import { nodeHashes } from '@/lib/syncBase';
 import { acquireSyncLock, releaseSyncLock } from '@/lib/sync/syncLock';
+import { applyReview } from '@/lib/sync/rebase';
 import { SyncDiffDialog } from './SyncDiffDialog';
 
 // Testes de TELA da revisão: Aplicar com outro sync rodando não aplica nada
@@ -167,10 +168,53 @@ describe('review dialog — conflicts must be decided', () => {
     expect(confirm().disabled).toBe(false);
   });
 
+  it('Merge on a field with no text to edit (body type): waits for a side, and Use mine applies mine', async () => {
+    const typed = (body: string, bodyType?: string) =>
+      col([{ ...req('a', body), request: { ...req('a', body).request!, bodyType } } as CollectionItem]);
+    // O body só o GitHub mudou: entra sozinho. O tipo, os dois.
+    await open({ base: nodeHashes(typed('old')) }, diffTrees(typed('old', 'graphql'), typed('new', 'none')));
+    await click(button(/^Merge$/));
+    expect(confirm().disabled).toBe(true);
+    const useMine = () => buttons().filter(b => /^(Use mine|Usar a minha)$/.test(b.textContent?.trim() ?? '')).at(-1)!;
+    await click(useMine());
+    expect(confirm().disabled).toBe(false);
+    await click(confirm());
+    expect(onApply.mock.calls[0][1].a).toMatchObject({ bodyType: 'graphql' });
+    expect(onApply.mock.calls[0][1].a.body ?? 'new').toBe('new');
+  });
+
   it('both reordered the same folder: also a conflict', async () => {
     const kids = (...ids: string[]) => col(ids.map(id => req(id, 'old')));
     await open({ base: nodeHashes(kids('a', 'b', 'c')), pendingCollectionIds: new Set() }, diffTrees(kids('b', 'a', 'c'), kids('a', 'c', 'b')));
     expect(confirm().disabled).toBe(true);
+  });
+
+  // A ordem mudou só aqui; a descrição, só no GitHub.
+  describe('children order from one side, content from the other', () => {
+    const kids = (order: string, description: string) =>
+      [{ ...col([...order].map(id => req(id, 'old')))[0], description }] as CollectionItem[];
+    const local = kids('cba', '');
+    const remote = kids('abc', 'theirs');
+    const base = nodeHashes(kids('abc', ''));
+    const nodes = diffTrees(local, remote);
+    const applied = async () => {
+      await click(confirm());
+      const [selected, overrides] = onApply.mock.calls[0];
+      const [c] = applyReview(local, remote, base, nodes, { selected, overrides });
+      return `${c.item!.map(i => i.id).join('')} ${(c as { description?: string }).description}`;
+    };
+    const last = (text: RegExp) => buttons().filter(b => text.test(b.textContent?.trim() ?? '')).at(-1)!;
+
+    it.each([
+      ['no click: both go in', [], 'cba theirs'],
+      ['All GitHub: also its order', [/^(All GitHub|Tudo GitHub|Tudo do GitHub)$/], 'abc theirs'],
+      ['Merge: my order stays', [/^Merge$/], 'cba theirs'],
+      ['Merge, then Use GitHub on the order', [/^Merge$/, /^(Use GitHub|Usar a do GitHub)$/], 'abc theirs'],
+    ] as const)('%s', async (_what, clicks, expected) => {
+      await open({ base, pendingCollectionIds: new Set(['c1']) }, nodes);
+      for (const text of clicks) await click(last(text));
+      expect(await applied()).toBe(expected);
+    });
   });
 
   it('restoring a commit is not blocked', async () => {

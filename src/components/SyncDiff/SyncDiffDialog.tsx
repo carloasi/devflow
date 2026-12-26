@@ -8,7 +8,10 @@ import type { NodeHashes } from '@/lib/syncBase'
 import {
   formatFieldValue,
   isEditableField,
+  isPickField,
+  KEEP_MINE,
   parseFieldValue,
+  TAKE_GITHUB,
   type OverrideMap,
 } from '@/lib/diffFields'
 import { groupByRoot } from '@/lib/collectionDiff'
@@ -446,6 +449,7 @@ function FieldRow({ field, draft, error, onDraftChange, markerCatalog, origin, b
     try { localStorage.setItem(FIELD_VIEW_KEY, next) } catch { /* ok */ }
   }
   const editable = isEditableField(field.field)
+  const pickOnly = isPickField(field.field)
   const isMarkerField = field.field === 'markers' || field.field === 'markerNotes'
   const isAuthField = field.field === 'auth'
   // `auth` pode trazer bearer/basic/apikey/oauth2 em texto puro no JSON cru
@@ -460,12 +464,13 @@ function FieldRow({ field, draft, error, onDraftChange, markerCatalog, origin, b
   // "editado" = diferente dos dois lados, não só "tem rascunho": ao editar a
   // partir de Mine, os outros campos ganham rascunho com o seu valor.
   const edited =
+    !pickOnly &&
     draft !== undefined &&
     draft !== formatFieldValue(field.field, field.local) &&
     draft !== formatFieldValue(field.field, field.remote)
   const resultSource: 'edited' | 'mine' | 'github' =
     edited ? 'edited'
-      : choice === 'mine' || (draft !== undefined && draft === formatFieldValue(field.field, field.local))
+      : choice === 'mine' || (draft !== undefined && draft === (pickOnly ? KEEP_MINE : formatFieldValue(field.field, field.local)))
         ? 'mine'
         : 'github'
 
@@ -481,7 +486,7 @@ function FieldRow({ field, draft, error, onDraftChange, markerCatalog, origin, b
   // `isMarkerField` nunca cai aqui — diffEntries já devolve null pra um
   // array de ids simples ou um Record, mas checar explícito deixa claro que
   // essa rota (EntryDiffTable, pensada pra headers/variáveis) não é a dela.
-  const entries = !isMarkerField && entryRows && !readOnly ? entriesFromText(value) : null
+  const entries = !isMarkerField && !pickOnly && entryRows && !readOnly ? entriesFromText(value) : null
 
   // Resolve o valor atual do box de resultado pra marcador — se o usuário
   // digitasse algo inválido na caixa (não acontece pelos botões, mas por
@@ -532,10 +537,10 @@ function FieldRow({ field, draft, error, onDraftChange, markerCatalog, origin, b
             {revealAuth ? t.hide : t.show}
           </button>
         )}
-        {editable && !readOnly && (
+        {(editable || pickOnly) && !readOnly && (
           <div className="ml-auto flex items-center gap-2">
             <button
-              onClick={() => onDraftChange(formatFieldValue(field.field, field.local))}
+              onClick={() => onDraftChange(pickOnly ? KEEP_MINE : formatFieldValue(field.field, field.local))}
               className="text-[9.5px] text-pm-text-muted hover:text-pm-text transition-colors cursor-pointer"
             >
               {t.useMine}
@@ -755,6 +760,10 @@ function FieldRow({ field, draft, error, onDraftChange, markerCatalog, origin, b
           {error && <p className="mt-0.5 text-[10px] text-rose-400">{t.invalidJson(error)}</p>}
           {readOnly && <p className="mt-0.5 text-[10px] text-pm-text-muted/70">{t.resultReadOnly}</p>}
         </>
+      ) : pickOnly && !readOnly ? (
+        <p className="text-[10px] text-pm-text-muted/70">
+          {t.result}: {resultSource === 'mine' ? t.resultMine : t.resultGithub}. {t.pickOnlyNote}
+        </p>
       ) : field.field === 'order' ? (
         // `order` é a sequência dos filhos, derivada — não há texto que
         // devolva o resultado pros nós certos.
@@ -995,7 +1004,7 @@ export function SyncDiffDialog({
       if (marks?.open.includes(field)) {
         // "Usar GitHub" é escolha também: fica como texto, senão o item
         // sairia do Merge com os outros campos ainda por decidir.
-        text ??= formatFieldValue(field, node.fields.find(f => f.field === field)?.remote)
+        text ??= isPickField(field) ? TAKE_GITHUB : formatFieldValue(field, node.fields.find(f => f.field === field)?.remote)
         setMergeMarks(prev => ({ ...prev, [node.id]: { ...marks, open: marks.open.filter(f => f !== field) } }))
       }
       setDraft(node.id, field, text)
@@ -1078,7 +1087,8 @@ export function SyncDiffDialog({
   const choiceOf = (nodeId: string): Choice =>
     !selected.has(nodeId) ? 'mine' : drafts[nodeId] ? 'merged' : 'github'
   const canMerge = (node: DiffNode) =>
-    node.change === 'modified' && node.fields.some(f => isEditableField(f.field))
+    node.change === 'modified' &&
+    (node.fields.some(f => isEditableField(f.field)) || node.fields.filter(f => isPickField(f.field)).length > 1)
 
   // Valor do campo na última sincronização (ver baseRoots acima).
   const baseOfField = (node: DiffNode, field: FieldDiff): FieldRowProps['base'] => {
@@ -1111,6 +1121,7 @@ export function SyncDiffDialog({
     const extras: Record<string, unknown> = {}
     for (const [field, value] of Object.entries(prefill.overrides)) {
       if (isEditableField(field)) fields[field] = formatFieldValue(field, value)
+      else if (isPickField(field)) fields[field] = KEEP_MINE
       else extras[field] = value
     }
     // Campo de texto que não deu pra juntar sozinho: abre no editor de três
@@ -1132,7 +1143,7 @@ export function SyncDiffDialog({
     if (Object.keys(picksNow).length) setFieldPicks(prev => ({ ...prev, ...picksNow }))
     setDrafts(prev => (prev[node.id] ? prev : { ...prev, [node.id]: fields }))
     if (Object.keys(extras).length) setAutoExtras(prev => ({ ...prev, [node.id]: extras }))
-    const open = prefill.conflicts.filter(field => isEditableField(field) && !picksNow[markKey(node.id, field)])
+    const open = prefill.conflicts.filter(field => (isEditableField(field) || isPickField(field)) && !picksNow[markKey(node.id, field)])
     setMergeMarks(prev => ({ ...prev, [node.id]: { combined: prefill.combined, conflicts: prefill.conflicts, open } }))
   }
 
@@ -1202,6 +1213,16 @@ export function SyncDiffDialog({
     const invalid: Record<string, Record<string, string>> = {}
     for (const [nodeId, fields] of Object.entries(drafts)) {
       for (const [field, text] of Object.entries(fields)) {
+        if (isPickField(field)) {
+          // A versão do GitHub já é a de partida do Merge. A ordem vai com o
+          // lado escolhido, qualquer que seja (ver applyReview).
+          if (field === 'order') parsed[nodeId] = { ...(parsed[nodeId] ?? {}), order: text }
+          else if (text === KEEP_MINE) {
+            const mine = nodes.find(n => n.id === nodeId)?.fields.find(f => f.field === field)?.local
+            parsed[nodeId] = { ...(parsed[nodeId] ?? {}), [field]: mine }
+          }
+          continue
+        }
         const result = parseFieldValue(field, text)
         if (result.ok) {
           parsed[nodeId] = { ...(parsed[nodeId] ?? {}), [field]: result.value }
@@ -1211,7 +1232,7 @@ export function SyncDiffDialog({
       }
     }
     return { overrides: parsed, errors: invalid }
-  }, [drafts])
+  }, [drafts, nodes])
 
   // O que vai pro Apply: as caixas + o que o Auto merge leva sem caixa (só
   // enquanto a mescla daquele item continuar de pé).
@@ -1220,8 +1241,14 @@ export function SyncDiffDialog({
     for (const [id, extra] of Object.entries(autoExtras)) {
       if (drafts[id]) out[id] = { ...(out[id] ?? {}), ...extra }
     }
+    // Clicou em Mine ou GitHub no item: vale pra ordem dos filhos também. Sem
+    // clique, o applyReview fica com a de quem reordenou.
+    for (const { id, fields } of nodes) {
+      if (!decided.has(id) || drafts[id] || !fields.some(f => f.field === 'order')) continue
+      out[id] = { order: selected.has(id) ? TAKE_GITHUB : KEEP_MINE }
+    }
     return out
-  }, [overrides, autoExtras, drafts])
+  }, [overrides, autoExtras, drafts, nodes, decided, selected])
 
   const errorCount = Object.values(errors).reduce((acc, f) => acc + Object.keys(f).length, 0)
   // Conflitos sem decisão no editor de três painéis, nos itens em Merge: o

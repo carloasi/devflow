@@ -608,6 +608,27 @@ describe('GitHub panel — a read that failed is tried again', () => {
   });
 });
 
+describe('GitHub panel — access token written in a request', () => {
+  it.each([['Cancel', 'error', 0], ['Send anyway', 'pushed', 1]] as const)('asks before sending; %s', async (answer, status, commits) => {
+    await mount();
+    gh.commit({ 'README.md': '"x"' });
+    const before = gh.commits.size;
+    let result: { status: string } | undefined;
+    await act(async () => {
+      void sync.current!.commitPush({
+        workspaceName: 'Tokens', scope: { kind: 'workspace' }, collections: [{ id: 'c1', name: 'c1', type: 'folder', item: [] }], environments: [], markers: null,
+        newTokens: ['API / Login'],
+      }).then(r => { result = r; });
+    });
+    await flush();
+    expect(document.body.textContent).toContain('API / Login');
+    expect([result, gh.commits.size]).toEqual([undefined, before]);
+    await click(button(answer)!);
+    await act(async () => { await vi.waitFor(() => expect(result).toBeDefined()); });
+    expect([result!.status, gh.commits.size - before]).toEqual([status, commits]);
+  });
+});
+
 describe('GitHub panel — preview right after a push of yours', () => {
   const push = (workspaceName: string, id: string) =>
     sync.current!.commitPush({

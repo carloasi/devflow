@@ -1,4 +1,5 @@
 import type { CollectionItem } from '@/app/types/CollectionItem';
+import { REST_DIFF_FIELDS } from '@/lib/sync/fieldMerge';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Edição de um campo na tela de comparação.
@@ -31,6 +32,18 @@ const JSON_FIELDS = new Set(['headers', 'auth', 'example', 'markers', 'markerNot
 export function isEditableField(field: string): boolean {
   return TEXT_FIELDS.has(field) || JSON_FIELDS.has(field);
 }
+
+/**
+ * Campos sem texto pra editar: no Merge, só dá pra escolher um dos lados. Sem
+ * isto o Merge ficava com o do GitHub neles, sem avisar.
+ */
+export function isPickField(field: string): boolean {
+  return field === 'order' || REST_DIFF_FIELDS.has(field);
+}
+
+/** O rascunho de um campo desses: de que lado ele sai. São também os overrides de `order`. */
+export const KEEP_MINE = 'mine';
+export const TAKE_GITHUB = 'github';
 
 export function isJsonField(field: string): boolean {
   return JSON_FIELDS.has(field);
@@ -180,6 +193,25 @@ export function applyFieldOverride(
         return next;
       }
       next.markerNotes = notes;
+      return next;
+    }
+
+    case 'bodyType':
+    case 'disabledDefaultHeaders':
+    case 'disabledQueryParams': {
+      const target: Record<string, unknown> = { ...request };
+      if (value === undefined) delete target[field];
+      else target[field] = value;
+      next.request = target as unknown as CollectionItem['request'];
+      return next;
+    }
+
+    case 'protocol':
+    case 'grpc':
+    case 'variable': {
+      const target = next as unknown as Record<string, unknown>;
+      if (value === undefined) delete target[field];
+      else target[field] = value;
       return next;
     }
 

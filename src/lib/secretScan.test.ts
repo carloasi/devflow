@@ -6,6 +6,7 @@ import {
   jwtExpiry,
   maskValue,
   redactAuthForDisplay,
+  requestsWithNewTokens,
   scanTree,
   suggestVariableName,
   summarizeFindings,
@@ -569,5 +570,23 @@ describe('clearOAuth2ClientIds', () => {
     const [folder] = clearOAuth2ClientIds(roots);
     const oauth2 = (folder.item![0].request!.auth as { oauth2: { key: string; value: string }[] }).oauth2;
     expect(oauth2[0].value).toBe('');
+  });
+});
+
+describe('requestsWithNewTokens: o aviso antes do envio', () => {
+  const bearer = (id: string, token: string) => req(id, id, { auth: { type: 'bearer', token } });
+  const tree = (...item: CollectionItem[]): CollectionItem[] => [{ id: 'c', name: 'API', type: 'folder', item }];
+
+  it('token novo escrito na request, com o caminho dela', () => {
+    const oauth2 = req('o', 'o', { auth: { type: 'oauth2', oauth2: [{ key: 'accessToken', value: 'opaque-token-123', enabled: true }] } });
+    const header = req('h', 'h', { headers: [{ key: 'Authorization', value: 'Bearer opaque-token-456', enabled: true }] as never });
+    expect(requestsWithNewTokens(tree(bearer('b', jwt(3600)), oauth2, header), [])).toEqual(['API / b', 'API / o', 'API / h']);
+  });
+
+  it('não pergunta por variável, token vencido, senha ou o que o GitHub já tem', () => {
+    const live = jwt(3600);
+    const basic = req('p', 'p', { auth: { type: 'basic', username: 'u', password: 'fixed-password' } });
+    expect(requestsWithNewTokens(tree(bearer('v', '{{token}}'), bearer('x', jwt(-60)), basic), [])).toEqual([]);
+    expect(requestsWithNewTokens(tree(bearer('b', live)), tree(bearer('b', live)))).toEqual([]);
   });
 });
