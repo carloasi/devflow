@@ -1,6 +1,7 @@
 import { THEMES, type ThemeDefinition, type ThemeMode } from '@/app/types/Theme'
 import { setCustomMonacoTheme } from '@/lib/monacoThemes'
 import { safeSetItem } from '@/lib/safeStorage'
+import { paintAnimation, readAnimation, type ThemeAnimation } from '@/lib/themeAnimation'
 
 // Temas criados pelo usuário. O <html> fica com o data-theme do tema de base, que
 // traz o fundo animado, e as cores do usuário entram por cima como estilo inline.
@@ -34,9 +35,12 @@ export interface CustomTheme {
   /** Id do tema do catálogo em que se baseia. */
   base: string
   colors: ThemeColors
+  /** Sem ela, vale a animação do tema de base. */
+  animation?: ThemeAnimation
 }
 
 const HEX = /^#[0-9a-f]{6}$/i
+export const isHexColor = (value: unknown): value is string => typeof value === 'string' && HEX.test(value)
 // Só valem se o tema de base não declarar a cor, como a faixa da aba em vários.
 const FALLBACK: ThemeColors = {
   bg: '#1c1c1c', sidebar: '#212121', surface: '#232323', hover: '#252525', 'row-active': '#2c2c2c', border: '#303030',
@@ -85,12 +89,16 @@ export function parseCustomThemes(raw: string | null): CustomTheme[] {
   return list.flatMap((item: Partial<CustomTheme> | null) => {
     if (typeof item?.id !== 'string' || !isCustomThemeId(item.id) || typeof item.name !== 'string') return []
     const { colors } = item
-    if (!colors || !COLOR_KEYS.every(key => HEX.test(colors[key]))) return []
+    if (!colors || !COLOR_KEYS.every(key => isHexColor(colors[key]))) return []
+    // Animação estragada não leva o tema junto.
+    let animation: ThemeAnimation | undefined
+    try { animation = item.animation && readAnimation(item.animation) } catch { /* fica a da base */ }
     return [{
       id: item.id,
       name: item.name.trim().slice(0, MAX_NAME) || 'My theme',
       base: THEMES.some(t => t.id === item.base) ? item.base! : 'dark',
       colors: Object.fromEntries(COLOR_KEYS.map(key => [key, colors[key]])) as ThemeColors,
+      ...(animation ? { animation } : {}),
     }]
   })
 }
@@ -102,6 +110,30 @@ export const loadCustomThemes = (): CustomTheme[] => {
 /** `false` = não coube no armazenamento. onAccent vai junto para o script inicial. */
 export const storeCustomThemes = (themes: CustomTheme[]): boolean =>
   safeSetItem(CUSTOM_THEMES_KEY, JSON.stringify(themes.map(t => ({ ...t, onAccent: onAccent(t.colors.accent) }))))
+
+// A tela e o MCP gravam: cada um parte do que está guardado, e o ThemeProvider é avisado.
+const listeners = new Set<(themes: CustomTheme[], use?: string) => void>()
+
+/** `use`: id do tema que passa a valer. */
+export function onCustomThemesChange(listener: (themes: CustomTheme[], use?: string) => void): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+function change(themes: CustomTheme[], use?: string): boolean {
+  if (!storeCustomThemes(themes)) return false
+  listeners.forEach(listener => listener(themes, use))
+  return true
+}
+
+/** Cria ou atualiza. `false` = não foi possível gravar. */
+export function saveCustomTheme(theme: CustomTheme, use = true): boolean {
+  const mine = loadCustomThemes()
+  const next = mine.some(t => t.id === theme.id) ? mine.map(t => t.id === theme.id ? theme : t) : [...mine, theme]
+  return change(next, use ? theme.id : undefined)
+}
+
+export const removeCustomTheme = (id: string): boolean => change(loadCustomThemes().filter(t => t.id !== id))
 
 /* ── aplicar ── */
 
@@ -115,6 +147,7 @@ export function paintTheme(id: string, custom?: CustomTheme): void {
   }
   if (custom) root.style.setProperty('--color-pm-on-accent', onAccent(custom.colors.accent))
   else root.style.removeProperty('--color-pm-on-accent')
+  paintAnimation(custom?.animation)
 }
 
 /** O editor de código precisa conhecer o tema antes de alguém pedir por ele. */

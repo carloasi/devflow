@@ -18,7 +18,7 @@ export function MyThemes() {
   const create = () => {
     const mine = customThemes.find(t => t.id === effectiveThemeId)
     const base = mine?.base ?? effectiveThemeId
-    setEditing({ id: newCustomThemeId(), name: 'My theme', base, colors: mine?.colors ?? catalogColors(base) })
+    setEditing({ id: newCustomThemeId(), name: 'My theme', base, colors: mine?.colors ?? catalogColors(base), animation: mine?.animation })
   }
 
   return (

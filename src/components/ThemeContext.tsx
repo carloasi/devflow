@@ -10,7 +10,7 @@ import React, {
 } from 'react'
 import { DEFAULT_THEME_ID, THEMES, ThemeDefinition, ThemeMode } from '@/app/types/Theme'
 import { safeSetItem } from '@/lib/safeStorage'
-import { loadCustomThemes, paintTheme, registerCustomTheme, storeCustomThemes, type CustomTheme } from '@/lib/customThemes'
+import { loadCustomThemes, onCustomThemesChange, paintTheme, registerCustomTheme, removeCustomTheme, type CustomTheme } from '@/lib/customThemes'
 
 const THEME_STORAGE_KEY = 'devflow_theme_id'
 const SYNC_STORAGE_KEY = 'devflow_theme_sync_with_system'
@@ -26,8 +26,6 @@ interface ThemeContextType {
   themes: ThemeDefinition[]
   /** Temas criados pelo usuário. */
   customThemes: CustomTheme[]
-  /** Cria ou atualiza, e passa a usar. `false` = não foi possível gravar. */
-  saveCustomTheme: (theme: CustomTheme) => boolean
   deleteCustomTheme: (id: string) => void
   /** Mostra um tema sem gravar; null volta ao escolhido. */
   previewTheme: (theme: CustomTheme | null) => void
@@ -128,24 +126,16 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     setPreviewId(theme?.id ?? null)
   }, [])
 
-  const saveCustomTheme = useCallback((theme: CustomTheme) => {
-    const next = customThemes.some(t => t.id === theme.id)
-      ? customThemes.map(t => t.id === theme.id ? theme : t)
-      : [...customThemes, theme]
-    if (!storeCustomThemes(next)) return false
-    registerCustomTheme(theme)
-    setCustomThemes(next)
-    choose(theme.id)
-    return true
-  }, [choose, customThemes])
+  // Tema criado, mudado ou excluído, aqui ou por um agente no MCP.
+  useEffect(() => onCustomThemesChange((themes, use) => {
+    themes.forEach(registerCustomTheme)
+    setCustomThemes(themes)
+    if (use) choose(use)
+  }), [choose])
 
   const deleteCustomTheme = useCallback((id: string) => {
     const gone = customThemes.find(t => t.id === id)
-    if (!gone) return
-    const next = customThemes.filter(t => t.id !== id)
-    storeCustomThemes(next)
-    setCustomThemes(next)
-    if (themeId !== id) return
+    if (!gone || !removeCustomTheme(id) || themeId !== id) return
     // Sem choose(): excluir não desliga o "Sync with system".
     setThemeIdState(gone.base)
     safeSetItem(THEME_STORAGE_KEY, gone.base)
@@ -168,11 +158,10 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     setSyncWithSystem,
     themes: THEMES,
     customThemes,
-    saveCustomTheme,
     deleteCustomTheme,
     previewTheme,
     previewing: previewId !== null,
-  }), [themeId, effectiveThemeId, syncWithSystem, setThemeId, setSyncWithSystem, customThemes, saveCustomTheme, deleteCustomTheme, previewTheme, previewId])
+  }), [themeId, effectiveThemeId, syncWithSystem, setThemeId, setSyncWithSystem, customThemes, deleteCustomTheme, previewTheme, previewId])
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
 }

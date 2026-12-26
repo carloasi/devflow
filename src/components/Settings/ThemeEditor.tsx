@@ -2,10 +2,11 @@
 
 import { useEffect, useState } from 'react'
 import {
-  catalogColors, COLOR_KEYS, hardToRead, MAX_NAME, THEME_COLORS,
+  catalogColors, COLOR_KEYS, hardToRead, MAX_NAME, saveCustomTheme, THEME_COLORS,
   type CustomTheme, type ThemeColors,
 } from '@/lib/customThemes'
 import { useTheme } from '../ThemeContext'
+import { AnimationEditor, animationProblem } from './AnimationEditor'
 
 interface Props {
   initial: CustomTheme
@@ -15,12 +16,14 @@ interface Props {
 // Editor de um tema do usuário. O app inteiro serve de prévia; fechar sem salvar
 // volta ao tema que estava em uso.
 export function ThemeEditor({ initial, onClose }: Props) {
-  const { themes, previewTheme, saveCustomTheme } = useTheme()
+  const { themes, previewTheme } = useTheme()
   const [draft, setDraft] = useState(initial)
   const [failed, setFailed] = useState(false)
   const warnings = hardToRead(draft.colors)
 
-  useEffect(() => previewTheme(draft), [draft, previewTheme])
+  const ready = !animationProblem(draft.animation)
+
+  useEffect(() => { if (ready) previewTheme(draft) }, [draft, ready, previewTheme])
   useEffect(() => () => previewTheme(null), [previewTheme])
 
   // Troca só as cores que o usuário ainda não mexeu.
@@ -77,8 +80,10 @@ export function ThemeEditor({ initial, onClose }: Props) {
         ))}
       </div>
 
+      <AnimationEditor value={draft.animation} background={draft.colors.bg} onChange={animation => setDraft({ ...draft, animation })} />
+
       <p className="mt-3 text-[11px] text-pm-text-muted">
-        The background art and animation come from the base theme and keep their own colors.
+        The background art comes from the base theme and keeps its own colors. Your animation replaces only the part that moves.
       </p>
       {warnings.length > 0 && (
         <p role="status" className="mt-1 text-[11px] text-[#d9822b]">Hard to read: {warnings.join(', ')}.</p>
@@ -89,7 +94,7 @@ export function ThemeEditor({ initial, onClose }: Props) {
         <button type="button" onClick={onClose} className="h-7 px-3 rounded-md border border-pm-border text-pm-text-secondary hover:bg-pm-hover cursor-pointer">
           Cancel
         </button>
-        <button type="submit" className="h-7 px-3 rounded-md bg-pm-accent text-white font-medium cursor-pointer hover:brightness-110">
+        <button type="submit" disabled={!ready} className="h-7 px-3 rounded-md bg-pm-accent text-white font-medium cursor-pointer hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed">
           Save theme
         </button>
       </div>

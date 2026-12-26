@@ -758,7 +758,7 @@ html, body, #__next {
    pedaço da outra. Com imagem de fundo a arte vai em #skin-theme-fx.
    Só opacity/transform são animados, e com steps(): animar
    background-position repintava a janela inteira a cada quadro. */
-html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'], [data-theme='cyberpunk'], [data-theme='arasaka'], [data-theme='aurora'], [data-theme='nebula'], [data-theme='synthwave'], [data-theme='matrix'], [data-theme='hologram'], [data-theme='orbital'], [data-theme='warp'], [data-theme='radar'], [data-theme='neon-rain'], [data-theme='reactor'], [data-theme='snowfall'], [data-theme='sakura'], [data-theme='autumn'], [data-theme='fireflies'], [data-theme='megacity'], [data-theme='gamer'], [data-theme='lofi'], [data-theme='zen'], [data-theme='hanami'], [data-theme='dragon']) {
+html:is([data-theme='futuristic'], [data-theme='circuit'], [data-theme='pulse'], [data-theme='cyberpunk'], [data-theme='arasaka'], [data-theme='aurora'], [data-theme='nebula'], [data-theme='synthwave'], [data-theme='matrix'], [data-theme='hologram'], [data-theme='orbital'], [data-theme='warp'], [data-theme='radar'], [data-theme='neon-rain'], [data-theme='reactor'], [data-theme='snowfall'], [data-theme='sakura'], [data-theme='autumn'], [data-theme='fireflies'], [data-theme='megacity'], [data-theme='gamer'], [data-theme='lofi'], [data-theme='zen'], [data-theme='hanami'], [data-theme='dragon'], [data-own-fx]) {
   :where(&) {
     --theme-veil: 86%;
     --theme-header: color-mix(in srgb, var(--color-pm-bg) 62%, transparent);
@@ -1169,6 +1169,20 @@ html[data-theme='dragon']:has(#app-root) {
 @media (prefers-reduced-motion: reduce) {
   :is(html:not(:has(#skin-image-backdrop)) body, #skin-theme-fx)::before { animation: none !important; }
   :is(html:not(:has(#skin-image-backdrop)) body, #skin-theme-fx)::after { display: none; }
+}
+/* Animação do tema do usuário (lib/themeAnimation): anda uma peça e recomeça. */
+@keyframes own-fx-move {
+  to { transform: translate3d(var(--own-fx-x), var(--own-fx-y), 0); }
+}
+@keyframes own-fx-float {
+  from { transform: translate3d(-30px, 20px, 0); }
+  to { transform: translate3d(30px, -20px, 0); }
+}
+@keyframes own-fx-pulse {
+  from { opacity: 0.25; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .own-fx-preview { animation: none !important; }
 }
 /* Botão "Background animation" desligado, em Settings › Appearance. */
 html[data-still]:not(:has(#skin-image-backdrop)) body::before { animation: none !important; }

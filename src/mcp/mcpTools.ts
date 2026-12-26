@@ -38,6 +38,7 @@ import { cloneRequestNode, copyName } from './duplicateRequest';
 import { consumedVariables, NEXT_REQUEST_RE, nextRequestTargets, scriptReadVariables, scriptSyntaxError, validateFlow } from './flowValidation';
 import { applyRequestPatch, assertNoMaskedValues, keyValueListArg, MASKED_VALUE, moveItem, pathParamsArg, restoreMaskedText } from './treeEdit';
 import { TREE_WRITE_TOOLS } from './writeQueue';
+import { runThemeTool, THEME_TOOLS } from './themeTools';
 import type { RunGuard } from './agentApprovals';
 import { AUTH_BLOCKS, getFlowRecipe, getRawRecipe, listFlowRecipes, RECIPE_RULES } from './flowRecipes';
 import { numberedFlowName, planRecipe } from './flowRecipes/applyRecipe';
@@ -964,8 +965,9 @@ const TOOL_ANNOTATIONS: Record<string, McpToolDefinition['annotations']> = {
   update_request: { ...LOCAL_WRITE, destructiveHint: true, idempotentHint: true },
   delete_item: { ...LOCAL_WRITE, destructiveHint: true },
 };
+MCP_TOOLS.push(...THEME_TOOLS);
 for (const tool of MCP_TOOLS) {
-  tool.annotations = TOOL_ANNOTATIONS[tool.name];
+  tool.annotations ??= TOOL_ANNOTATIONS[tool.name];
   const example = TOOL_EXAMPLES[tool.name];
   // "Example: {" — não basta "Example:" (a descrição do get_example fala em "Saved Example: …").
   if (example && !/Example: \{/.test(tool.description)) tool.description += ` Example: ${example}`;
@@ -4264,8 +4266,11 @@ async function runTool(
       };
     }
 
-    default:
+    default: {
+      const theme = runThemeTool(name, args);
+      if (theme) return theme;
       throw new Error(`Unknown tool "${name}".`);
+    }
   }
 }
 

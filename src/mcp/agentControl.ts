@@ -14,6 +14,7 @@
 
 import type { CollectionItem } from '@/app/types/CollectionItem';
 import { discardLocalChange } from '@/lib/sync/discardChange';
+import { THEME_WRITE_TOOLS } from './themeTools';
 import { TREE_WRITE_TOOLS } from './writeQueue';
 
 // ── Permissões ──
@@ -23,7 +24,7 @@ export const RUN_TOOLS = new Set(['run_request', 'run_collection', 'run_load_tes
 export type ToolCategory = 'read' | 'edit' | 'run';
 
 export function toolCategory(name: string): ToolCategory {
-  if (TREE_WRITE_TOOLS.has(name)) return 'edit';
+  if (TREE_WRITE_TOOLS.has(name) || THEME_WRITE_TOOLS.has(name)) return 'edit';
   if (RUN_TOOLS.has(name)) return 'run';
   return 'read';
 }
@@ -87,7 +88,7 @@ export function permissionDenial(name: string, permissions: AgentPermissions, ar
   // o agente precisa pra mostrar ao usuário antes de pedir a liberação.
   const simulation = name === 'create_flow_from_recipe' && args?.dryRun === true;
   if (category === 'edit' && !permissions.edit && !simulation) {
-    return `"${name}" changes the DevFlow tree, and the user turned off "Edit the tree" for agents in DevFlow → Settings → Claude Code (MCP). Ask the user to allow it, or only read and suggest the change.`;
+    return `"${name}" changes ${THEME_WRITE_TOOLS.has(name) ? 'the DevFlow themes' : 'the DevFlow tree'}, and the user turned off "Edit the tree" for agents in DevFlow → Settings → Claude Code (MCP). Ask the user to allow it, or only read and suggest the change.`;
   }
   if (category === 'run' && !permissions.run) {
     return `"${name}" sends real requests, and the user turned off "Run requests" for agents in DevFlow → Settings → Claude Code (MCP). Ask the user to allow it, or create/validate without running.`;

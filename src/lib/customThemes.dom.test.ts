@@ -6,6 +6,7 @@ import {
   catalogColors, COLOR_KEYS, contrast, CUSTOM_THEMES_KEY, hardToRead, loadCustomThemes, onAccent, paintTheme,
   parseCustomThemes, storeCustomThemes, toHex, type CustomTheme,
 } from './customThemes';
+import { ANIMATION_PRESETS } from './themeAnimation';
 import { themeInitScript } from './themeInitScript';
 
 const colors = Object.fromEntries(COLOR_KEYS.map((key, i) => [key, `#1020${(i + 16).toString(16)}`])) as CustomTheme['colors'];
@@ -53,6 +54,17 @@ describe('temas do usuário', () => {
     start();
     expect(root.dataset.theme).toBe('dragon');
     expect(root.getAttribute('style')).toBe(painted);
+  });
+
+  it('com animação própria, o script inicial já esconde a da base', () => {
+    storeCustomThemes([{ ...mine, animation: ANIMATION_PRESETS.Snow }]);
+    localStorage.setItem('devflow_theme_id', mine.id);
+    start();
+    expect(root.hasAttribute('data-own-fx')).toBe(true);
+    expect(root.style.getPropertyValue('--theme-fx')).toBe('none');
+    paintTheme('light');
+    expect(root.hasAttribute('data-own-fx')).toBe(false);
+    expect(root.style.getPropertyValue('--theme-fx')).toBe('');
   });
 
   it('o script inicial aguenta tema excluído e valor estragado', () => {

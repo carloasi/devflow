@@ -152,6 +152,11 @@ the last comparison (see [Collection Runner](COLLECTION_RUNNER.md)).
 `create_folder` · `create_request` · `duplicate_request` · `rename_item` ·
 `set_request_script`
 
+**Themes**
+`list_themes` · `save_theme` — creates or changes a user theme: colors and
+background animation. The animation is data (shape, colors, movement, speed, or
+an SVG path), never CSS or code. Follows the "Edit the tree" permission.
+
 **Reference**
 `get_script_api` — the `pm.*` API available in scripts. Worth calling before
 asking it to write one. See [Scripting](SCRIPTING.md).

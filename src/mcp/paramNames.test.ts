@@ -83,7 +83,7 @@ describe('textos das ferramentas', () => {
 
   it('teto de tamanho da lista completa e da enxuta (com as ferramentas que a skill usa)', () => {
     const size = (list: typeof MCP_TOOLS) => JSON.stringify(list.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }))).length;
-    expect(size(MCP_TOOLS)).toBeLessThan(44_000);
+    expect(size(MCP_TOOLS)).toBeLessThan(45_500);
     expect(size(leanTools(MCP_TOOLS))).toBeLessThan(26_000);
   });
 });

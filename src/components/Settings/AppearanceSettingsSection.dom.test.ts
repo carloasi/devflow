@@ -133,6 +133,30 @@ describe('Settings › Appearance › My themes', () => {
     expect(localStorage.getItem('devflow_theme_id')).toBe('dracula');
   });
 
+  it('animação: escolhe um modelo, ajusta, não salva desenho inválido e grava', async () => {
+    const own = () => root.hasAttribute('data-own-fx');
+    const shape = () => container.querySelectorAll<HTMLSelectElement>('fieldset select')[0];
+    await click('Create theme');
+    expect(own()).toBe(false);
+    await click('Snow');
+    expect(own()).toBe(true);
+    await type(shape(), 'custom');
+    expect(button('Save theme')!.disabled).toBe(true);
+    await type(container.querySelector<HTMLInputElement>('fieldset input:not([type])')!, 'M0-10L10 8H-10z');
+    expect(button('Save theme')!.disabled).toBe(false);
+    await click('Save theme');
+    expect(saved()[0].animation).toMatchObject({ shape: 'custom', path: 'M0-10L10 8H-10z', motion: 'down' });
+    expect(own()).toBe(true);
+    await act(async () => label('Edit My theme').click());
+    await click('From base theme');
+    expect(own()).toBe(false);
+    await click('Cancel');
+    expect(own()).toBe(true);
+    // Tema novo parte do que está na tela, com a animação.
+    await click('Create theme');
+    expect(own()).toBe(true);
+  });
+
   it('sem espaço para gravar, avisa e mantém o editor aberto', async () => {
     await click('Create theme');
     const real = window.localStorage;

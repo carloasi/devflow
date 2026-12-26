@@ -22,6 +22,11 @@ export const themeInitScript = `
         };
         for (var key in mine.colors) set(key, mine.colors[key]);
         set('on-accent', mine.onAccent);
+        if (mine.animation) {
+          // Quem desenha é paintAnimation; até lá, a da base não aparece.
+          root.setAttribute('data-own-fx', '');
+          root.style.setProperty('--theme-fx', 'none');
+        }
       }
     } else if (stored) {
       // Id do catálogo: ThemeContext.tsx valida na hidratação; aqui, se o valor
