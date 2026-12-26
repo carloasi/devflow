@@ -70,7 +70,7 @@ html:is([data-theme='gamer'], [data-skin='gamer']) #gamer-run {
   min-width: 0;
   margin: 0 12px;
 }
-.gm-game {
+:is(.gm-game, .gm-brain-toggle) {
   padding: 0 8px;
   border: 0;
   background: none;
@@ -80,7 +80,79 @@ html:is([data-theme='gamer'], [data-skin='gamer']) #gamer-run {
   &:is(:hover, :focus-visible) { color: #2de2ff; }
   &:not([data-phase='idle']) { flex: 1; }
 }
-#gamer-run:has(.gm-game:not([data-phase='idle'])) .gm-game[data-phase='idle'] { display: none; }
+#gamer-run:has(.gm-game:not([data-phase='idle'])) :is(.gm-game[data-phase='idle'], .gm-brain) { display: none; }
+/* Jogos de memória e concentração (BrainGames.tsx): painel acima do rodapé. */
+.gm-brain { display: flex; }
+.gm-brain-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  &[aria-expanded='true'] { color: #2de2ff; }
+}
+/* A alça e o X da luta ficam na frente de tudo e cobririam o painel. */
+body:has(.gm-brain-panel) :is(#gamer-fight-grip, #gamer-fight-hide) { display: none; }
+.gm-brain-panel {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  translate: -50%;
+  width: 300px;
+  padding: 10px;
+  border: 1px solid #2de2ff;
+  border-radius: 10px;
+  background: var(--color-pm-surface);
+  color: var(--color-pm-text);
+  box-shadow: 0 0 18px rgb(45 226 255 / 0.25);
+  font-size: 12px;
+  outline: none;
+  & button {
+    border: 1px solid var(--color-pm-border);
+    border-radius: 6px;
+    background: var(--color-pm-bg);
+    cursor: pointer;
+    &:hover { border-color: #2de2ff; }
+    &:focus-visible { outline: 2px solid #2de2ff; outline-offset: 1px; }
+  }
+}
+.gm-brain-tabs {
+  display: flex;
+  gap: 4px;
+  & button {
+    flex: 1;
+    padding: 4px 0;
+    &[aria-pressed='true'] { border-color: #2de2ff; }
+    &:last-child { display: grid; flex: 0 0 26px; place-items: center; }
+  }
+}
+.gm-brain-card {
+  display: grid;
+  gap: 8px;
+  justify-items: center;
+  padding: 18px 8px 8px;
+  text-align: center;
+  & strong { color: var(--color-pm-accent); }
+  & button { padding: 5px 18px; }
+}
+.gm-brain-status { margin: 10px 0 8px; text-align: center; }
+.gm-brain-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  &[data-board='echo'] { grid-template-columns: repeat(3, 1fr); }
+  &[data-board='trail'] { grid-template-columns: repeat(5, 1fr); font-size: 15px; }
+  & button { display: grid; place-items: center; aspect-ratio: 1; }
+  & svg { width: 55%; }
+  & [data-done] { opacity: 0.35; }
+  & [data-wrong] { border-color: #ff4d6d; }
+}
+[data-board='echo'] {
+  & button { opacity: 0.55; }
+  & button:is([data-lit], :not([aria-disabled='true']):active) {
+    border-color: #fff;
+    opacity: 1;
+    box-shadow: 0 0 16px rgb(255 255 255 / 0.45);
+  }
+}
 #gamer-run canvas {
   position: absolute;
   bottom: 0;

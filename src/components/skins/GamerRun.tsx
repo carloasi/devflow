@@ -4,6 +4,8 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Play } from 'lucide-react'
 import { cave, CAVE_HEIGHT, newDrift, puff, step as stepDrift, type Drift } from '@/lib/gamerDrift'
 import { grounded, jump, newRun, release, RUNNER_X, score, step, world, type Run } from '@/lib/gamerRun'
+import { keepBest } from '@/lib/gameBest'
+import { BrainGames } from './BrainGames'
 import { CAVES, drawDrift } from './driftArt'
 
 const HEIGHT = 28
@@ -129,17 +131,14 @@ const EMBER_DRIFT: Game<Drift> = {
   stage: d => CAVES[cave(d)].name,
 }
 
-const readBest = (key: string) => {
-  try { return Number(localStorage.getItem(key)) || 0 } catch { return 0 }
-}
-
 // Os jogos do rodapé do tema e do skin Gamer (skins/gamer.css): parados, um botão
-// para cada; jogando um, o outro some.
+// para cada; jogando um, os outros somem.
 export function GamerRun() {
   return (
     <div id="gamer-run">
       <GameButton game={PISCA_DASH} />
       <GameButton game={EMBER_DRIFT} />
+      <BrainGames />
     </div>
   )
 }
@@ -173,8 +172,7 @@ function GameButton<S extends { over: boolean }>({ game: rules }: { game: Game<S
         raf = requestAnimationFrame(frame)
         return
       }
-      const best = Math.max(points, readBest(rules.bestKey))
-      try { localStorage.setItem(rules.bestKey, String(best)) } catch { /* sem storage, o recorde não fica */ }
+      const best = keepBest(rules.bestKey, points)
       run.current = null
       lostAt.current = now
       setResult({ points, best })
