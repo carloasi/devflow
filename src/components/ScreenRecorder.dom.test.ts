@@ -5,13 +5,13 @@ import { createRoot, type Root } from 'react-dom/client';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const { invoke, save, openFile, listeners, globalKeys, screen, windows } = vi.hoisted(() => ({
+const { invoke, save, openFile, flash, listeners, globalKeys, screen, windows } = vi.hoisted(() => ({
   // `null` = sem monitor: a janela da contagem não abre, e a contagem cai pro DevFlow.
-  screen: { monitor: null as unknown },
+  screen: { monitor: null as unknown, all: [] as unknown[] },
   windows: [] as { label: string; options: Record<string, unknown>; closed: boolean; clickThrough: boolean; states: { countdown: number }[] }[],
   globalKeys: {} as Record<string, (e: { state: string }) => void>,
   invoke: vi.fn(),
-  save: vi.fn(), openFile: vi.fn(),
+  save: vi.fn(), openFile: vi.fn(), flash: vi.fn(async () => {}),
   listeners: {} as Record<string, (e?: unknown) => void>,
 }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke, convertFileSrc: (path: string) => path, Channel: class {} }));
@@ -22,7 +22,7 @@ vi.mock('@tauri-apps/api/window', () => {
     constructor(public a: number, public b: number) {}
     toLogical() { return { x: this.a, y: this.b, width: this.a, height: this.b }; }
   }
-  return { currentMonitor: async () => screen.monitor, getCurrentWindow: () => ({ onCloseRequested: async (cb: (e?: unknown) => Promise<void>) => { listeners.close = cb; return () => {}; } }), PhysicalPosition: Physical, PhysicalSize: Physical };
+  return { currentMonitor: async () => screen.monitor, availableMonitors: async () => screen.all, UserAttentionType: { Informational: 2 }, getCurrentWindow: () => ({ requestUserAttention: flash, onCloseRequested: async (cb: (e?: unknown) => Promise<void>) => { listeners.close = cb; return () => {}; } }), PhysicalPosition: Physical, PhysicalSize: Physical };
 });
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async (name: string, cb: (e?: unknown) => void) => { listeners[name] = cb; return () => {}; },
@@ -82,7 +82,10 @@ beforeEach(() => {
   invoke.mockReset();
   save.mockReset();
   openFile.mockReset();
+  flash.mockClear();
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   screen.monitor = null;
+  screen.all = [];
   windows.length = 0;
   invoke.mockImplementation(async (cmd: string, args?: { destPath?: string }) => {
     if (cmd === 'save_recording' && args?.destPath?.startsWith('/sumiu')) throw new Error('pasta não existe');
@@ -285,6 +288,55 @@ describe('ScreenRecorder', () => {
     await wait(15_000);
     expect(calls('stop_screen_recording')).toHaveLength(1);
     expect(container.textContent).toContain('parou sozinha');
+  });
+
+  it('com outro programa na frente, pisca na barra e o "Vídeo salvo" espera a pessoa voltar', async () => {
+    save.mockResolvedValue('/novo/video.mp4');
+    await openFullScreen();
+    await wait(4500);
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    await act(async () => { listeners['recorder-bar:stop'](); });
+    await wait(30_000);
+    expect(flash).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Vídeo salvo');
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await wait(9000);
+    expect(container.textContent).toContain('Vídeo salvo');
+    await wait(2000);
+    expect(container.textContent).toBe('');
+  });
+
+  it('página recarregada no meio: salva o vídeo que ficou, e o atalho grava de novo sem fechar o aviso', async () => {
+    save.mockResolvedValue('/novo/video.mp4');
+    const ui = React.createElement(ScreenRecorder, { recovered: 'velho.mp4', onClose: () => root.render(null) });
+    await act(async () => { root.render(React.createElement(React.StrictMode, null, ui)); });
+    await wait(15_000);
+    expect(calls('save_recording').map(c => c[1])).toEqual([
+      { tempPath: 'velho.mp4', destPath: '/sumiu/devflow-x.mp4' }, { tempPath: 'velho.mp4', destPath: '/novo/video.mp4' },
+    ]);
+    expect(calls('stop_screen_recording')).toHaveLength(0);
+    expect(calls('discard_recording')).toHaveLength(0);
+    expect(container.textContent).toContain('recarregou');
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F9', shiftKey: true })); });
+    await wait(200);
+    expect(container.textContent).toContain('Tela toda');
+    expect(calls('save_recording')).toHaveLength(2);
+  });
+
+  it('grava o monitor escolhido, com a contagem nele; sem escolher, fica no do DevFlow', async () => {
+    const at = (name: string, x: number) => ({ ...monitor, name, position: { x, y: 0, toLogical: () => ({ x, y: 0 }) } });
+    screen.monitor = at('A', 0);
+    screen.all = [at('A', 0), at('B', -1920)];
+    const choose = async (...texts: string[]) => {
+      await act(async () => { root.render(React.createElement(ScreenRecorder, { onClose: () => root.render(null) })); });
+      await wait(100);
+      for (const text of texts) await act(async () => { [...container.querySelectorAll('button')].find(b => b.textContent!.startsWith(text))!.click(); });
+      await wait(500);
+      return { monitor: calls('start_screen_recording').at(-1)![1].monitor, x: windows.at(-1)!.options.x };
+    };
+    expect(await choose('1 · ', 'Tela toda')).toEqual({ monitor: 'B', x: -1920 + (1920 - 280) / 2 });
+    await act(async () => { root.render(null); });
+    expect(await choose('Tela toda')).toEqual({ monitor: undefined, x: (1920 - 280) / 2 });
   });
 
   it('parar duas vezes para uma só, e pasta padrão que sumiu pergunta onde salvar em vez de perder o vídeo', async () => {

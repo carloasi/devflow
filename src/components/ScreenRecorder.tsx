@@ -4,10 +4,11 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type R
 import { invoke } from '@tauri-apps/api/core';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { dirname, join } from '@tauri-apps/api/path';
-import { currentMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize, type Monitor } from '@tauri-apps/api/window';
+import { availableMonitors, currentMonitor, getCurrentWindow, PhysicalPosition, PhysicalSize, UserAttentionType, type Monitor } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut';
 import { clampPoint, MIN_VIDEO_SIZE, normalizeRect, scaleRect, timestampForFileName } from './ScreenshotScrim';
+import { SelectionSize } from './SelectionSize';
 import { RevealButton, VideoEditor } from './VideoEditor';
 import { DEFAULT_SCRIM_SHORTCUTS, isGlobalCombo, loadScrimShortcuts, matchesCombo, type ScrimShortcuts } from '@/lib/scrimShortcuts';
 import { loadDefaultVideoFolder, saveDefaultVideoFolder } from '@/lib/scrimVideoFolder';
@@ -42,6 +43,8 @@ import { loadClickHighlightEnabled, saveClickHighlightEnabled } from '@/lib/scri
 export interface ScreenRecorderProps {
   onClose: () => void;
   onError?: (message: string) => void;
+  /** Vídeo que ficou no temporário porque a página recarregou no meio: só falta salvar. */
+  recovered?: string | null;
 }
 
 type Phase = 'choosing-source' | 'selecting' | 'selecting-region' | 'countdown' | 'starting' | 'recording' | 'paused' | 'stopping' | 'saving' | 'unsaved' | 'done' | 'editing' | 'error';
@@ -56,13 +59,19 @@ interface Point {
   y: number;
 }
 
-export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
+export function ScreenRecorder(props: ScreenRecorderProps) {
+  // O atalho com o "Vídeo salvo" ainda na tela grava de novo: key nova, estado zerado.
+  const [take, setTake] = useState(0);
+  return <RecorderSession key={take} {...props} recovered={take === 0 ? props.recovered : null} onRestart={() => setTake(t => t + 1)} />;
+}
+
+function RecorderSession({ onClose, onError, recovered, onRestart }: ScreenRecorderProps & { onRestart: () => void }) {
   const onCloseRef = useRef(onClose);
   const onErrorRef = useRef(onError);
   onCloseRef.current = onClose;
   onErrorRef.current = onError;
 
-  const [phase, setPhase] = useState<Phase>('choosing-source');
+  const [phase, setPhase] = useState<Phase>(recovered ? 'stopping' : 'choosing-source');
   const [start, setStart] = useState<Point | null>(null);
   const [current, setCurrent] = useState<Point | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -95,8 +104,9 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   // Vídeo pronto mas ainda no temporário: a pessoa fechou o "Salvar como" ou o
   // destino falhou. Só some se ela mandar descartar.
   const [unsaved, setUnsaved] = useState<{ tempPath: string; message: string } | null>(null);
-  // A captura acabou sozinha (monitor desconectado, disco cheio...).
-  const [endedEarly, setEndedEarly] = useState(false);
+  // Por que parou, quando não foi a pessoa que parou (monitor desconectado, disco
+  // cheio, página recarregada...).
+  const [endedEarly, setEndedEarly] = useState<string | null>(null);
 
   const rect = start && current ? normalizeRect(start, current) : null;
 
@@ -120,6 +130,15 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   // sem isso, perguntar de novo "qual é o monitor atual" só depois de fechar
   // o overlay podia pegar o monitor errado (foco ainda voltando pro DevFlow).
   const activeMonitorRef = useRef<Monitor | null>(null);
+  // Com mais de um monitor dá pra gravar outro sem mudar o DevFlow de lugar.
+  // `picked` vazio = o do DevFlow.
+  const [monitors, setMonitors] = useState<{ all: Monitor[]; own: string | null }>({ all: [], own: null });
+  const [picked, setPicked] = useState<Monitor | null>(null);
+  useEffect(() => {
+    Promise.all([availableMonitors(), currentMonitor()])
+      .then(([all, own]) => setMonitors({ all: all.toSorted((a, b) => a.position.x - b.position.x || a.position.y - b.position.y), own: own?.name ?? null }))
+      .catch(e => console.error('Gravação de tela: falha ao listar os monitores', e));
+  }, []);
   // Captura nativa viva (caminho do temporário), desde o começo da contagem:
   // ela nasce pausada, pro encoder (que leva ~3s pra abrir) já estar pronto
   // quando a contagem zerar. Quem desmontar com isto preenchido para e descarta.
@@ -182,6 +201,11 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       win.once('tauri://created', () => {
         // Criada depois do prazo ou de já ter parado: ninguém mais ia fechar.
         if (barWindowRef.current !== win) { void win.close().catch(() => {}); settle(false); return; }
+        // Em px físicos: a posição lógica da criação erra com DPI misto.
+        if (monitor) {
+          const { position: { x, y }, size } = monitor.workArea, scale = monitor.scaleFactor;
+          void win.setPosition(new PhysicalPosition(Math.round(x + (size.width - width * scale) / 2), Math.round(y + 12 * scale))).catch(() => {});
+        }
         settle(true);
       });
       win.once('tauri://error', (e) => { console.error('Gravação de tela: falha ao abrir a barrinha', e); settle(false); });
@@ -307,7 +331,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
 
   const openRegionSelectWindow = async () => {
     const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
-    const monitor = await currentMonitor();
+    const monitor = picked ?? await currentMonitor();
     if (!mountedRef.current) return; // Esc antes do overlay existir
     if (!monitor) throw new Error('Monitor do DevFlow não encontrado.');
     regionMonitorRef.current = { x: monitor.position.x, y: monitor.position.y };
@@ -331,7 +355,9 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       // computador em que o Windows não desenha janela transparente protegida.
     });
     win.once('tauri://created', () => {
-      if (regionWindowRef.current !== win) void win.close().catch(() => {});
+      if (regionWindowRef.current !== win) { void win.close().catch(() => {}); return; }
+      // De novo em px físicos, como em openOverlay: noutro monitor o DPI pode ser outro.
+      void win.setPosition(monitor.position).then(() => win.setSize(monitor.size)).catch(() => {});
     });
     win.once('tauri://error', (e) => {
       console.error('Gravação de tela: falha ao abrir a seleção de área', e);
@@ -448,6 +474,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       const isCancel = e.key === 'Escape' || matchesCombo(e, shortcuts.cancel);
       if (isCancel && (phase === 'choosing-source' || phase === 'selecting' || phase === 'selecting-region' || phase === 'countdown' || phase === 'starting' || phase === 'done' || phase === 'error')) { onCloseRef.current(); return; }
       const isStop = !e.repeat && matchesCombo(e, shortcuts.startRecording);
+      if (isStop && (phase === 'done' || phase === 'error')) { e.preventDefault(); onRestart(); return; }
       if (isStop && (phase === 'recording' || phase === 'paused')) { e.preventDefault(); void handleStop(); return; }
       if (!e.repeat && matchesCombo(e, shortcuts.pause) && (phase === 'recording' || phase === 'paused')) {
         e.preventDefault();
@@ -483,9 +510,29 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   // pasta" antes da barra sumir sozinha.
   useEffect(() => {
     if (phase !== 'done' || endedEarly) return; // parou sozinha: o aviso espera ser lido
-    const id = setTimeout(() => onCloseRef.current(), 10_000);
-    return () => clearTimeout(id);
+    let id: ReturnType<typeof setTimeout> | undefined;
+    const start = () => { id = setTimeout(() => onCloseRef.current(), 10_000); };
+    // Com outro programa na frente ninguém leu ainda: conta a partir da volta.
+    if (document.hasFocus()) start();
+    else window.addEventListener('focus', start, { once: true });
+    return () => { clearTimeout(id); window.removeEventListener('focus', start); };
   }, [phase, endedEarly]);
+
+  // O resultado só aparece no DevFlow: com outro programa na frente, pisca na barra
+  // de tarefas.
+  useEffect(() => {
+    if ((phase !== 'done' && phase !== 'unsaved' && phase !== 'error') || document.hasFocus()) return;
+    void getCurrentWindow().requestUserAttention(UserAttentionType.Informational).catch(() => {});
+  }, [phase]);
+
+  const recoveringRef = useRef(false);
+  useEffect(() => {
+    if (!recovered || recoveringRef.current) return; // uma vez só: salvar move o arquivo
+    recoveringRef.current = true;
+    setEndedEarly('O DevFlow recarregou e a gravação parou');
+    void storeVideo(recovered);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ── Fase 1: escolher a região (igual o Print Scrim) ────────────────────
   const handleMouseDown = (e: ReactMouseEvent) => {
@@ -522,7 +569,8 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
     // async rolar — em especial antes de abrir o overlay de seleção de área,
     // que rouba o foco; currentMonitor() depois disso podia devolver o
     // monitor errado pra barrinha.
-    void currentMonitor()
+    if (mode === 'fullScreen' && picked) activeMonitorRef.current = picked;
+    else void currentMonitor()
       .then((m) => { activeMonitorRef.current = m; })
       .catch((e) => console.error('Gravação de tela: não foi possível identificar o monitor atual', e));
     if (mode === 'window') { setPhase('selecting'); return; }
@@ -554,7 +602,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   // aquece, pausada (ver sessionRef).
   const startCountdown = (mode: CaptureMode, region?: RegionArg) => {
     if (sessionRef.current) return;
-    sessionRef.current = loadVideoQuality().then(quality => invoke<string>('start_screen_recording', { mode, region, quality }));
+    sessionRef.current = loadVideoQuality().then(quality => invoke<string>('start_screen_recording', { mode, region, quality, monitor: mode === 'fullScreen' ? picked?.name : undefined }));
     sessionRef.current.catch(() => {}); // o erro é tratado em beginRecording
     setCountdown(3);
     setCountdownWindow('opening');
@@ -644,7 +692,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
 
   const captureEnded = () => {
     if (!recordingRef.current) return; // foi a pessoa que parou
-    setEndedEarly(true);
+    setEndedEarly('A gravação parou sozinha');
     try { onErrorRef.current?.('A gravação parou sozinha: a tela foi desconectada ou a captura falhou.'); } catch { /* nada a fazer */ }
     void handleStop();
   };
@@ -670,7 +718,10 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       try { onErrorRef.current?.(`Falha ao finalizar a gravação: ${message}`); } catch { /* nada a fazer */ }
       return false;
     }
+    return storeVideo(tempPath);
+  };
 
+  const storeVideo = async (tempPath: string): Promise<boolean> => {
     // Pasta padrão já definida (Settings → Shortcuts, ou escolhida numa
     // gravação anterior): salva direto ali, sem perguntar de novo.
     try {
@@ -761,36 +812,59 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
       >
         <div
           onClick={e => e.stopPropagation()}
-          className="flex max-w-[94vw] items-stretch gap-2 rounded-md border border-pm-border bg-pm-surface p-3 shadow-xl"
+          className="max-w-[94vw] rounded-md border border-pm-border bg-pm-surface p-3 shadow-xl"
         >
-          <button
-            onClick={() => chooseSource('window')}
-            className="flex flex-col items-start gap-0.5 rounded px-3 py-2 text-left text-[13px] font-medium text-pm-text hover:bg-pm-hover"
-          >
-            Janela do DevFlow
-            <span className="text-[11px] font-normal text-pm-text-muted">Deixa escolher a área, igual o print</span>
-          </button>
-          <button
-            onClick={() => chooseSource('fullScreen')}
-            className="flex flex-col items-start gap-0.5 rounded px-3 py-2 text-left text-[13px] font-medium text-pm-text hover:bg-pm-hover"
-          >
-            Tela toda
-            <span className="text-[11px] font-normal text-pm-text-muted">Mostra o que estiver na frente do DevFlow também</span>
-          </button>
-          <button
-            onClick={() => chooseSource('fullScreen', true)}
-            className="flex flex-col items-start gap-0.5 rounded px-3 py-2 text-left text-[13px] font-medium text-pm-text hover:bg-pm-hover"
-          >
-            Área da tela
-            <span className="text-[11px] font-normal text-pm-text-muted">Arrasta pra escolher o tamanho, em qualquer lugar da tela</span>
-          </button>
-          <button
-            onClick={() => void editSavedVideo()}
-            className="flex flex-col items-start gap-0.5 rounded border-l border-pm-border px-3 py-2 text-left text-[13px] font-medium text-pm-text hover:bg-pm-hover"
-          >
-            Editar vídeo salvo
-            <span className="text-[11px] font-normal text-pm-text-muted">Corta ou vira GIF, sem gravar de novo</span>
-          </button>
+          <div className="flex items-stretch gap-2">
+            <button
+              // Com o foco no editor de trás, o que se digitasse aqui ia pra lá.
+              autoFocus
+              onClick={() => chooseSource('window')}
+              className="flex flex-col items-start gap-0.5 rounded px-3 py-2 text-left text-[13px] font-medium text-pm-text hover:bg-pm-hover"
+            >
+              Janela do DevFlow
+              <span className="text-[11px] font-normal text-pm-text-muted">Deixa escolher a área, igual o print</span>
+            </button>
+            <button
+              onClick={() => chooseSource('fullScreen')}
+              className="flex flex-col items-start gap-0.5 rounded px-3 py-2 text-left text-[13px] font-medium text-pm-text hover:bg-pm-hover"
+            >
+              Tela toda
+              <span className="text-[11px] font-normal text-pm-text-muted">Mostra o que estiver na frente do DevFlow também</span>
+            </button>
+            <button
+              onClick={() => chooseSource('fullScreen', true)}
+              className="flex flex-col items-start gap-0.5 rounded px-3 py-2 text-left text-[13px] font-medium text-pm-text hover:bg-pm-hover"
+            >
+              Área da tela
+              <span className="text-[11px] font-normal text-pm-text-muted">Arrasta pra escolher o tamanho, em qualquer lugar da tela</span>
+            </button>
+            <button
+              onClick={() => void editSavedVideo()}
+              className="flex flex-col items-start gap-0.5 rounded border-l border-pm-border px-3 py-2 text-left text-[13px] font-medium text-pm-text hover:bg-pm-hover"
+            >
+              Editar vídeo salvo
+              <span className="text-[11px] font-normal text-pm-text-muted">Corta ou vira GIF, sem gravar de novo</span>
+            </button>
+          </div>
+          {monitors.all.length > 1 && (
+            <div role="group" aria-label="Monitor a gravar" className="mt-2 flex flex-wrap items-center gap-1 border-t border-pm-border px-3 pt-2 text-[12px] text-pm-text-muted">
+              <span title="Numerados da esquerda pra direita" className="mr-1">Monitor da tela toda ou da área:</span>
+              {monitors.all.map((m, i) => {
+                const own = m.name === monitors.own;
+                const active = picked ? picked.name === m.name : own;
+                return (
+                  <button
+                    key={m.name ?? i}
+                    aria-pressed={active}
+                    onClick={() => setPicked(own ? null : m)}
+                    className={`rounded border px-2 py-1 ${active ? 'border-pm-accent text-pm-text' : 'border-transparent hover:bg-pm-hover'}`}
+                  >
+                    {i + 1} · {m.size.width}×{m.size.height}{own && ' (DevFlow)'}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
     );
@@ -815,6 +889,7 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
               : { inset: 0, boxShadow: 'none', background: 'rgba(0,0,0,0.25)' }
           }
         />
+        {rect && <SelectionSize rect={rect} />}
         <p className="absolute left-1/2 top-4 -translate-x-1/2 rounded-md border border-pm-border bg-pm-surface px-3 py-2 text-[12px] text-pm-text-secondary shadow-lg">
           Arraste pra escolher a área a gravar... {shortcuts.cancel} cancela.
         </p>
@@ -898,13 +973,13 @@ export function ScreenRecorder({ onClose, onError }: ScreenRecorderProps) {
   }
 
   return (
-    <div className="fixed left-1/2 top-4 z-[20000] -translate-x-1/2 rounded-md border border-pm-border bg-pm-surface px-3 py-2 shadow-lg">
+    <div className="fixed left-1/2 top-4 z-[20000] w-max max-w-[94vw] -translate-x-1/2 rounded-md border border-pm-border bg-pm-surface px-3 py-2 shadow-lg">
       {phase === 'stopping' && <p className="text-[12px] text-pm-text-secondary">Finalizando...</p>}
       {phase === 'saving' && <p className="text-[12px] text-pm-text-secondary">Escolha onde salvar o vídeo...</p>}
       {phase === 'done' && (
         <div className="flex items-center gap-2">
           <p className="text-[12px] text-pm-text-secondary">
-            {endedEarly ? 'A gravação parou sozinha; o vídeo até ali foi salvo.' : 'Vídeo salvo.'}
+            {endedEarly ? `${endedEarly}; o vídeo até ali foi salvo.` : 'Vídeo salvo.'}
           </p>
           {savedPath && (
             <>

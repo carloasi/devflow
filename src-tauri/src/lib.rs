@@ -17,7 +17,7 @@ mod user_photo;
 use user_photo::get_windows_user_photo;
 
 mod screen_recorder;
-use screen_recorder::{discard_recording, pause_screen_recording, save_recording, start_screen_recording, stop_screen_recording, RecorderState};
+use screen_recorder::{discard_recording, interrupted_recording, pause_screen_recording, save_recording, start_screen_recording, stop_screen_recording, PendingVideo, RecorderState};
 mod video_edit;
 use video_edit::{cancel_export, copy_exported_file, export_gif, open_video, trim_video};
 
@@ -1374,7 +1374,8 @@ pub fn run() {
         // gravado e a porta do MCP — a segunda caía numa porta de reserva e o
         // Claude Code falava com a outra. Tem de ser o primeiro plugin.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(window) = app.webview_windows().values().next() {
+            // Pelo nome: gravando, a primeira da lista podia ser a barrinha.
+            if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
@@ -1405,6 +1406,12 @@ pub fn run() {
         .manage(RunCookieJarState::default())
         .manage(HttpCancelRegistry::default())
         .manage(RecorderState::default())
+        .manage(PendingVideo::default())
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
+                screen_recorder::main_page_loading(webview.app_handle());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             make_http_request,
             cancel_http_request,
@@ -1484,6 +1491,7 @@ pub fn run() {
             cancel_export,
             copy_exported_file,
             discard_recording,
+            interrupted_recording,
         ])
         .setup(|app| {
             #[cfg(debug_assertions)]

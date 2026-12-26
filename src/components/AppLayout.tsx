@@ -1137,6 +1137,13 @@ export default function AppLayout() {
   // F9: escolhe entre print (copia pra área de transferência, não salva nem
   // anexa nada) e gravação de tela (salva em MP4, ver ScreenRecorder).
   const [scrimMode, setScrimMode] = useState<'none' | 'photo' | 'video'>('none');
+  // A página recarregou (F5) no meio de uma gravação: abre a tela dela pra salvar o vídeo.
+  const [recoveredVideo, setRecoveredVideo] = useState<string | null>(null);
+  useEffect(() => {
+    invoke<string | null>('interrupted_recording')
+      .then(path => { if (path) { setRecoveredVideo(path); setScrimMode('video'); } })
+      .catch(() => {}); // fora do Tauri não há gravação
+  }, []);
   const [envVersion, setEnvVersion] = useState(0);
   //const abortControllerRef = useRef<AbortController | null>(null);
   const sendDropdownRef    = useRef<HTMLDivElement>(null);
@@ -8743,7 +8750,8 @@ const handleDeleteWorkspace = useCallback(async (path: string) => {
 )}
 {scrimMode === 'video' && (
   <ScreenRecorder
-    onClose={() => setScrimMode('none')}
+    recovered={recoveredVideo}
+    onClose={() => { setScrimMode('none'); setRecoveredVideo(null); }}
     onError={message => pushLog('error', `Gravação de tela: ${message}`, { source: 'system' })}
   />
 )}

@@ -6,9 +6,11 @@
 // plataformas os comandos devolvem erro sem tocar em nada, no mesmo padrão
 // do get_windows_user_photo em user_photo.rs.
 
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+use tauri::Manager;
 
 /// Região (em px físicos, já escalados pelo devicePixelRatio no frontend) a
 /// recortar de cada frame. Sem isso, grava a janela/tela inteira.
@@ -146,7 +148,9 @@ mod windows_impl {
     };
     use windows_capture::window::Window;
 
-    use super::{copy_flipped, resolve_region, still_until, ActiveClock, CaptureMode, RegionArg, VideoQuality};
+    use super::{
+        copy_flipped, resolve_region, still_until, ActiveClock, CaptureMode, PendingVideo, RegionArg, VideoQuality,
+    };
 
     type RecorderError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -409,6 +413,7 @@ mod windows_impl {
         mode: CaptureMode,
         region: Option<RegionArg>,
         quality: VideoQuality,
+        monitor: Option<String>,
     ) -> Result<String, String> {
         let state = app.state::<RecorderState>();
         let mut guard = state.0.lock().map_err(|e| e.to_string())?;
@@ -440,16 +445,26 @@ mod windows_impl {
                 capture(capture_window, true, flags)?
             }
             CaptureMode::FullScreen => {
-                // Monitor onde o DevFlow está (não sempre o primário — em
-                // setup com vários monitores, gravar sempre o primário podia
-                // excluir o próprio DevFlow do vídeo se ele estivesse em
-                // outro monitor). Mostra tudo que estiver na frente dele
-                // também, já que é o monitor inteiro.
-                let window = app.get_webview_window("main").ok_or("Janela principal não encontrada.")?;
-                let hwnd = window.hwnd().map_err(|e| e.to_string())?;
-                let monitor = Window::from_raw_hwnd(hwnd.0 as *mut c_void)
-                    .monitor()
-                    .map_or_else(|| Monitor::primary().map_err(|e| e.to_string()), Ok)?;
+                let monitor = match monitor {
+                    // Sumiu: erro, e não outra tela, que a pessoa não escolheu mostrar.
+                    Some(name) => Monitor::enumerate()
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .find(|m| m.device_name().is_ok_and(|n| n == name))
+                        .ok_or("o monitor escolhido não está mais conectado.")?,
+                    // Monitor onde o DevFlow está (não sempre o primário — em
+                    // setup com vários monitores, gravar sempre o primário podia
+                    // excluir o próprio DevFlow do vídeo se ele estivesse em
+                    // outro monitor). Mostra tudo que estiver na frente dele
+                    // também, já que é o monitor inteiro.
+                    None => {
+                        let window = app.get_webview_window("main").ok_or("Janela principal não encontrada.")?;
+                        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+                        Window::from_raw_hwnd(hwnd.0 as *mut c_void)
+                            .monitor()
+                            .map_or_else(|| Monitor::primary().map_err(|e| e.to_string()), Ok)?
+                    }
+                };
                 // Com área escolhida, a borda é a nossa, em volta dela: a do Windows
                 // contorna o monitor todo e daria a entender que ele todo é gravado.
                 capture(monitor, region.is_some(), flags)?
@@ -467,6 +482,23 @@ mod windows_impl {
         let recorder = session.control.callback();
         let result = recorder.lock().set_paused(paused);
         result.map_err(|e| e.to_string())
+    }
+
+    /// Ninguém mais manda na gravação: fecha o arquivo e o guarda pra página nova. Se
+    /// só estava preparada (na contagem), não há vídeo a guardar.
+    pub fn interrupt(app: &tauri::AppHandle) {
+        let pending = app.state::<PendingVideo>();
+        // Preso até o arquivo fechar: a página nova espera aqui em vez de achar que não há nada.
+        let Ok(mut pending) = pending.0.lock() else { return };
+        let Some(session) = app.state::<RecorderState>().0.lock().ok().and_then(|mut s| s.take()) else { return };
+        let started = session.control.callback().lock().last_ticks.is_some();
+        match finish(session.control) {
+            Ok(()) if started => *pending = Some(session.path),
+            result => {
+                log::warn!("Gravação de tela interrompida pela recarga da página, sem vídeo a guardar: {result:?}");
+                let _ = std::fs::remove_file(&session.path);
+            }
+        }
     }
 
     pub fn stop(app: &tauri::AppHandle) -> Result<String, String> {
@@ -509,6 +541,43 @@ mod windows_impl {
 #[cfg(target_os = "windows")]
 pub use windows_impl::RecorderState;
 
+/// Vídeo pronto que ainda está no temporário. Se a página recarregar antes de ele ser
+/// salvo ou descartado, é por aqui que ela o encontra de novo.
+#[derive(Default)]
+pub struct PendingVideo(Mutex<Option<String>>);
+
+impl PendingVideo {
+    fn set(&self, path: Option<String>) {
+        if let Ok(mut pending) = self.0.lock() {
+            *pending = path;
+        }
+    }
+}
+
+/// A página principal vai carregar. Se é uma recarga (F5), a que mandava na gravação
+/// sumiu: a captura seguia enchendo o disco, a barrinha não respondia, os atalhos
+/// globais continuavam presos e a próxima gravação era recusada.
+pub fn main_page_loading(app: &tauri::AppHandle) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for (label, window) in app.webview_windows() {
+            if label.starts_with("recorder-") {
+                let _ = window.destroy();
+            }
+        }
+        // Só a gravação registra atalho global.
+        let _ = app.global_shortcut().unregister_all();
+        #[cfg(target_os = "windows")]
+        windows_impl::interrupt(&app);
+    });
+}
+
+#[tauri::command(async)]
+pub fn interrupted_recording(pending: tauri::State<'_, PendingVideo>) -> Option<String> {
+    pending.0.lock().ok()?.clone()
+}
+
 #[cfg(not(target_os = "windows"))]
 pub struct RecorderState;
 
@@ -531,14 +600,15 @@ pub fn start_screen_recording(
     mode: Option<CaptureMode>,
     region: Option<RegionArg>,
     quality: Option<VideoQuality>,
+    monitor: Option<String>,
 ) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
-        windows_impl::start(&app, mode.unwrap_or_default(), region, quality.unwrap_or_default())
+        windows_impl::start(&app, mode.unwrap_or_default(), region, quality.unwrap_or_default(), monitor)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (app, mode, region, quality);
+        let _ = (app, mode, region, quality, monitor);
         Err("Gravação de tela nativa só funciona no Windows.".to_string())
     }
 }
@@ -560,7 +630,9 @@ pub fn pause_screen_recording(app: tauri::AppHandle, paused: bool) -> Result<(),
 pub fn stop_screen_recording(app: tauri::AppHandle) -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
-        windows_impl::stop(&app)
+        let path = windows_impl::stop(&app)?;
+        app.state::<PendingVideo>().set(Some(path.clone()));
+        Ok(path)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -573,19 +645,37 @@ pub fn stop_screen_recording(app: tauri::AppHandle) -> Result<String, String> {
 /// só aparece depois de parar de gravar). Caminhos em volumes diferentes não
 /// dá pra "renomear" de verdade — copia e apaga o original nesse caso.
 #[tauri::command(async)]
-pub fn save_recording(temp_path: String, dest_path: String) -> Result<(), String> {
-    if std::fs::rename(&temp_path, &dest_path).is_err() {
-        std::fs::copy(&temp_path, &dest_path).map_err(|e| e.to_string())?;
-        // O vídeo já está no destino: sobrar o temporário não é falha.
-        let _ = std::fs::remove_file(&temp_path);
+pub fn save_recording(
+    temp_path: String,
+    dest_path: String,
+    pending: tauri::State<'_, PendingVideo>,
+) -> Result<(), String> {
+    move_video(&temp_path, &dest_path).map_err(|e| e.to_string())?;
+    pending.set(None);
+    Ok(())
+}
+
+fn move_video(temp_path: &str, dest_path: &str) -> std::io::Result<()> {
+    if std::fs::rename(temp_path, dest_path).is_ok() {
+        return Ok(());
     }
+    // Com outro nome até terminar: disco cheio ou rede caindo no meio deixava no
+    // destino um MP4 pela metade, com cara de pronto.
+    let part = format!("{dest_path}.part");
+    if let Err(e) = std::fs::copy(temp_path, &part).and_then(|_| std::fs::rename(&part, dest_path)) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    // O vídeo já está no destino: sobrar o temporário não é falha.
+    let _ = std::fs::remove_file(temp_path);
     Ok(())
 }
 
 /// Usuário cancelou o diálogo "Salvar como" — descarta o MP4 temporário (ou
 /// não faz nada se ele não existe mais).
 #[tauri::command(async)]
-pub fn discard_recording(temp_path: String) -> Result<(), String> {
+pub fn discard_recording(temp_path: String, pending: tauri::State<'_, PendingVideo>) -> Result<(), String> {
+    pending.set(None);
     if !std::path::Path::new(&temp_path).exists() {
         return Ok(());
     }
@@ -626,6 +716,20 @@ mod tests {
         assert_eq!(resolve_region(Some(region(3, 5, 101, 51)), 1000, 500), Some(region(3, 5, 100, 50)));
         assert_eq!(resolve_region(None, 1001, 501), Some(region(0, 0, 1000, 500)));
         assert_eq!(resolve_region(Some(region(2000, 0, 100, 100)), 1000, 500), None);
+    }
+
+    #[test]
+    fn falha_ao_salvar_mantem_o_temporario_e_nao_deixa_pedaco() {
+        let dir = std::env::temp_dir().join(format!("devflow-teste-salvar-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("ocupado.mp4")).unwrap(); // pasta com o nome do destino: não dá pra trocar
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        std::fs::write(path("temp.mp4"), "video").unwrap();
+        assert!(move_video(&path("temp.mp4"), &path("ocupado.mp4")).is_err());
+        assert!(std::path::Path::new(&path("temp.mp4")).exists());
+        assert!(!std::path::Path::new(&path("ocupado.mp4.part")).exists());
+        move_video(&path("temp.mp4"), &path("pronto.mp4")).unwrap();
+        assert_eq!(std::fs::read_to_string(path("pronto.mp4")).unwrap(), "video");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

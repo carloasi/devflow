@@ -15,6 +15,7 @@
 import { useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { clampPoint, MIN_VIDEO_SIZE, normalizeRect } from '@/components/ScreenshotScrim';
+import { SelectionSize } from '@/components/SelectionSize';
 
 interface Point { x: number; y: number; }
 
@@ -82,6 +83,7 @@ export default function RecorderRegionPage() {
               : { inset: 0, boxShadow: 'none', background: 'rgba(0,0,0,0.25)' }
           }
         />
+        {rect && <SelectionSize rect={rect} />}
         <p className="absolute left-1/2 top-4 -translate-x-1/2 rounded-md border border-pm-border bg-pm-surface px-3 py-2 text-[12px] text-pm-text-secondary shadow-lg">
           Arraste pra escolher a área a gravar... Esc cancela.
         </p>
